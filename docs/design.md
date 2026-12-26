@@ -51,7 +51,7 @@ Examples use a made-up company, Orbis (`orbis.example`), and made-up people.
 - A meeting recorded by several colleagues is recognised and linked, not duplicated.
 - The server hands out team settings, which can only narrow, as a settings import does today.
 - A read-only MCP server on the server, filtered by each person's rights.
-- At first, only the author changes what they shared.
+- At first, only the person who shared a meeting changes what they shared.
 - The company's AI in two places: on the computer, to write summaries without an agent CLI (done
   in the app repository), and on the server, to answer questions about shared meetings within the
   asker's rights.
@@ -127,8 +127,8 @@ the company's reverse proxy or by the server itself.
   narrowing of project templates, merge). One current version per meeting: an update replaces the
   previous file, which is deleted. No version history (privacy: a withdrawn or corrected sentence
   must not linger).
-- **Metadata in a database**: the server's own id, people, groups, projects, role grants, shared meetings (share id,
-  author, project, current file hash, `exported_at`, whether the transcript is in it, start and end
+- **Metadata in a database**: the server's own id, people, groups, projects, role grants, shared meetings (their own
+  id, share id, who shared it, project, current file hash, `exported_at`, whether the transcript is in it, start and end
   times), links between recordings of the same meeting, devices and tokens, policies, team
   settings, the audit log.
 - **A derived index** for search and for the MCP and AI features: the parsed text of each meeting
@@ -157,7 +157,7 @@ the company's reverse proxy or by the server itself.
 | `group_member` | group, person, source |
 | `project` | id, name, project share id (from a project file, nullable), created by, created at, policy overrides |
 | `project_grant` | project, principal (person or group), role (`reader`, `contributor`, `owner`), granted by, at |
-| `shared_meeting` | share id (unique), project, author (person), file hash, `exported_at`, uploaded at, transcript included, started at, ended at, title (for the index only) |
+| `shared_meeting` | id (the entry of the contract), share id, shared by (person), project, file hash, `exported_at`, uploaded at, transcript included, started at, ended at, title (for the index only). Unique: (shared by, share id) |
 | `same_meeting` | link between two shared meetings recognised as the same meeting, how (automatic or by a person), by whom |
 | `subscription` | person, project |
 | `device` | id, person, name given by the app, created at, last seen, revoked at |
@@ -204,7 +204,7 @@ directory (OIDC first, then automatic provisioning).
 
 **Decided**: three roles per project (reader, contributor, owner), mapped from groups; managing
 rights gives no access to content; an administrator reads a project only as one of its members;
-at first only the author changes what they shared; removal stops serving at once.
+at first only the person who shared a meeting changes it; removal stops serving at once.
 
 **Proposal**:
 
@@ -225,7 +225,7 @@ Project roles (a person's role is the highest of their own grant and their group
 | subscribe to it | ✓ | ✓ | ✓ | ✗ |
 | share a meeting into it | | ✓ | ✓ | ✗ |
 | update, withdraw or move a meeting they shared | | ✓ | ✓ | ✗ |
-| update, withdraw or move the meeting of an author who left | ✗ | ✗ | ✓ | ✗ |
+| update, withdraw or move what a person who left had shared | ✗ | ✗ | ✓ | ✗ |
 | update, withdraw or move someone else's meeting otherwise | ✗ | ✗ | ✗ (Q12) | ✗ |
 | grant and remove roles, rename the project | | | ✓ | ✓ |
 | change the project's team settings | | | ✓ | ✓ |
@@ -236,10 +236,12 @@ Project roles (a person's role is the highest of their own grant and their group
 - **An administrator who wants to read a project must add themselves as a member.** That is a
   logged grant, visible to the project's owners in its member list and history (open question
   Q9: is that enough, or must an owner approve?).
-- **Author only**: an update of a shared meeting (same share id) is accepted only from the person
-  who first shared it, or from a project owner once the author has left. Anyone else uploading a file
-  with the same share id (a copy they received or fetched) is refused: `not_author`. The limit of
-  this rule is open question Q25.
+- **To each their own entry** (**decided on 2026-12-26**, Q25): the share id is written in the file, so
+  it proves nothing about who holds it. A shared meeting is an entry of the person who shared it, one
+  per person and share id, updated, withdrawn and moved by them alone, or by a project owner once they
+  have left (`not_yours` to anyone else). Someone else who shares the same file makes an entry of their
+  own: they block nobody, and the server says « shared by », never « author », since it knows who
+  shared and not who recorded.
 - **Removal**: a person removed from a project (directly, or by leaving a group) is refused on their
   next request, and the sync feed no longer lists the project's meetings, which tells the app to
   delete its copies. A computer that never reaches the server again, or that signed out before,
@@ -277,8 +279,9 @@ server (Q19): a meeting is never shared with named people only.
 
 **Sync**
 
-- The manifest carries `server_id` and `person_id`, and `author` and `author_left` for each meeting.
-  `author` comes from the signed-in person who first shared it, never from the file.
+- The manifest carries `server_id` and `person_id`, and `id`, `shared_by` and `sharer_left` for each
+  entry. `shared_by` comes from the signed-in person who shared it, never from the file. The same share
+  id may be there several times, once per person.
 - `min_interval_s`, and the `min_sync_interval_s` of the server's policy, are never under 1,800. A
   server cannot tell the sync button from the periodic fetch: it answers `429` with `Retry-After` to a
   device asking more than once a minute, and the app holds the longer interval.
@@ -289,10 +292,10 @@ server (Q19): a meeting is never shared with named people only.
 
 **Projects and meetings**
 
-- The move (`POST /api/v1/meetings/{share_id}/move`) keeps the file, its hash and its author. It
+- The move (`POST /api/v1/meetings/{entry}/move`) keeps the entry, its file and who shared it. It
   applies the checks of the target project (role, excluded titles, size of the project).
-- Once an author's account is closed, a project owner may update, withdraw and move their meetings;
-  `author` does not change.
+- Once a person's account is closed, a project owner may update, withdraw and move what they shared;
+  `shared_by` does not change.
 - The template of a project (`GET /api/v1/projects/{id}/file`) is a project file with no meeting: the
   server writes it from the last project file shared, so it writes `.khairan` files too, not only reads
   them (section 12).
@@ -321,10 +324,12 @@ A refused file is not stored, not even in part, and the error says which rule re
 - When a meeting is shared, the server looks in the same project for shared meetings by other
   people whose span overlaps it, with the app's merge-candidate rule (start to end, overlap
   measured in whole seconds). Above a threshold (half of the shorter meeting proposed, open question
-  Q11) they are linked automatically, below it they are only suggested to the authors.
+  Q11) they are linked automatically, below it they are only suggested to those who shared them.
+- Two entries of one project with the **same share id** are the same file, or two versions of it: they
+  are always linked, and that link cannot be undone.
 - A link never changes either file. The sync lists the links (`same_as`); what the app does with them
   is the app repository's.
-- Either author can undo a link. Links are audit events.
+- Either of those who shared them can undo any other link. Links are audit events.
 
 ## 8. Team settings
 
@@ -516,9 +521,10 @@ Before any first release this section is reviewed again with the implemented cod
 | The operator (host, database, backups) | Reads all stored content | Out of scope: the company hosts its own data. Documented in `SECURITY.md`; disk encryption and backup protection are the operator's |
 | A contributor, or a forged client | Uploads audio, a confidential meeting, a transcript that was not ticked | Upload checks G1, G3, G4; a refused file is never stored |
 | A contributor, or a forged client | Uploads a malicious file (zip bomb, huge fields, path tricks, invalid UTF-8) | The app's bounded reader (sizes, entries, decompressed size, field limits); only listed entries read; entry names never used as paths; files stored by hash |
-| A contributor | Replaces or withdraws someone else's meeting | Author-only updates, withdrawals and moves, except a project owner once the author has left; an existing share id from another person is refused |
-| A reader | Shares a fetched copy into another project | The app does not send fetched copies, nor what was merged from them; the server refuses the share id (`not_author`). Residual: a forged client that gives the file a new share id |
-| A contributor | Fakes the author's name | `author` comes from the authenticated person, never from the file's free-text `sender` |
+| A contributor | Replaces or withdraws someone else's meeting | Only the person who shared an entry updates, withdraws or moves it, except a project owner once they have left |
+| A contributor holding a copy of someone else's file | Shares it before them, to claim the meeting or to block them (#85) | Each person has their own entry of a share id: nobody is blocked, and the copy is « shared by » the one who sent it. Residual: a changed copy can be shared, under the name of who changed it |
+| A reader | Shares a fetched copy into another project | The app does not send fetched copies, nor what was merged from them. Residual: a forged client, or an export opened elsewhere; the entry and the audit log name who shared it |
+| A contributor | Fakes the name of who shared | `shared_by` comes from the authenticated person, never from the file's free-text `sender` |
 | Meeting text | Prompt injection into the company's AI or an MCP client | Meeting text passed as data with clear boundaries; the AI has no tools and no write access; answers are text only; retrieval limited to the asker's rights, so an injected instruction cannot widen what the AI sees |
 | The web interface | Cross-site scripting from meeting text | Rendering escapes text; Markdown rendered with an allowlist sanitizer; strict Content Security Policy; no third-party scripts |
 | A compromised device | Uses its tokens | The person or an administrator revokes the device; refresh tokens have a maximum lifetime |
@@ -593,14 +599,14 @@ For the maintainer. Each answer will be recorded here before the part it touches
 10. **Creating projects**: **answered on 2026-12-26**: the company chooses between every member,
     the members of some groups and administrators only. The default is every member.
 11. **Same meeting**: link automatically above an overlap of half the shorter meeting, suggest
-    below (proposed)? Or always ask the authors?
+    below (proposed)? Or always ask those who shared them?
 12. **Owners and others' meetings**: may a project owner remove (not change) a meeting someone else
     shared into their project? Proposed: yes, remove only, logged.
 13. **People who leave**: **answered on 2026-12-12**: their shared meetings stay in the projects, whose
     owners take over their management (D-028 of the app repository, section 6).
 14. **Transcripts forbidden after the fact**: when an administrator forbids transcripts, does the
     server rewrite the stored files without their transcripts (proposed), or stop serving them
-    until their authors share them again?
+    until they are shared again?
 15. **Audit log**: readable by administrators and by owners for their project (proposed)? Does it
     keep IP addresses (personal data), and for how long by default?
 16. **Password-protected files**: **answered on 2026-12-26**: the server refuses them, since it cannot
@@ -634,9 +640,8 @@ For the maintainer. Each answer will be recorded here before the part it touches
 
 24. **Team settings of a project**: the app reads one file for the person. Which project settings go
     into it, and how, when a person is in several projects?
-25. **A copy shared first**: shares are keyed by share id, so whoever holds a file and uploads it
-    before its author is recorded as the author, who is then refused (#85). Changing that changes the
-    contract.
+25. **A copy shared first** (#85): **answered on 2026-12-26**: several people may share the same file,
+    each with their own entry (section 6).
 26. **Erasure of a closed account**: the answer to a closed account needs its id and those of its
     devices. How long are they kept, and what does a request to erase the person's data remove?
 27. **A manifest that grows past its limits**: refusing a subscription does not stop subscribed
