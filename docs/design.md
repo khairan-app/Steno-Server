@@ -84,7 +84,7 @@ repository; this table lists them so that nothing falls between the two reposito
 | G5 | The company's AI never gets a confidential meeting | D-001: only the local adapter may summarize a confidential meeting; the company's AI is a non-local adapter | Follows from G3: the server never holds one | (app repository) |
 | G6 | An administrator reads a project only as a member | — | One authorization function for every read (API, sync, web, MCP, AI); the administrator role is never an input to it | `admin_non_member_cannot_read_*`, one per interface |
 | G7 | Who read or shared what is logged | — | Every content read and every share, update or withdrawal writes an audit event in the same transaction as the response is decided | `every_read_is_audited`, per interface |
-| G8 | Removal is enforced | Deletes the copies it fetched when the sync feed no longer lists them, or when the server says the account is closed | Rights are checked on every request (no cached grant); the next sync no longer lists the project's meetings; a closed account is answered as such | `removed_member_refused_at_once`, `removed_member_sync_lists_nothing`, `closed_account_refresh_says_so` |
+| G8 | Removal is enforced | Deletes the copies it fetched when the sync feed no longer lists them, or when the server says the account is closed | Rights are checked on every request (no cached grant); the next sync no longer lists the project's meetings; a closed account is answered as such | `removed_member_refused_at_once`, `removed_member_sync_lists_nothing`, `closed_account_refresh_says_so`, `unsigned_token_is_a_plain_refusal` |
 | G9 | No outbound call to the project | The app contacts no host but the configured server for this feature | One HTTP client factory, allowed only the hosts the operator configured (identity provider, AI); no project host in the code; web pages load nothing from outside the server | `no_outbound_host_but_configured` (a test resolver that fails on any other host), `no_project_host_in_sources` |
 | G10 | Khairan works without a server | Server settings are optional; no feature of the app needs them | — | (app repository) |
 
@@ -143,7 +143,7 @@ the company's reverse proxy or by the server itself.
   own layer in the first versions: the key would sit on the same host.
 - **Deletion**: a withdrawn meeting, a deleted project or a person's data removed on request
   deletes the files and the index entries at once; the audit log keeps ids, not content. A closed
-  account keeps its id and its refresh token hashes (section 7; open question Q26).
+  account keeps its id and those of its devices (section 7; open question Q26).
 - **Backups**: a restored backup keeps the `server_id`. What was shared after the backup is no longer
   listed, so the apps delete their copies of it; the operator documentation says so.
 
@@ -161,7 +161,7 @@ the company's reverse proxy or by the server itself.
 | `same_meeting` | link between two shared meetings recognised as the same meeting, how (automatic or by a person), by whom |
 | `subscription` | person, project |
 | `device` | id, person, name given by the app, created at, last seen, revoked at |
-| `token` | device, hash of the refresh token, expires at, rotated from; kept after expiry, rotation and revocation |
+| `token` | device, hash of the refresh token, expires at, rotated from; deleted once expired |
 | `policy` | key, value (server-wide), e.g. `transcripts_allowed`, `min_sync_interval_s` |
 | `team_settings` | scope (server or project), TOML text, updated by, at |
 | `audit_event` | time, actor, action, object ids, project, interface (`app`, `web`, `mcp`, `ai`, `admin`), device |
@@ -268,9 +268,12 @@ server (Q19): a meeting is never shared with named people only.
   loopback port in the redirect address. A reused refresh token revokes the device.
 - **A closed account** (provisioning or an administrator) is answered as such, with `server_id` and
   `person_id`, to every refresh token the server issued to that person, expired, rotated or revoked
-  ones included. So **the server keeps the hash of every refresh token** of a closed account: since any
-  account may be closed later, it discards none while the account exists. This answer is the only
-  refusal that makes the app delete, so nothing else may produce it.
+  ones included. The server has to recognise a token long after it was issued, without keeping a trace
+  of each one (a device gets a new one at every refresh). Proposal: a refresh token carries its device's
+  id, signed by the server with a key kept beside the database. A token whose signature is right names
+  its device, so its person, whatever became of it; the stored hash only says whether it may still be
+  used. A `device` is then kept as long as its person. This answer is the only refusal that makes the
+  app delete, so nothing else may produce it, a token that was not signed here least of all.
 
 **Sync**
 
@@ -634,7 +637,7 @@ For the maintainer. Each answer will be recorded here before the part it touches
 25. **A copy shared first**: shares are keyed by share id, so whoever holds a file and uploads it
     before its author is recorded as the author, who is then refused (#85). Changing that changes the
     contract.
-26. **Erasure of a closed account**: the answer to a closed account needs its id and its refresh token
-    hashes. How long are they kept, and what does a request to erase the person's data remove?
+26. **Erasure of a closed account**: the answer to a closed account needs its id and those of its
+    devices. How long are they kept, and what does a request to erase the person's data remove?
 27. **A manifest that grows past its limits**: refusing a subscription does not stop subscribed
     projects from growing beyond 50,000 meetings in all. What does the server do then?
