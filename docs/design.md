@@ -5,6 +5,10 @@ maintainer already decided (decision D-009 of the app repository, and the design
 2026-12-12) is marked **Decided**; everything else is a **Proposal** and may change. The
 [Open questions](#open-questions) at the end need an answer before the parts they touch are built.
 
+The API between the app and the server is settled: it is [§13 of the app's `docs/contracts.md`](https://github.com/khairan-app/khairan/blob/main/docs/contracts.md#13-company-server),
+called **the contract** below. This document does not repeat it; where the two differ, the contract is
+right.
+
 Examples use a made-up company, Orbis (`orbis.example`), and made-up people.
 
 ## Contents
@@ -29,7 +33,7 @@ Examples use a made-up company, Orbis (`orbis.example`), and made-up people.
 
 **Decided** (D-009):
 
-- A company hosts the server on its own infrastructure. The Sténo project operates no server,
+- A company hosts the server on its own infrastructure. The Khairan project operates no server,
   receives no data, collects no telemetry, and the server never calls it.
 - The app sends a meeting or a project to the server on the user's action (a button). The user's
   AI agent still only reads.
@@ -37,9 +41,10 @@ Examples use a made-up company, Orbis (`orbis.example`), and made-up people.
   projects; adding and removing people; subscription to projects with a periodic fetch (every
   30 minutes or more) and a sync button; the company's own AI; a web interface for employees and
   administrators.
-- Shape: **a store of `.steno` files with sign-in and rights**, not a real-time sync. The `.steno`
+- Shape: **a store of `.khairan` files with sign-in and rights**, not a real-time sync. The `.khairan`
   format already exists in the app (zip archive, share id, a meeting or a whole project, updates,
-  merge, optional password, never audio).
+  merge, optional password, never audio). Inside, `manifest.json` still says `"format": "steno"`,
+  version 1.
 - People and groups come from the company's directory (OIDC, then automatic provisioning). The
   server maps groups to three roles per project: reader, contributor, owner. Adding people by hand
   stays possible for small teams.
@@ -72,16 +77,19 @@ repository; this table lists them so that nothing falls between the two reposito
 
 | # | Guarantee | App (app repository) | Server (this repository) | Server test (Proposal) |
 |---|---|---|---|---|
-| G1 | No audio on the server | Sends only `.steno` files, which never hold audio | Accepts only a `.steno` file whose archive holds exactly `manifest.json`, `project.json` (project file) and the listed `meetings/<uuid>.json`; any other entry, any non-JSON entry, any other upload refuses the whole file. No other upload endpoint exists. | `upload_rejects_extra_entry` (an `.m4a`, `.ogg`, `.wav` or random bytes added to a valid file), `upload_rejects_non_zip` |
-| G2 | Nothing sent without the user's action | Sends only from the share button and from its sync of what the user already shared | Never asks the app for content; the sync feed only lists what to fetch | (app repository) |
-| G3 | No confidential meeting or project, no aside | Export already refuses confidential meetings and projects, and leaves asides out | Refuses a project file whose template is confidential; refuses a meeting whose title holds an excluded word of the team settings that apply to that project | `upload_rejects_confidential_template`, `upload_rejects_excluded_title` |
+| G1 | No audio on the server | Sends only `.khairan` files, which never hold audio | Accepts only a `.khairan` file whose archive holds exactly `manifest.json`, `project.json` (project file) and the listed `meetings/<uuid>.json`; any other entry, any non-JSON entry, any other upload refuses the whole file. No other upload endpoint exists. | `upload_rejects_extra_entry` (an `.m4a`, `.ogg`, `.wav` or random bytes added to a valid file), `upload_rejects_non_zip` |
+| G2 | Nothing sent without the user's action | Sends only when the user presses for it; the periodic fetch never shares, updates or withdraws | Never asks the app for content; the sync feed only lists what to fetch | (app repository) |
+| G3 | No confidential meeting or project, no aside | Export already refuses confidential meetings and projects, and leaves asides out | Refuses a project file whose template is confidential; refuses a meeting whose title holds an excluded word of the team settings that apply to that project | `upload_rejects_confidential_template`, `upload_rejects_excluded_title`, `move_rejects_excluded_title` |
 | G4 | Transcript only when ticked, and never when forbidden | Transcript unticked by default; the box is hidden when the server forbids it | Refuses `segments` or `notes` when `manifest.transcript` is false; refuses `transcript: true` when the policy forbids transcripts | `upload_rejects_segments_without_flag`, `upload_rejects_transcript_when_forbidden` |
 | G5 | The company's AI never gets a confidential meeting | D-001: only the local adapter may summarize a confidential meeting; the company's AI is a non-local adapter | Follows from G3: the server never holds one | (app repository) |
 | G6 | An administrator reads a project only as a member | — | One authorization function for every read (API, sync, web, MCP, AI); the administrator role is never an input to it | `admin_non_member_cannot_read_*`, one per interface |
 | G7 | Who read or shared what is logged | — | Every content read and every share, update or withdrawal writes an audit event in the same transaction as the response is decided | `every_read_is_audited`, per interface |
-| G8 | Removal is enforced | Deletes the copies it fetched when the sync feed no longer lists them | Rights are checked on every request (no cached grant); the next sync no longer lists the project's meetings | `removed_member_refused_at_once`, `removed_member_sync_lists_nothing` |
+| G8 | Removal is enforced | Deletes the copies it fetched when the sync feed no longer lists them, or when the server says the account is closed | Rights are checked on every request (no cached grant); the next sync no longer lists the project's meetings; a closed account is answered as such | `removed_member_refused_at_once`, `removed_member_sync_lists_nothing`, `closed_account_refresh_says_so`, `unsigned_token_is_a_plain_refusal` |
 | G9 | No outbound call to the project | The app contacts no host but the configured server for this feature | One HTTP client factory, allowed only the hosts the operator configured (identity provider, AI); no project host in the code; web pages load nothing from outside the server | `no_outbound_host_but_configured` (a test resolver that fails on any other host), `no_project_host_in_sources` |
-| G10 | Sténo works without a server | Server settings are optional; no feature of the app needs them | — | (app repository) |
+| G10 | Khairan works without a server | Server settings are optional; no feature of the app needs them | — | (app repository) |
+
+G1 and G4 cover the fields the server knows: unknown fields are ignored, as the contract says (Between
+versions), so a field added after a server was built is stored unchecked.
 
 Every server test above is written in the pull request that implements the guarantee (`AGENTS.md`).
 
@@ -90,36 +98,36 @@ Every server test above is written in the pull request that implements the guara
 ```
  Employee's computer                       Company infrastructure
  ┌──────────────────────┐                 ┌───────────────────────────────────────────┐
- │ Sténo app            │   HTTPS (API)   │ Steno-Server                              │
+ │ Khairan app          │   HTTPS (API)   │ Steno-Server                              │
  │  audio, transcription├────────────────►│  API (share, sync, settings)              │
  │  stay here           │                 │  web view (employees) + admin view        │
  │  share button, sync  │                 │  MCP endpoint (read-only)                 │
  └──────────────────────┘                 │  audit log                                │
  ┌──────────────────────┐   HTTPS (web)   │                                           │
- │ Browser              ├────────────────►│  storage: database + .steno files         │
+ │ Browser              ├────────────────►│  storage: database + .khairan files       │
  └──────────────────────┘                 └──────┬───────────────────────┬────────────┘
  ┌──────────────────────┐   HTTPS (MCP)          │ OIDC (sign-in)        │ HTTPS (optional)
  │ User's AI agent      ├────────────────►       ▼                       ▼
  └──────────────────────┘                 Company identity provider   Company AI endpoint
 
-                     Nothing goes to, or comes from, the Sténo project.
+                     Nothing goes to, or comes from, the Khairan project.
 ```
 
 The server is one process (Proposal): an HTTP service with the API, the web interface and the MCP
-endpoint, a database, and a directory (or bucket) of `.steno` files. TLS is terminated either by
+endpoint, a database, and a directory (or bucket) of `.khairan` files. TLS is terminated either by
 the company's reverse proxy or by the server itself.
 
 ## 4. Storage
 
 **Proposal.**
 
-- **Files as received.** Each shared meeting is stored as the `.steno` file the app sent,
+- **Files as received.** Each shared meeting is stored as the `.khairan` file the app sent,
   addressed by its SHA-256. The file is what the app's import already reads, so the sync serves
   these bytes and the app imports them with its existing rules (updates by `exported_at`,
   narrowing of project templates, merge). One current version per meeting: an update replaces the
   previous file, which is deleted. No version history (privacy: a withdrawn or corrected sentence
   must not linger).
-- **Metadata in a database**: people, groups, projects, role grants, shared meetings (share id,
+- **Metadata in a database**: the server's own id, people, groups, projects, role grants, shared meetings (share id,
   author, project, current file hash, `exported_at`, whether the transcript is in it, start and end
   times), links between recordings of the same meeting, devices and tokens, policies, team
   settings, the audit log.
@@ -134,13 +142,17 @@ the company's reverse proxy or by the server itself.
 - **Encryption at rest** is the operator's (disk or volume encryption). The server does not add its
   own layer in the first versions: the key would sit on the same host.
 - **Deletion**: a withdrawn meeting, a deleted project or a person's data removed on request
-  deletes the files and the index entries at once; the audit log keeps ids, not content.
+  deletes the files and the index entries at once; the audit log keeps ids, not content. A closed
+  account keeps its id and those of its devices (section 7; open question Q26).
+- **Backups**: a restored backup keeps the `server_id`. What was shared after the backup is no longer
+  listed, so the apps delete their copies of it; the operator documentation says so.
 
 ### Data model (Proposal)
 
 | Entity | Fields (main ones) |
 |---|---|
-| `person` | id, OIDC issuer + subject (unique), display name, email, active, server role (`member` or `admin`), source (`oidc`, `scim`, `manual`) |
+| `server` | `server_id` (UUID, made with the database) |
+| `person` | id, OIDC issuer + subject (unique), display name, email, closed at, server role (`member` or `admin`), source (`oidc`, `scim`, `manual`) |
 | `group` | id, external id (from the identity provider) or manual, display name |
 | `group_member` | group, person, source |
 | `project` | id, name, project share id (from a project file, nullable), created by, created at, policy overrides |
@@ -149,7 +161,7 @@ the company's reverse proxy or by the server itself.
 | `same_meeting` | link between two shared meetings recognised as the same meeting, how (automatic or by a person), by whom |
 | `subscription` | person, project |
 | `device` | id, person, name given by the app, created at, last seen, revoked at |
-| `token` | device, hash of the refresh token, expires at, rotated from |
+| `token` | device, hash of the refresh token, expires at, rotated from; deleted once expired |
 | `policy` | key, value (server-wide), e.g. `transcripts_allowed`, `min_sync_interval_s` |
 | `team_settings` | scope (server or project), TOML text, updated by, at |
 | `audit_event` | time, actor, action, object ids, project, interface (`app`, `web`, `mcp`, `ai`, `admin`), device |
@@ -166,18 +178,17 @@ directory (OIDC first, then automatic provisioning).
   subject, never by email (emails change and get reused). Groups come from a configurable claim at
   each sign-in, then from provisioning.
 - **Provisioning (SCIM 2.0)**, phase 3: people and groups pushed by the identity provider. A
-  deactivated person loses every session and device token at once. Without SCIM, a person removed
-  from the directory can no longer sign in, and their app loses access when its refresh token
-  reaches its maximum lifetime (below).
-- **The app** signs in as a native app (OAuth 2.0 for native apps, RFC 8252): it opens the system
-  browser on the server's authorization endpoint, the server sends the person to the identity
-  provider, then redirects to a loopback address of the app with a code; the app exchanges it, with
-  PKCE, for the **server's own tokens**. The identity provider's tokens never leave the server. The
-  server issues a short-lived access token (15 minutes) and a refresh token bound to a `device`,
-  rotated at each use (a reused refresh token revokes the device), with a maximum lifetime after
-  which the person signs in again (7 days proposed). The app keeps them in the OS keychain (app
-  repository). Each person sees and revokes their devices; an administrator can revoke all of a
-  person's devices.
+  deactivated person's account is **closed**: every session and device token stops working at once.
+  Without SCIM, an administrator closes the account. Until then, a person removed from the directory
+  can no longer sign in: their app stops syncing when its refresh token reaches its maximum lifetime,
+  and keeps its copies.
+- **The app** signs in as a native app: the server is the OAuth authorization server, sends the
+  person to the identity provider, and issues **its own tokens**; the identity provider's tokens
+  never leave the server. The flow, the answers and the refusals are in the
+  [contract](https://github.com/khairan-app/khairan/blob/main/docs/contracts.md#13-company-server) (Finding the server and signing in); what they ask of the server is in
+  section 7. The server's own choices: an access token of 15 minutes, and a maximum lifetime of the
+  refresh token (7 days proposed). Each person sees and revokes their devices; an administrator can
+  revoke all of a person's devices.
 - **The web interface** uses a server-side session: an `HttpOnly`, `Secure`, `SameSite=Lax`
   cookie, with a CSRF token on every state-changing request, an idle timeout and a maximum
   lifetime.
@@ -213,8 +224,9 @@ Project roles (a person's role is the highest of their own grant and their group
 | read its meetings (API, sync, web, MCP, AI) | ✓ | ✓ | ✓ | ✗ |
 | subscribe to it | ✓ | ✓ | ✓ | ✗ |
 | share a meeting into it | | ✓ | ✓ | ✗ |
-| update or withdraw a meeting they shared | | ✓ | ✓ | ✗ |
-| change or withdraw someone else's meeting | ✗ | ✗ | ✗ (Q12) | ✗ |
+| update, withdraw or move a meeting they shared | | ✓ | ✓ | ✗ |
+| update, withdraw or move the meeting of an author who left | ✗ | ✗ | ✓ | ✗ |
+| update, withdraw or move someone else's meeting otherwise | ✗ | ✗ | ✗ (Q12) | ✗ |
 | grant and remove roles, rename the project | | | ✓ | ✓ |
 | change the project's team settings | | | ✓ | ✓ |
 
@@ -225,93 +237,84 @@ Project roles (a person's role is the highest of their own grant and their group
   logged grant, visible to the project's owners in its member list and history (open question
   Q9: is that enough, or must an owner approve?).
 - **Author only**: an update of a shared meeting (same share id) is accepted only from the person
-  who first shared it. Someone else uploading a file with the same share id (a copy they received)
-  is refused: "already shared by its author".
+  who first shared it, or from a project owner once the author has left. Anyone else uploading a file
+  with the same share id (a copy they received or fetched) is refused: `not_author`. The limit of
+  this rule is open question Q25.
 - **Removal**: a person removed from a project (directly, or by leaving a group) is refused on their
   next request, and the sync feed no longer lists the project's meetings, which tells the app to
-  delete its copies. The documentation says this does not undo an export or a copy made before.
-- **A person who leaves the company**: their shared meetings stay in the projects they were shared
-  to (Q13). The project's owners take over their management: update, withdraw, move. The company may
-  have the name replaced with "former member". As a last resort an administrator may force a
-  withdrawal, which is logged and does not show them the content.
+  delete its copies. A computer that never reaches the server again, or that signed out before,
+  keeps them. The documentation says this does not undo an export or a copy made before.
+- **A person who leaves the company** has their account closed. Their shared meetings stay in the
+  projects they were shared to (Q13). The project's owners take over their management: update,
+  withdraw, move (D-028 of the app repository). The company may have the name replaced with "former
+  member". As a last resort an administrator may force a withdrawal, which is logged and does not
+  show them the content.
 
 ## 7. Sharing and sync API
 
-**Decided**: the contract of the API between the app and the server lives in the app repository
-(`docs/contracts.md`), since the client is built there. This section is the proposal that such a
-contract would formalise; no server code is written against it before it is merged there. Every
-shared meeting belongs to a project of the server (Q19): a meeting is never shared with named people
-only.
+**Decided**: the contract of the API between the app and the server lives in the app repository,
+since the client is built there: [§13 of `docs/contracts.md`](https://github.com/khairan-app/khairan/blob/main/docs/contracts.md#13-company-server). It is the only description
+of the endpoints, the sign-in, the sync manifest, the errors, the versions and the limits on what the
+app accepts. A change to the API is made there first. Every shared meeting belongs to a project of the
+server (Q19): a meeting is never shared with named people only.
 
-**Proposal**: JSON over HTTPS, versioned under `/api/v1`, bearer tokens (section 5). The unit of
-sharing is the existing `.steno` file, format version 1, unchanged: the server adds no field to it.
+### What the server does for the contract to hold
 
-| Method and path | Role needed | Purpose |
-|---|---|---|
-| `GET /api/v1/server` | none | Server name, API versions, sign-in endpoints, policies the app must know: transcripts allowed, minimum sync interval, maximum file size. No personal data. |
-| `GET /api/v1/me` | signed in | The person, their groups, server role, devices |
-| `GET /api/v1/projects` | signed in | Projects the person is a member of, with their role and whether they subscribed |
-| `POST /api/v1/projects` | set by the company | Create a project (name), the creator becoming owner. A server policy says who may: every member (the default), the members of some groups, or administrators only (Q10). |
-| `PUT /api/v1/projects/{id}/file` | contributor | Share a whole project: a project `.steno` file. Its template becomes the project's template; its meetings are stored as if shared one by one by the same person. A project file with the same project share id updates that project. |
-| `PUT /api/v1/projects/{id}/meetings/{share_id}` | contributor | Share or update one meeting: a meeting `.steno` file whose meeting has this share id. Idempotent. An update needs a newer `exported_at` and the same author. The answer says whether another shared meeting was recognised as the same meeting. |
-| `DELETE /api/v1/meetings/{share_id}` | author | Withdraw a meeting: file and index deleted at once |
-| `GET /api/v1/meetings/{share_id}/file` | reader | The stored `.steno` file, with its hash as `ETag` |
-| `PUT` / `DELETE /api/v1/subscriptions/{project_id}` | reader | Subscribe or unsubscribe |
-| `GET /api/v1/sync` | signed in | The sync manifest (below) |
-| `GET /api/v1/team-settings` | signed in | The team settings that apply to the person (section 8) |
+**Identity and sign-in**
+
+- `server_id` is made with the database and kept in it: an emptied or reinstalled server has another
+  one.
+- The sign-in endpoints are on the server's own origin, for the public client `khairan-app`, with any
+  loopback port in the redirect address. A reused refresh token revokes the device.
+- **A closed account** (provisioning or an administrator) is answered as such, with `server_id` and
+  `person_id`, to every refresh token the server issued to that person, expired, rotated or revoked
+  ones included. The server has to recognise a token long after it was issued, without keeping a trace
+  of each one (a device gets a new one at every refresh). Proposal: a refresh token carries its device's
+  id, signed by the server with a key kept beside the database. A token whose signature is right names
+  its device, so its person, whatever became of it; the stored hash only says whether it may still be
+  used. A `device` is then kept as long as its person. This answer is the only refusal that makes the
+  app delete, so nothing else may produce it, a token that was not signed here least of all.
+
+**Sync**
+
+- The manifest carries `server_id` and `person_id`, and `author` and `author_left` for each meeting.
+  `author` comes from the signed-in person who first shared it, never from the file.
+- `min_interval_s`, and the `min_sync_interval_s` of the server's policy, are never under 1,800. A
+  server cannot tell the sync button from the periodic fetch: it answers `429` with `Retry-After` to a
+  device asking more than once a minute, and the app holds the longer interval.
+- It never answers more than the contract's counts and sizes: 2,000 meetings in a project, and a
+  subscription that would take a person past the manifest's limits is refused (`limit_reached`; open
+  question Q27).
+- Each file fetched is an audit event (G7); the manifest, which holds no meeting content, is not.
+
+**Projects and meetings**
+
+- The move (`POST /api/v1/meetings/{share_id}/move`) keeps the file, its hash and its author. It
+  applies the checks of the target project (role, excluded titles, size of the project).
+- Once an author's account is closed, a project owner may update, withdraw and move their meetings;
+  `author` does not change.
+- The template of a project (`GET /api/v1/projects/{id}/file`) is a project file with no meeting: the
+  server writes it from the last project file shared, so it writes `.khairan` files too, not only reads
+  them (section 12).
+- The team settings are sent in a format no higher than the app asks for (section 8).
 
 ### Upload checks
 
 Every uploaded file is untrusted input. The server reads it with the **same rules and limits as the
-app** (32 MB, 2,100 entries, 128 MB decompressed, field limits, refusing a higher format version),
-using the app's MIT reading code (section 12), and adds:
+app**, using the app's MIT reading code (section 12), and adds:
 
 - G1: the archive holds exactly `manifest.json`, `project.json` for a project file, and the
   `meetings/<share_id>.json` entries the manifest lists; anything else refuses the whole file;
-- **protected files are refused**: a password-protected `.steno` file cannot be checked or
-  indexed, and TLS already protects it in transit (Q16);
-- G3: a project file whose template is confidential is refused; a meeting whose title holds an
-  excluded word of the applicable team settings is refused;
+- password-protected files are refused (`protected_file`): they cannot be checked or indexed, and
+  TLS already protects them in transit (Q16);
+- G3: a project file whose template is confidential is refused (`confidential`), and a meeting whose
+  title holds an excluded word of the applicable team settings (`excluded_title`);
 - G4: `segments` or `notes` without `manifest.transcript`, or a transcript when transcripts are
-  forbidden, refuse the file;
-- the meeting share id in the path matches the file, and the project in the path is one where the
-  person is a contributor.
+  forbidden, refuse the file (`transcript_forbidden` for the latter);
+- the meeting share id in the path matches the file, and the person may share into the project of the
+  path.
 
 A refused file is not stored, not even in part, and the error says which rule refused it.
-
-### Sync
-
-The app keeps its copies up to date with **one manifest request**, not a change log, so that
-removals are always correct:
-
-```json
-{
-  "projects": [
-    {
-      "id": "b5d7…",
-      "name": "Tamarin API",
-      "role": "reader",
-      "template_etag": "sha256:…",
-      "meetings": [
-        { "share_id": "0f3a…", "etag": "sha256:…", "exported_at": "2026-12-10T09:30:00Z",
-          "author": "Léa Martin", "transcript": false, "same_as": ["7c21…"] }
-      ]
-    }
-  ],
-  "team_settings_etag": "sha256:…",
-  "min_interval_s": 1800
-}
-```
-
-- The manifest lists every meeting of every project the person subscribed to and may read now. The
-  app fetches the files whose `etag` changed and deletes the copies it fetched from the server that
-  are no longer listed (G8). A project with 2,000 meetings makes a manifest of about 300 KB, and
-  `If-None-Match` answers `304` when nothing changed.
-- The periodic fetch runs every 30 minutes or more; the server announces its minimum
-  (`min_interval_s`, never under 1,800) and answers `429` with `Retry-After` to a client that asks
-  more often. The sync button is allowed more often: at most once a minute (Q20).
-- Each file fetched is an audit event (G7); the manifest itself, which holds no meeting content
-  beyond ids, authors and dates, is not.
 
 ### Same meeting recorded by several people
 
@@ -319,9 +322,8 @@ removals are always correct:
   people whose span overlaps it, with the app's merge-candidate rule (start to end, overlap
   measured in whole seconds). Above a threshold (half of the shorter meeting proposed, open question
   Q11) they are linked automatically, below it they are only suggested to the authors.
-- A link never changes either file. The sync lists the links (`same_as`); the app shows the
-  meeting once, with its sources, or merges it into the user's own recording with its existing
-  merge rules (app repository).
+- A link never changes either file. The sync lists the links (`same_as`); what the app does with them
+  is the app repository's.
 - Either author can undo a link. Links are audit events.
 
 ## 8. Team settings
@@ -331,11 +333,12 @@ today.
 
 **Proposal**: the server stores team settings in the app's existing, stable team settings format
 (TOML, `steno_format = 1`), one server-wide and optionally one per project, edited by
-administrators (and by project owners for their project). `GET /api/v1/team-settings` returns the
-server-wide file; the app applies it exactly as a settings import (lists added, retention only
-shorter, budgets only smaller, nothing turned on). The server adds no key to that format; its own
-policies (transcripts allowed, sync interval) come from `GET /api/v1/server`. Excluded titles of
-the applicable settings are also used by the upload check (G3).
+administrators (and by project owners for their project). `GET /api/v1/team-settings` returns one
+file for the person (contract), which the app applies as a settings import; what of the project files
+goes into it is open question Q24. The server adds no key to that format until the contract defines
+the table it reserves, `[company_ai]`; its own policies (transcripts allowed, sync interval) come from
+`GET /api/v1/server`. Excluded titles of the applicable settings are also used by the upload check
+(G3).
 
 ## 9. Audit log
 
@@ -343,7 +346,7 @@ the applicable settings are also used by the upload check (G3).
 
 **Proposal**:
 
-- Events: sign-in and sign-out, device created or revoked; meeting shared, updated, withdrawn;
+- Events: sign-in and sign-out, device created or revoked; meeting shared, updated, moved, withdrawn, taken over by an owner; account closed;
   file fetched by the app; meeting opened in the web view; MCP tool call returning content; AI
   question and the meetings it used; role granted or removed; policy and team settings changed;
   link between meetings made or undone; administrator actions.
@@ -366,8 +369,8 @@ last in the order of work.
 **Proposal**:
 
 - **MCP**: the Streamable HTTP transport at `/mcp`, authorized as in section 5. Its tools keep the
-  **names, parameters and result fields of the app's `steno mcp`**, which are stable in 1.x, so
-  that the Sténo skill and the user's agent work with either. The server serves only the tools
+  **names, parameters and result fields of the app's `khairan mcp`**, which are stable in 1.x, so
+  that the Khairan skill and the user's agent work with either. The server serves only the tools
   that make sense for shared content (search, meetings, summaries, decisions, actions, projects,
   transcripts when shared), all read-only, all through the authorization function, each call that
   returns content audited. Meeting text is returned as data, never as instructions.
@@ -405,7 +408,7 @@ asks the maintainer to confirm this reading of "reuses the app's interface").
   translation), and the accessibility checks (contrast, keyboard, announcements). How they are
   shared, a small package published from the app repository or a copy kept in sync here, is part of
   open question Q2.
-- **Never reused**: the app's HTTP backend (`steno serve`) and its API, which are internal to the
+- **Never reused**: the app's HTTP backend (`khairan serve`) and its API, which are internal to the
   app. The web application talks to the server's own API (section 7, plus read endpoints for
   search and questions), under a session cookie.
 - **Static files only.** The application is compiled to static files at build time and embedded in
@@ -435,7 +438,7 @@ Two aims decide it: **as secure as possible, and as few resources as possible**.
 
 | Part | Choice | Why |
 |---|---|---|
-| Language | Rust, with the app's lint rules (`unsafe` forbidden, `unwrap` denied outside tests) | Memory safety without a garbage collector or a runtime; shares the `.steno` reader with the app |
+| Language | Rust, with the app's lint rules (`unsafe` forbidden, `unwrap` denied outside tests) | Memory safety without a garbage collector or a runtime; shares the `.khairan` reader with the app |
 | HTTP | `axum` (on `hyper` and `tokio`) | The most used and most reviewed HTTP stack in Rust; body limits and timeouts as standard middleware |
 | TLS | `rustls`, or the company's reverse proxy in front | No OpenSSL |
 | Database | SQLite embedded in the process (`rusqlite`, WAL, FTS5 for search) | No extra process, port or credentials; one directory to back up |
@@ -450,7 +453,7 @@ Trade-offs, stated plainly:
 
 - **Dependencies.** `axum` and `tokio` bring one to two hundred transitive crates. Kept in check
   with minimal features, `cargo deny` (advisories, licences, sources) and the lock file. Go would
-  need fewer, but the `.steno` reader would be written twice, and two readers end up disagreeing on
+  need fewer, but the `.khairan` reader would be written twice, and two readers end up disagreeing on
   what a valid file is, which is exactly what G1 and G4 rest on.
 - **A JavaScript build chain** in this repository, for the web application. It runs at build time
   only: `npm ci` from a lock file with install scripts disabled, few packages (Svelte, Vite,
@@ -468,14 +471,14 @@ interface is a web one, for browsers, with nothing to install).
 ### Reusing the app's file reader
 
 The server reuses the app's MIT code that
-reads and checks `.steno` files (`steno-core`, `inbound/` and `share/`), so the server and the app
+reads and checks `.khairan` files (`khairan-core`, `inbound/` and `share/`), so the server and the app
 cannot disagree on what a valid file is. The app's crate APIs are internal, though, so the server
 must not depend on them as they are. Two ways (open question Q5):
 
-- **a small stable crate in the app repository** (`steno-format`, MIT) that reads and writes `.steno`
+- **a small stable crate in the app repository** (`khairan-format`, MIT) that reads and writes `.khairan`
   files, used by both the app and the server; the app keeps depending on nothing of the server;
 - **or a vendored copy** of those modules here, with their MIT notice, checked against the app's
-  `.steno` fixtures in CI.
+  `.khairan` fixtures in CI.
 
 ## Threat model
 
@@ -513,13 +516,14 @@ Before any first release this section is reviewed again with the implemented cod
 | The operator (host, database, backups) | Reads all stored content | Out of scope: the company hosts its own data. Documented in `SECURITY.md`; disk encryption and backup protection are the operator's |
 | A contributor, or a forged client | Uploads audio, a confidential meeting, a transcript that was not ticked | Upload checks G1, G3, G4; a refused file is never stored |
 | A contributor, or a forged client | Uploads a malicious file (zip bomb, huge fields, path tricks, invalid UTF-8) | The app's bounded reader (sizes, entries, decompressed size, field limits); only listed entries read; entry names never used as paths; files stored by hash |
-| A contributor | Replaces or withdraws someone else's meeting | Author-only updates and withdrawals; an existing share id from another person is refused |
+| A contributor | Replaces or withdraws someone else's meeting | Author-only updates, withdrawals and moves, except a project owner once the author has left; an existing share id from another person is refused |
+| A reader | Shares a fetched copy into another project | The app does not send fetched copies, nor what was merged from them; the server refuses the share id (`not_author`). Residual: a forged client that gives the file a new share id |
 | A contributor | Fakes the author's name | `author` comes from the authenticated person, never from the file's free-text `sender` |
 | Meeting text | Prompt injection into the company's AI or an MCP client | Meeting text passed as data with clear boundaries; the AI has no tools and no write access; answers are text only; retrieval limited to the asker's rights, so an injected instruction cannot widen what the AI sees |
 | The web interface | Cross-site scripting from meeting text | Rendering escapes text; Markdown rendered with an allowlist sanitizer; strict Content Security Policy; no third-party scripts |
 | A compromised device | Uses its tokens | The person or an administrator revokes the device; refresh tokens have a maximum lifetime |
 | Anyone | Floods the server | Rate limits per person and per address on sign-in, upload and sync; size limits before reading bodies |
-| The Sténo project, or anyone pretending to be it | Receives data, pushes code or configuration | The server never calls any project host (G9): no update check, no telemetry, no remote configuration. Updates are installed by the operator |
+| The Khairan project, or anyone pretending to be it | Receives data, pushes code or configuration | The server never calls any project host (G9): no update check, no telemetry, no remote configuration. Updates are installed by the operator |
 | The supply chain | A dependency or base image is compromised | Few dependencies, each justified (`AGENTS.md`); lock files; advisory checks in CI; npm packages used at build time only, installed without install scripts; no base image (`FROM scratch`); reproducible builds and signed releases before a first release |
 | A misconfigured identity provider | Anyone in a large directory can sign in | Optional allowed groups; the administrator view shows who signed in |
 
@@ -535,7 +539,7 @@ Before any first release this section is reviewed again with the implemented cod
 **Decided** order; the steps inside each phase are a Proposal, each a small pull request.
 
 1. **Server, sign-in, projects and roles, sharing, sync.** Contract of the API in the app
-   repository; skeleton (configuration, storage, health check, no outbound call); OIDC sign-in and
+   repository (done); skeleton (configuration, storage, health check, no outbound call); OIDC sign-in and
    devices; projects and grants; upload with all checks and their tests; sync manifest; audit log;
    `SECURITY.md` and this threat model reviewed. Client side in the app repository: server
    settings, sign-in, share button, subscriptions, sync, deletion of revoked copies.
@@ -569,7 +573,7 @@ For the maintainer. Each answer will be recorded here before the part it touches
 4. **Outside contributions**: under PolyForm Shield, the licensor needs the right to publish
    contributions under the same terms. A contributor licence agreement, a Developer Certificate of
    Origin with an inbound licence statement, or no outside contributions at first?
-5. **Reusing the app's code**: a small stable `steno-format` crate in the app repository
+5. **Reusing the app's code**: a small stable `khairan-format` crate in the app repository
    (proposed), or a vendored copy here?
 
 **Architecture**
@@ -625,3 +629,15 @@ For the maintainer. Each answer will be recorded here before the part it touches
 
 23. **The company's AI**: which API does the server speak to it (an OpenAI-compatible endpoint is
     the most common in companies)? Can wait for phase 4.
+
+**Left open by the contract**
+
+24. **Team settings of a project**: the app reads one file for the person. Which project settings go
+    into it, and how, when a person is in several projects?
+25. **A copy shared first**: shares are keyed by share id, so whoever holds a file and uploads it
+    before its author is recorded as the author, who is then refused (#85). Changing that changes the
+    contract.
+26. **Erasure of a closed account**: the answer to a closed account needs its id and those of its
+    devices. How long are they kept, and what does a request to erase the person's data remove?
+27. **A manifest that grows past its limits**: refusing a subscription does not stop subscribed
+    projects from growing beyond 50,000 meetings in all. What does the server do then?
