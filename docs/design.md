@@ -231,13 +231,17 @@ Project roles (a person's role is the highest of their own grant and their group
   next request, and the sync feed no longer lists the project's meetings, which tells the app to
   delete its copies. The documentation says this does not undo an export or a copy made before.
 - **A person who leaves the company**: their shared meetings stay in the projects they were shared
-  to, still marked with their name (open question Q13).
+  to (Q13). The project's owners take over their management: update, withdraw, move. The company may
+  have the name replaced with "former member". As a last resort an administrator may force a
+  withdrawal, which is logged and does not show them the content.
 
 ## 7. Sharing and sync API
 
 **Decided**: the contract of the API between the app and the server lives in the app repository
 (`docs/contracts.md`), since the client is built there. This section is the proposal that such a
-contract would formalise; no server code is written against it before it is merged there.
+contract would formalise; no server code is written against it before it is merged there. Every
+shared meeting belongs to a project of the server (Q19): a meeting is never shared with named people
+only.
 
 **Proposal**: JSON over HTTPS, versioned under `/api/v1`, bearer tokens (section 5). The unit of
 sharing is the existing `.steno` file, format version 1, unchanged: the server adds no field to it.
@@ -247,7 +251,7 @@ sharing is the existing `.steno` file, format version 1, unchanged: the server a
 | `GET /api/v1/server` | none | Server name, API versions, sign-in endpoints, policies the app must know: transcripts allowed, minimum sync interval, maximum file size. No personal data. |
 | `GET /api/v1/me` | signed in | The person, their groups, server role, devices |
 | `GET /api/v1/projects` | signed in | Projects the person is a member of, with their role and whether they subscribed |
-| `POST /api/v1/projects` | see Q10 | Create a project (name), the creator becoming owner |
+| `POST /api/v1/projects` | set by the company | Create a project (name), the creator becoming owner. A server policy says who may: every member (the default), the members of some groups, or administrators only (Q10). |
 | `PUT /api/v1/projects/{id}/file` | contributor | Share a whole project: a project `.steno` file. Its template becomes the project's template; its meetings are stored as if shared one by one by the same person. A project file with the same project share id updates that project. |
 | `PUT /api/v1/projects/{id}/meetings/{share_id}` | contributor | Share or update one meeting: a meeting `.steno` file whose meeting has this share id. Idempotent. An update needs a newer `exported_at` and the same author. The answer says whether another shared meeting was recognised as the same meeting. |
 | `DELETE /api/v1/meetings/{share_id}` | author | Withdraw a meeting: file and index deleted at once |
@@ -265,7 +269,7 @@ using the app's MIT reading code (section 12), and adds:
 - G1: the archive holds exactly `manifest.json`, `project.json` for a project file, and the
   `meetings/<share_id>.json` entries the manifest lists; anything else refuses the whole file;
 - **protected files are refused**: a password-protected `.steno` file cannot be checked or
-  indexed, and TLS already protects it in transit (open question Q16);
+  indexed, and TLS already protects it in transit (Q16);
 - G3: a project file whose template is confidential is refused; a meeting whose title holds an
   excluded word of the applicable team settings is refused;
 - G4: `segments` or `notes` without `manifest.transcript`, or a transcript when transcripts are
@@ -305,8 +309,7 @@ removals are always correct:
   `If-None-Match` answers `304` when nothing changed.
 - The periodic fetch runs every 30 minutes or more; the server announces its minimum
   (`min_interval_s`, never under 1,800) and answers `429` with `Retry-After` to a client that asks
-  more often. The sync button is allowed more often, within a small rate limit (once a minute
-  proposed).
+  more often. The sync button is allowed more often: at most once a minute (Q20).
 - Each file fetched is an audit event (G7); the manifest itself, which holds no meeting content
   beyond ids, authors and dates, is not.
 
@@ -583,29 +586,34 @@ For the maintainer. Each answer will be recorded here before the part it touches
 
 9. **Administrator joining a project**: allowed, logged and shown to the owners (proposed), or only
    with an owner's approval?
-10. **Creating projects**: any member, members of some groups, or administrators only?
+10. **Creating projects**: **answered on 2026-12-26**: the company chooses between every member,
+    the members of some groups and administrators only. The default is every member.
 11. **Same meeting**: link automatically above an overlap of half the shorter meeting, suggest
     below (proposed)? Or always ask the authors?
 12. **Owners and others' meetings**: may a project owner remove (not change) a meeting someone else
     shared into their project? Proposed: yes, remove only, logged.
-13. **People who leave**: do their shared meetings stay in the projects (proposed), or go with them?
+13. **People who leave**: **answered on 2026-12-12**: their shared meetings stay in the projects, whose
+    owners take over their management (D-028 of the app repository, section 6).
 14. **Transcripts forbidden after the fact**: when an administrator forbids transcripts, does the
     server rewrite the stored files without their transcripts (proposed), or stop serving them
     until their authors share them again?
 15. **Audit log**: readable by administrators and by owners for their project (proposed)? Does it
     keep IP addresses (personal data), and for how long by default?
-16. **Password-protected files**: refused by the server (proposed), since it cannot check them?
-17. **Versions**: only the current version of a meeting is kept (proposed)?
+16. **Password-protected files**: **answered on 2026-12-26**: the server refuses them, since it cannot
+    check them.
+17. **Versions**: **answered on 2026-12-26**: only the current version of a meeting is kept. An update
+    deletes the previous file and its index.
 18. **Meetings merged locally** (app repository): when a person loses access, the app deletes the
     copies it fetched; what about content of a colleague's meeting merged into the person's own
-    recording?
-19. **A meeting outside any project**: proposed, every shared meeting belongs to a project. Is a
-    meeting shared with named people only wanted?
+    recording? **Answered on 2026-12-26**: it is deleted too, and the person's own recording stays
+    whole (D-029 of the app repository).
+19. **A meeting outside any project**: **answered on 2026-12-26**: every shared meeting belongs to a
+    project.
 
 **Sync**
 
-20. **Rates**: periodic fetch never under 30 minutes, the sync button at most once a minute
-    (proposed)?
+20. **Rates**: **answered on 2026-12-26**: periodic fetch never under 30 minutes, the sync button at
+    most once a minute.
 
 **Repository**
 
