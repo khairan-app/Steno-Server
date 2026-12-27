@@ -33,7 +33,7 @@ const STYLE: &str = ":root{color-scheme:light dark;background:Canvas;color:Canva
                      body{font:1rem/1.5 system-ui,sans-serif;margin:0;padding:1rem;overflow-wrap:anywhere}\n\
                      main{max-width:32rem;margin:2rem auto}\n\
                      form{display:flex;flex-wrap:wrap;gap:1rem}\n\
-                     button{font:inherit;padding:.5rem 1.25rem}\n";
+                     button{font:inherit;padding:.5rem 1.25rem;background:Canvas;color:CanvasText;border:1px solid;border-radius:.375rem}\n";
 
 /// What waits for a press.
 pub(super) struct Asking {
