@@ -26,12 +26,14 @@ listen = "127.0.0.1:8080"
 # without them, forwarded addresses are ignored.
 addresses = ["127.0.0.1"]
 
-# TLS ended by the server itself (PEM files). The key must be readable by its owner only.
+# TLS ended by the server itself (PEM files). The key must be readable by its owner only. Both are
+# read once, at start: restart the server after renewing them.
 #[tls]
 #certificate_file = "/etc/khairan-server/certificate.pem"
 #key_file = "/etc/khairan-server/key.pem"
 
 [identity_provider]
+# Register the server at the provider with the redirect address <public_url>/oauth/callback.
 issuer = "https://login.orbis.example"
 client_id = "khairan-server"
 # The client secret is never written here. Give a file readable by its owner only (mode 600 or
@@ -39,9 +41,16 @@ client_id = "khairan-server"
 client_secret_file = "/etc/khairan-server/client-secret"
 # The claim of the ID token that lists a person's groups.
 #groups_claim = "groups"
+# The server connects to the issuer's host only. A provider that serves its token or key address
+# from another host needs it listed here, as "host" or "host:port".
+#other_hosts = ["keys.orbis.example"]
+# Authorities of the company that sign the provider's certificate, besides the system's (PEM). No
+# option turns the check of certificates off. Read once, at start.
+#ca_file = "/etc/khairan-server/company-authorities.pem"
 
 [access]
-# The members of this group administer the server. It gives no access to any project.
+# The members of this group administer the server. It gives no access to any project. Leave it out
+# if the provider sends no group.
 admin_group = "khairan-admins"
 # Only the members of these groups may sign in. Without the key, everyone the provider knows may.
 #allowed_groups = ["staff"]

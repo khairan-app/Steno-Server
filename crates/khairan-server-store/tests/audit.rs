@@ -15,7 +15,7 @@ fn five_events(store: &Store) {
     for n in 0..5 {
         let who = khairan_server_store::SignIn {
             issuer: "https://id.orbis.example",
-            subject: "ada",
+            subject: "ada@id",
             name: "Ada Orbis",
             email: Some("ada@orbis.example"),
             device_name: "Ada's laptop",
@@ -60,7 +60,8 @@ fn the_log_holds_ids_only() {
     let store = Store::open(&tmp.data()).unwrap();
     five_events(&store);
     let log = events(&store).join("\n");
-    for text in ["Ada", "ada", "laptop", "orbis.example", "127.0.0.1"] {
+    // Not "ada" alone: the ids and hashes of the log are hexadecimal digits, and could spell it.
+    for text in ["Ada", "ada@", "laptop", "orbis.example", "127.0.0.1"] {
         assert!(!log.contains(text), "{text} is in the log");
     }
 }

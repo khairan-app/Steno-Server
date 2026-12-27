@@ -64,7 +64,9 @@ and this section completed, before any first release. In short:
 
 - **Never to the Khairan project.** The server makes no call to the project: no telemetry, no update
   check, no licence check.
-- To the company's **identity provider**, to sign people in.
+- To the company's **identity provider**, to sign people in: the only hosts reached are the
+  issuer's and those the operator lists, over HTTPS with the certificate always checked, without
+  redirect or proxy.
 - To the company's **own AI**, when the operator configures one, with only what the asking person
   may read. A confidential meeting never reaches the server, so it never reaches that AI.
 

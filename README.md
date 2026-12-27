@@ -8,7 +8,7 @@ computer, and nothing goes through us.
 > ([`docs/design.md`](docs/design.md)) and the start of the first slice (its section 14): the server
 > reads and checks its [configuration](docs/khairan-server.example.toml)
 > (`khairan-server check-config --config <file>`) and has the storage it will keep things in, but
-> does not serve yet.
+> does not serve nor sign anybody in yet.
 
 ## What it is
 

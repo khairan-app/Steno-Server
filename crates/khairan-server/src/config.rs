@@ -34,7 +34,8 @@ pub struct Config {
     /// The only addresses a forwarded client address is to be believed from.
     pub proxy_addresses: Vec<IpAddr>,
     pub identity_provider: IdentityProvider,
-    pub admin_group: String,
+    /// Its members manage the server; `None` when the provider sends no group.
+    pub admin_group: Option<String>,
     /// The groups allowed to sign in; `None` lets everyone the provider knows.
     pub allowed_groups: Option<Vec<String>>,
     pub policy: Policy,
@@ -47,6 +48,10 @@ pub struct IdentityProvider {
     pub client_id: String,
     pub client_secret: Secret,
     pub groups_claim: String,
+    /// Hosts, besides the issuer's, that the provider answers from.
+    pub other_hosts: Vec<String>,
+    /// Certificate authorities trusted in addition to the system's.
+    pub authorities: Vec<CertificateDer<'static>>,
 }
 
 /// What `GET /api/v1/server` announces.
@@ -58,6 +63,7 @@ pub struct Policy {
 }
 
 /// A value that is never shown.
+#[derive(Clone)]
 pub struct Secret(String);
 
 impl Secret {
@@ -151,13 +157,25 @@ fn read_config(table: Table, secret_variable: Option<OsString>) -> Result<Config
         Some(claim) => provider.check(p, "groups_claim", one_line(claim, 256)),
         None => Some("groups".to_owned()),
     };
+    let mut other_hosts = Vec::new();
+    for host in provider.list(p, "other_hosts").unwrap_or_default() {
+        let checked = match host_of(&host) {
+            Some(_) => Ok(host),
+            None => Err("must list hosts, as keys.orbis.example or keys.orbis.example:8443".to_owned()),
+        };
+        other_hosts.extend(provider.check(p, "other_hosts", checked));
+    }
+    let mut authorities = Vec::new();
+    if let Some(path) = provider.string(p, "ca_file") {
+        authorities = provider.check(p, "ca_file", authority_file(Path::new(&path))).unwrap_or_default();
+    }
     let secret_file = provider.string(p, "client_secret_file");
     let secret = client_secret(secret_file, secret_variable);
     let client_secret = provider.check(p, "client_secret_file", secret);
     provider.finish(p);
 
     let mut access = root.section(p, "access").unwrap_or_else(|| Section::empty("access"));
-    let admin_group = access.required(p, "admin_group").and_then(|group| access.check(p, "admin_group", one_line(group, 256)));
+    let admin_group = access.string(p, "admin_group").and_then(|group| access.check(p, "admin_group", one_line(group, 256)));
     let allowed_groups = access.list(p, "allowed_groups").and_then(|groups| {
         let groups: Result<Vec<_>, _> = groups.into_iter().map(|group| one_line(group, 256)).collect();
         // An empty list could mean nobody as well as everybody.
@@ -191,8 +209,7 @@ fn read_config(table: Table, secret_variable: Option<OsString>) -> Result<Config
         Some(client_id),
         Some(client_secret),
         Some(groups_claim),
-        Some(admin_group),
-    ) = (problems.is_empty(), data_dir, public_url, name, listen, issuer, client_id, client_secret, groups_claim, admin_group)
+    ) = (problems.is_empty(), data_dir, public_url, name, listen, issuer, client_id, client_secret, groups_claim)
     else {
         return Err(problems);
     };
@@ -203,7 +220,7 @@ fn read_config(table: Table, secret_variable: Option<OsString>) -> Result<Config
         listen,
         tls,
         proxy_addresses,
-        identity_provider: IdentityProvider { issuer, client_id, client_secret, groups_claim },
+        identity_provider: IdentityProvider { issuer, client_id, client_secret, groups_claim, other_hosts, authorities },
         admin_group,
         allowed_groups,
         policy: Policy { transcripts_allowed, min_sync_interval_s, max_file_bytes },
@@ -213,10 +230,7 @@ fn read_config(table: Table, secret_variable: Option<OsString>) -> Result<Config
 
 fn read_tls(p: &mut Vec<String>, mut table: Section) -> Option<Arc<ServerConfig>> {
     let certificates = table.required(p, "certificate_file").and_then(|path| {
-        let read = read_file(Path::new(&path), 1024 * 1024, false).and_then(|pem| {
-            let all: Result<Vec<_>, _> = CertificateDer::pem_slice_iter(&pem).collect();
-            all.ok().filter(|all| !all.is_empty()).ok_or_else(|| "holds no PEM certificate".to_owned())
-        });
+        let read = certificate_file(Path::new(&path));
         table.check(p, "certificate_file", read)
     });
     let key = table.required(p, "key_file").and_then(|path| {
@@ -232,6 +246,25 @@ fn read_tls(p: &mut Vec<String>, mut table: Section) -> Option<Arc<ServerConfig>
             None
         }
     }
+}
+
+fn certificate_file(path: &Path) -> Result<Vec<CertificateDer<'static>>, String> {
+    let pem = read_file(path, 1024 * 1024, false)?;
+    let all: Result<Vec<_>, _> = CertificateDer::pem_slice_iter(&pem).collect();
+    all.ok().filter(|all| !all.is_empty()).ok_or_else(|| "holds no PEM certificate".to_owned())
+}
+
+/// The company's own authorities. Whoever writes this file chooses whom the server believes.
+fn authority_file(path: &Path) -> Result<Vec<CertificateDer<'static>>, String> {
+    if fs::metadata(path).is_ok_and(|file| file.permissions().mode() & 0o002 != 0) {
+        return Err("anybody can write to it: chmod o-w".to_owned());
+    }
+    let all = certificate_file(path)?;
+    let mut roots = rustls::RootCertStore::empty();
+    for certificate in &all {
+        roots.add(certificate.clone()).map_err(|_error| "holds a certificate that cannot be used".to_owned())?;
+    }
+    Ok(all)
 }
 
 /// One table of the file. A key is removed as it is read: what is left at the end is unknown.
@@ -343,11 +376,15 @@ fn host_of(authority: &str) -> Option<&str> {
         }
         (host, port)
     };
-    let port_is_valid = |port: &str| port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok_and(|n| n > 0);
+    let port_is_valid = |port: &str| port.bytes().all(|b| b.is_ascii_digit()) && !port.starts_with('0') && port.parse::<u16>().is_ok();
     port.is_none_or(port_is_valid).then_some(host)
 }
 
 fn public_origin(url: &str, development: bool) -> Result<(), String> {
+    // The app compares origins, and an origin leaves out its scheme's own port.
+    if url.ends_with(if url.starts_with("https://") { ":443" } else { ":80" }) {
+        return Err("writes out the port its scheme already means: leave it out".to_owned());
+    }
     if url.strip_prefix("https://").and_then(host_of).is_some() {
         return Ok(());
     }
