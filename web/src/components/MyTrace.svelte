@@ -1,14 +1,16 @@
 <script lang="ts">
-  // « Ma trace »: what the log says of the person who asks, and who received what they shared. Each
-  // part is read when it is opened.
+  // « Ma trace »: what the log says of the person who asks, and who received what they shared, which
+  // they may withdraw. Each part is read when it is opened.
   import { onMount, tick } from 'svelte';
   import { t } from '../from-app/i18n.svelte';
-  import { get } from '../lib/api';
+  import { change, get } from '../lib/api';
   import { moment } from '../lib/dates';
   import type { Failure } from '../lib/failure';
   import { called, refusedDownload, short, type LogEvent, type LogPage } from '../lib/log';
+  import { announce } from '../lib/notice.svelte';
   import type { Named } from '../lib/projects';
   import { recheck, session } from '../lib/session.svelte';
+  import Dialog from './Dialog.svelte';
   import LogList from './LogList.svelte';
   import Problem from './Problem.svelte';
 
@@ -67,11 +69,69 @@
     list?.querySelectorAll('li')[first]?.focus();
   }
 
+  /** The meeting opened as the server holds it now, `null` once it is gone. */
+  let opened = $state.raw<Meeting | null>(null);
+
+  const one = (id: string) => get<Meeting>(`/web/api/me/meetings/${id}`);
+
   async function show(meeting: string | null) {
     open = meeting;
+    opened = null;
     if (meeting === null && meetings === null) await load();
     await tick();
     heading?.focus();
+    if (meeting === null) return;
+    const answer = await one(meeting);
+    if (open !== meeting) return;
+    if (answer.ok) opened = answer.data;
+    else if (answer.failure.kind !== 'not-found') failure = answer.failure;
+  }
+
+  /** The server names no project that the person is no member of: they cannot withdraw from it. */
+  const isMember = (meeting: Meeting) => meeting.project.name !== '';
+
+  /** The meeting the question is about. */
+  let asked = $state.raw<Meeting | null>(null);
+  let refused = $state<Failure | null>(null);
+
+  function ask(meeting: Meeting) {
+    refused = null;
+    asked = meeting;
+  }
+
+  async function withdraw() {
+    const { id, project } = asked!;
+    const answer = await change('DELETE', `/web/api/me/meetings/${id}`);
+    if (answer.ok) return gone(id, t('La réunion a été retirée.'));
+    if (answer.failure.kind !== 'not-found') return void (refused = answer.failure);
+    // Gone, or the person left its project since the page was read.
+    const still = await one(id);
+    if (!still.ok) {
+      if (still.failure.kind === 'not-found') return gone(id, t('Cette réunion n’est plus sur le serveur.'));
+      return void (refused = still.failure);
+    }
+    if (isMember(still.data)) return void (refused = answer.failure);
+    meetings = meetings?.map((m) => (m.project.id === project.id ? { ...m, project: still.data.project } : m)) ?? null;
+    if (opened) opened = still.data;
+    asked = null;
+    announce(t('Vous n’êtes plus membre de ce projet. La réunion y reste.'));
+  }
+
+  /** The line goes, and the focus goes to the one that took its place. */
+  async function gone(id: string, said: string) {
+    const at = meetings?.findIndex((m) => m.id === id) ?? -1;
+    meetings = meetings?.filter((m) => m.id !== id) ?? null;
+    asked = null;
+    open = null;
+    opened = null;
+    announce(said);
+    // Not the whole list when what was read of it is gone and more is left.
+    if (meetings === null || (meetings.length === 0 && next !== null)) await load(next);
+    await tick();
+    // After the dialog gave the focus back, which some browsers do at the next frame.
+    await new Promise(requestAnimationFrame);
+    const line = at < 0 ? undefined : list?.querySelectorAll('li')[at];
+    (line ?? heading)?.focus();
   }
 
   /** A meeting of an event that the person shared: only those open. */
@@ -121,6 +181,14 @@
       {t('Tout ce que le journal dit de la réunion {id}.', { id: short(open) })}
       <button type="button" class="btn sm" onclick={() => show(null)}>{t('Toutes vos réunions')}</button>
     </p>
+    {#if opened}
+      {#if isMember(opened)}
+        {const meeting = $derived(opened)}
+        <button type="button" class="btn sm danger" aria-label={t('Retirer la réunion {id}', { id: short(meeting.id) })} onclick={() => ask(meeting)}>{t('Retirer')}</button>
+      {:else}
+        <p class="meta">{t('Vous n’êtes plus membre de ce projet : un de ses propriétaires peut retirer la réunion.')}</p>
+      {/if}
+    {/if}
     {#key open}
       <LogList read={page(`/web/api/me/meetings/${open}/log`)} via />
     {/key}
@@ -141,8 +209,16 @@
                   {#if meeting.started_at}{t('Commencée le {date}', { date: moment(meeting.started_at) })} · {/if}
                   {t('Envoyée le {date}', { date: moment(meeting.sent_at) })}
                 </div>
+                {#if !isMember(meeting)}
+                  <div class="meta">{t('Vous n’êtes plus membre de ce projet : un de ses propriétaires peut retirer la réunion.')}</div>
+                {/if}
               </div>
-              <button type="button" class="btn sm" aria-label={t('Qui l’a reçue : réunion {id}', { id: short(meeting.id) })} onclick={() => show(meeting.id)}>{t('Qui l’a reçue')}</button>
+              <div class="does">
+                <button type="button" class="btn sm" aria-label={t('Qui l’a reçue : réunion {id}', { id: short(meeting.id) })} onclick={() => show(meeting.id)}>{t('Qui l’a reçue')}</button>
+                {#if isMember(meeting)}
+                  <button type="button" class="btn sm danger" aria-label={t('Retirer la réunion {id}', { id: short(meeting.id) })} onclick={() => ask(meeting)}>{t('Retirer')}</button>
+                {/if}
+              </div>
             </li>
           {/each}
         </ul>
@@ -154,6 +230,25 @@
   {/if}
   {#if failure && failure.kind !== 'signed-out'}<Problem {failure} retry={() => load(meetings ? next : null)} />{/if}
 </section>
+
+{#if asked}
+  <Dialog
+    title={t('Retirer la réunion {id} ?', { id: short(asked.id) })}
+    confirm={t('Retirer la réunion')}
+    danger
+    failure={refused}
+    onconfirm={withdraw}
+    onclose={() => (asked = null)}
+  >
+    <p>
+      {t('Réunion {id}', { id: short(asked.id) })} · {t('Projet : {name}', { name: called(asked.project) })} ·
+      {asked.started_at ? t('Commencée le {date}', { date: moment(asked.started_at) }) : t('Envoyée le {date}', { date: moment(asked.sent_at) })}
+    </p>
+    <p>{t('Elle disparaît du serveur. À leur prochaine synchronisation, elle disparaît aussi des ordinateurs qui l’ont reçue.')}</p>
+    <p>{t('Ce qui a été exporté reste. Votre réunion reste sur votre ordinateur.')}</p>
+    <p>{t('Pour la partager à nouveau, passez par l’application Khairan.')}</p>
+  </Dialog>
+{/if}
 
 <style>
   .does {

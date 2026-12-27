@@ -1703,3 +1703,109 @@ async fn a_server_with_the_usual_rules_says_them_and_that_it_hands_out_no_settin
         (&json!("everyone"), &json!("everyone"), &Value::Null, &Value::Null)
     );
 }
+
+fn stored_files(world: &World) -> usize {
+    std::fs::read_dir(world.folder().join("data").join("files")).unwrap().count()
+}
+
+/// The entries the app of the person with this access token is told to have.
+async fn listed_to_the_app(world: &World, bearer: &str) -> Vec<String> {
+    // Once a minute for a device.
+    world.pass(61);
+    let manifest = world.get("/api/v1/sync", &[("Authorization", bearer)]).await;
+    assert_eq!(manifest.status, 200, "{}", manifest.body);
+    let projects = manifest.json()["projects"].as_array().unwrap().clone();
+    let meetings = projects.iter().flat_map(|p| p["meetings"].as_array().unwrap().clone());
+    meetings.map(|m| m["id"].as_str().unwrap().to_owned()).collect()
+}
+
+fn own_entry(entry: &str) -> String {
+    format!("/web/api/me/meetings/{entry}")
+}
+
+#[tokio::test]
+async fn one_withdraws_from_the_pages_what_one_shared_and_those_who_received_it_lose_it() {
+    let world = world().await;
+    // The app's API reads the system's clock: its tokens must be good by it.
+    world.pass(SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs().saturating_sub(NOW));
+    let (ada, bob, cleo, _, _, project) = people(&world).await;
+    let entry = world.shared(&bob, &project).await;
+    world.who("s-cleo", "Cleo", &["staff"]);
+    let (access, _) = world.sign_in().await;
+    let bearer = format!("Bearer {access}");
+    let subscription = format!("/api/v1/subscriptions/{project}");
+    assert_eq!(world.send("PUT", &subscription, &[("Authorization", &bearer)], "").await.status, 204);
+    assert_eq!(listed_to_the_app(&world, &bearer).await, [entry.clone()]);
+    let file = world.get(&format!("/api/v1/meetings/{entry}/file"), &[("Authorization", &bearer)]).await;
+    assert_eq!(file.status, 200, "{}", file.body);
+    assert_eq!(stored_files(&world), 1);
+
+    // As a reader, and of an archived project: what one may no longer add to, one may still leave.
+    assert_eq!(ada.give(&project, &bob, "reader").await.status, 204);
+    assert_eq!(ada.post(&format!("/web/api/projects/{project}/archive"), json!({})).await.status, 204);
+    let one = bob.get(&own_entry(&entry)).await;
+    assert_eq!(one.status, 200, "{}", one.body);
+    assert_eq!(keys(&one.json()), ["ended_at", "id", "project", "sent_at", "started_at"]);
+    assert_eq!(one.json()["project"]["name"], "Tamarin API");
+
+    let done = bob.delete(&own_entry(&entry)).await;
+    assert_eq!(done.status, 204, "{}", done.body);
+    assert_eq!(code(&bob.get(&own_entry(&entry)).await), (404, "not_found".to_owned()));
+    assert_eq!(bob.get("/web/api/me/meetings").await.json()["meetings"], json!([]));
+    assert_eq!(stored_files(&world), 0);
+    assert!(listed_to_the_app(&world, &bearer).await.is_empty());
+    assert_eq!(logged(&world, "meeting_withdrawn").await, 1);
+    assert_eq!(logged(&world, "meeting_removed").await, 0);
+    let log = cleo.get("/web/api/me/log").await.json();
+    assert!(log["events"].as_array().unwrap().iter().any(|e| e["action"] == "file_fetched"));
+    let told = bob.get(&format!("{}/log", own_entry(&entry))).await.json();
+    let event = &told["events"][0];
+    assert_eq!((event["action"].as_str(), event["interface"].as_str()), (Some("meeting_withdrawn"), Some("web")), "{told}");
+
+    // Twice in a row.
+    assert_eq!(code(&bob.delete(&own_entry(&entry)).await), (404, "not_found".to_owned()));
+    assert_eq!(logged(&world, "meeting_withdrawn").await, 1);
+}
+
+#[tokio::test]
+async fn the_pages_withdraw_nothing_that_somebody_else_shared() {
+    let world = world().await;
+    let (ada, bob, cleo, dan, zoe, project) = people(&world).await;
+    let entry = world.shared(&bob, &project).await;
+    let nothing = ada.delete("/web/api/me/meetings/6b1f0c9e-2f4a-4c55-9a51-0a9d7e3b4c21").await;
+    assert_eq!(code(&nothing), (404, "not_found".to_owned()));
+    // The project's owner, a reader of it, somebody outside and an administrator.
+    for who in [&ada, &cleo, &dan, &zoe] {
+        for refused in [who.delete(&own_entry(&entry)).await, who.get(&own_entry(&entry)).await] {
+            assert_eq!((refused.status, &refused.body), (nothing.status, &nothing.body));
+        }
+    }
+    assert_eq!(bob.get(&own_entry(&entry)).await.status, 200);
+    assert_eq!(stored_files(&world), 1);
+    assert_eq!(logged(&world, "meeting_withdrawn").await + logged(&world, "meeting_removed").await, 0);
+}
+
+#[tokio::test]
+async fn a_withdrawal_from_the_pages_asks_for_the_session_the_token_and_a_place_in_the_project() {
+    let world = world().await;
+    let (ada, bob, _, _, zoe, project) = people(&world).await;
+    let entry = world.shared(&bob, &project).await;
+    let path = own_entry(&entry);
+
+    assert_eq!(world.send("DELETE", &path, &[("Origin", ORIGIN)], "").await.status, 401);
+    let bare = world.send("DELETE", &path, &[("Cookie", &bob.cookie), ("Origin", ORIGIN)], "").await;
+    assert_eq!(code(&bare), (403, "csrf_refused".to_owned()));
+
+    assert_eq!(ada.delete(&format!("/web/api/projects/{project}/members/{}", bob.id)).await.status, 204);
+    assert_eq!(code(&bob.delete(&path).await), (404, "not_found".to_owned()));
+    // Still theirs to ask about, in a project that is no longer named to them.
+    let one = bob.get(&path).await;
+    assert_eq!(one.status, 200, "{}", one.body);
+    assert_eq!(one.json()["project"]["name"], "");
+
+    assert_eq!(ada.give(&project, &bob, "reader").await.status, 204);
+    assert_eq!(zoe.post(&format!("/web/api/admin/people/{}/close", bob.id), json!({})).await.status, 204);
+    assert_eq!(bob.delete(&path).await.status, 401);
+    assert_eq!(stored_files(&world), 1);
+    assert_eq!(logged(&world, "meeting_withdrawn").await, 0);
+}
