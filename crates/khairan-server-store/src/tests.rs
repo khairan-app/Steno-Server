@@ -190,3 +190,15 @@ fn a_store_is_ready_while_it_reaches_what_it_keeps_and_has_room() {
     fs::rename(server.root.0.join("data").join("server.db"), server.root.0.join("gone.db")).unwrap();
     assert!(!server.store.ready(), "a database that is no longer there");
 }
+
+/// A program being started has a copy of every open file until it runs.
+#[test]
+fn a_directory_given_back_is_free_even_while_a_program_is_being_started() {
+    let Server { root, store, .. } = Server::new();
+    let data = root.0.join("data");
+    let copy = store._lock.0.try_clone().unwrap();
+    assert!(matches!(Store::open(&data), Err(Error::InUse)));
+    drop(store);
+    assert!(Store::open(&data).is_ok());
+    drop(copy);
+}
