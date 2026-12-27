@@ -1,4 +1,5 @@
 //! What the tests share: a temporary folder of their own, and a made-up configuration in it.
+#![allow(dead_code, reason = "each test binary uses a part of these helpers")]
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -25,6 +26,20 @@ impl Folder {
         fs::write(&path, content).unwrap();
         chmod(&path, mode);
         path
+    }
+
+    /// A configuration that loads, listening on `listen`, and its path.
+    pub(crate) fn site(&self, listen: &str) -> String {
+        let data = self.dir("data", 0o700);
+        let secret = self.file("secret", "made-up-client-secret\n", 0o600);
+        let text = format!(
+            "data_dir = \"{}\"\npublic_url = \"https://khairan.orbis.example\"\nname = \"Orbis\"\n\
+             listen = \"{listen}\"\n[identity_provider]\nissuer = \"https://login.orbis.example\"\n\
+             client_id = \"khairan-server\"\nclient_secret_file = \"{}\"\n[access]\nadmin_group = \"admins\"\n",
+            data.display(),
+            secret.display()
+        );
+        self.file("config.toml", &text, 0o600).display().to_string()
     }
 
     pub(crate) fn dir(&self, name: &str, mode: u32) -> PathBuf {

@@ -1,0 +1,107 @@
+//! The binary serving, from its start to its stop.
+#![cfg(test)]
+
+mod common;
+
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
+
+use common::Folder;
+
+fn command(args: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_khairan-server"));
+    command.args(args).env_remove("KHAIRAN_OIDC_CLIENT_SECRET");
+    command
+}
+
+/// A running server, killed if the test ends before stopping it.
+struct Server {
+    child: Child,
+    address: SocketAddr,
+    said: String,
+}
+
+impl Server {
+    fn start(config: &str) -> Self {
+        let mut child = command(&["serve", "--config", config]).stderr(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let mut said = String::new();
+        BufReader::new(child.stderr.as_mut().unwrap()).read_line(&mut said).unwrap();
+        let address = said.strip_prefix("listening on ").and_then(|rest| rest.split(',').next()?.parse().ok());
+        let address = address.unwrap_or_else(|| panic!("the server said: {said:?}"));
+        Self { child, address, said }
+    }
+
+    fn get(&self, path: &str) -> String {
+        let mut stream = TcpStream::connect(self.address).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        write!(stream, "GET {path} HTTP/1.1\r\nHost: khairan.orbis.example\r\nConnection: close\r\n\r\n").unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).unwrap();
+        answer
+    }
+
+    fn stop(mut self) -> (ExitStatus, String) {
+        let kill = Command::new("kill").args(["-s", "TERM", &self.child.id().to_string()]).status().unwrap();
+        assert!(kill.success());
+        let started = Instant::now();
+        let status = loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                break status;
+            }
+            assert!(started.elapsed() < Duration::from_secs(5), "the server did not stop");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let mut rest = String::new();
+        self.child.stderr.take().unwrap().read_to_string(&mut rest).unwrap();
+        (status, rest)
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn server_id(answer: &str) -> String {
+    let body = answer.split("\r\n\r\n").nth(1).unwrap();
+    let body: serde_json::Value = serde_json::from_str(body).unwrap();
+    body["server_id"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn it_serves_stops_cleanly_and_keeps_its_id() {
+    let folder = Folder::new();
+    let config = folder.site("127.0.0.1:0");
+    let server = Server::start(&config);
+    assert_eq!(server.said, format!("listening on {}, reached at https://khairan.orbis.example\n", server.address));
+    let first = server_id(&server.get("/api/v1/server"));
+    assert_eq!(first.len(), 36);
+    let (status, said) = server.stop();
+    assert_eq!(status.code(), Some(0), "{said}");
+
+    let again = Server::start(&config);
+    assert_eq!(server_id(&again.get("/api/v1/server")), first);
+    assert_eq!(again.stop().0.code(), Some(0));
+}
+
+fn fails_in_one_sentence(config: &str, start_of_it: &str) {
+    let out = command(&["serve", "--config", config]).output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let said = String::from_utf8(out.stderr).unwrap();
+    assert!(said.starts_with(start_of_it) && said.lines().count() == 1, "{said}");
+}
+
+#[test]
+fn a_port_or_a_data_directory_that_is_taken_is_one_sentence() {
+    let folder = Folder::new();
+    let taken = TcpListener::bind("127.0.0.1:0").unwrap();
+    fails_in_one_sentence(&folder.site(&taken.local_addr().unwrap().to_string()), "cannot listen on 127.0.0.1:");
+
+    let server = Server::start(&folder.site("127.0.0.1:0"));
+    fails_in_one_sentence(&folder.site("127.0.0.1:0"), "cannot open the data directory: ");
+    assert_eq!(server.stop().0.code(), Some(0));
+}

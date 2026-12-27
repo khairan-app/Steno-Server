@@ -541,6 +541,7 @@ dependencies = [
  "hyper-util",
  "jsonwebtoken",
  "khairan-server-outbound",
+ "khairan-server-store",
  "rcgen",
  "serde_json",
  "tokio",

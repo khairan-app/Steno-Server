@@ -1,12 +1,17 @@
-//! The binary an operator starts. It reads and checks the configuration; `serve` stops there until
-//! the storage is wired to the HTTP service (#32).
+//! The binary an operator starts.
 
 use std::ffi::OsString;
+use std::io::{self, Write as _};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use khairan_server::config::{self, Config, SECRET_VARIABLE};
-use khairan_server::http::panic_report;
+use khairan_server::data::Data;
+use khairan_server::http::{Info, Limits, Log, guard, panic_report, routes, serve, stop_signal};
+use khairan_server_store::Store;
+use tokio::net::TcpListener;
+use tokio_rustls::TlsAcceptor;
 
 const USAGE: &str = "\
 Usage: khairan-server <command>
@@ -15,9 +20,7 @@ Commands:
   serve --config <file>         Start the server
   check-config --config <file>  Read the configuration and report what is wrong, starting nothing
   version                       Print the version of this server
-  help                          Print this help
-
-This version serves nothing yet: its storage is not wired.";
+  help                          Print this help";
 
 /// What the command line asks for.
 #[derive(Debug, PartialEq, Eq)]
@@ -65,6 +68,38 @@ fn load(file: PathBuf) -> Option<Config> {
         .ok()
 }
 
+/// Serves until the stop signal. The store opens before the port does: nothing listens for a
+/// server that cannot keep what it is sent.
+fn start(config: Config) -> Result<(), String> {
+    let store = Store::open(&config.data_dir).map_err(|e| format!("cannot open the data directory: {e}"))?;
+    let info = Info {
+        server_id: store.server_id().to_string(),
+        name: config.name.clone(),
+        public_url: config.public_url.clone(),
+        policy: config.policy,
+    };
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|e| format!("cannot start: {e}"))?;
+    // Dropping the runtime waits for the store's calls in progress: none is cut in the middle.
+    runtime.block_on(listen(config, info, Data::new(store)))
+}
+
+async fn listen(config: Config, info: Info, data: Data) -> Result<(), String> {
+    let stop = stop_signal().map_err(|e| format!("cannot catch the stop signal: {e}"))?;
+    let cannot = |e: io::Error| format!("cannot listen on {}: {e}", config.listen);
+    let listener = TcpListener::bind(config.listen).await.map_err(cannot)?;
+    let address = listener.local_addr().map_err(cannot)?;
+    // `eprintln` panics when standard error is closed.
+    let log: Log = Arc::new(|line| {
+        let _ = writeln!(io::stderr(), "{line}");
+    });
+    log(format!("listening on {address}, reached at {}", info.public_url));
+    let limits = Limits::default();
+    let app = guard(routes(&info), &info, &limits, log);
+    serve(listener, app, config.tls.map(TlsAcceptor::from), limits, stop).await;
+    drop(data);
+    Ok(())
+}
+
 fn main() -> ExitCode {
     std::panic::set_hook(Box::new(|panic| eprintln!("{}", panic_report(panic))));
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
@@ -76,10 +111,11 @@ fn main() -> ExitCode {
             None => return ExitCode::FAILURE,
         },
         Ok(Command::Serve(file)) => {
-            if load(file).is_some() {
-                eprintln!("the configuration is valid, but this version cannot serve: its storage is not wired yet");
+            let Some(config) = load(file) else { return ExitCode::FAILURE };
+            if let Err(why) = start(config) {
+                eprintln!("{why}");
+                return ExitCode::FAILURE;
             }
-            return ExitCode::FAILURE;
         }
         Err(reason) => {
             eprintln!("{reason}\n\n{USAGE}");
