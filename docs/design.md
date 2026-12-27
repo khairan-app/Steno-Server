@@ -73,6 +73,20 @@ Examples use a made-up company, Orbis (`orbis.example`), and made-up people.
 - No hosted offering, no multi-tenant mode: one server serves one company.
 - No editing of shared content on the server (web view included) in the first versions.
 
+**Also non-goals** (**decided on 2026-12-27**):
+
+- **No statistic about a person** (#125): the server computes no ranking, count or activity report per
+  person, in any interface. Section 9 says what the audit log is for.
+- **No access without an account in the company's directory** (#113): no guest account of the server's own,
+  no invitation with a password. A contractor gets access by being a guest in that directory.
+- **No link that gives access** (#113), public or secret: the address of a project or a meeting is only an
+  address, which asks for sign-in and rights like any other. Sending a meeting to someone outside
+  stays an export from the app, by its author's own means.
+- **No e-mail, and no notification sent anywhere** (#103): what changed for a person is shown in the app and
+  on the server's pages. So the identity provider and the company's AI stay the only hosts the server
+  calls (G9).
+- **No automatic deletion of shared meetings** (#100): see Deletion, section 4.
+
 **Why a server, and not a shared folder.** `.khairan` files in a folder of the company's drive already
 have a sign-in, access rights and one place to fetch from. The server exists for what a folder cannot
 do, and that comes first: a removal that deletes the copies already fetched (G8), an entry that only
@@ -158,6 +172,11 @@ the company's reverse proxy or by the server itself.
 - **Deletion**: a withdrawn meeting, a deleted project or a person's data removed on request
   deletes the files and the index entries at once; the audit log keeps ids, not content. A closed
   account keeps its id and those of its devices (section 7; open question Q26).
+- **How long** (**decided on 2026-12-27**, #100): a shared meeting stays until somebody removes it: the person
+  who shared it, or an owner of the project, who may also delete the project. No date and no setting
+  deletes one. So the retention that team settings hand out covers computers only, and the operator's
+  documentation says it. A transcript that the app purges on its author's computer changes nothing here:
+  the app sends nothing without the person's action. Only the audit log has a retention (section 9).
 - **Backups**: made and restored by the server itself, see below.
 
 ### The data directory
@@ -314,6 +333,10 @@ removes.
 
 **Decided**: sign-in through the company's identity provider; people and groups from its
 directory (OIDC first, then automatic provisioning).
+
+**Decided on 2026-12-27** (#109): **one identity provider for one server**, in the first version. A second
+directory (a subsidiary, contractors) comes in through the first one, as guests. People are still kept by
+issuer and subject, so a later version can add one without changing what is stored.
 
 **Proposal**:
 
@@ -699,6 +722,12 @@ the table it reserves, `[company_ai]`; its own policies (transcripts allowed, sy
   later tampering visible.
 - **Decided** (Q15): readable by administrators, and by project owners for their project; **no IP
   address** in it; kept **one year** by default, a length the operator can change.
+- **What it is for** (**decided on 2026-12-27**, #125): security, and answering « who read this ». It is not a
+  way to follow what employees do: nothing in the server adds up, ranks or compares people.
+  **Proposal** for its page (#75): it starts from a project, a meeting or a security event. Asking for
+  everything one person read stays possible, since a compromised account needs it, and is itself an
+  event. An export can be turned into a report outside the server: the documentation for the company
+  (#99) says so, and that this is its responsibility.
 - **The chain.** Events are numbered. Each hash covers the previous one and every field of the event,
   each with its place, type and length. The server keeps the number and hash of the last event, and
   of the last one retention deleted, where the chain now starts; deleting writes an event that says up
@@ -1193,3 +1222,8 @@ For the maintainer. Each answer will be recorded here before the part it touches
     6).
 29. **Invitations by e-mail** (#133): **answered on 2026-12-27**: none. People are added once they signed in
     (section 5).
+30. **Several identity providers** (#109): **answered on 2026-12-27**: one for each server (section 5).
+31. **Guests, and links that give access** (#113): **answered on 2026-12-27**: neither (section 1).
+32. **Statistics about people** (#125): **answered on 2026-12-27**: none (sections 1 and 9).
+33. **Notifications by e-mail** (#103): **answered on 2026-12-27**: none is sent (section 1).
+34. **How long shared meetings stay** (#100): **answered on 2026-12-27**: until somebody removes them (section 4).

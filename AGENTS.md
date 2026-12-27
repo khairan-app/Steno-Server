@@ -140,7 +140,6 @@ Do not settle these in code, in a pull request or in documentation. Write them u
 (`docs/design.md`, Open questions) and wait:
 
 - where the container images are published;
-- how the app's building blocks (theme, icons, Markdown renderer) are shared with the web application;
 - who the licensor is (`Required Notice`, before the first release);
 - the open issues labelled `decision`;
 - any choice that would touch one of the guarantees above.
