@@ -125,6 +125,11 @@ fn every_problem_is_reported_at_once() {
 }
 
 #[test]
+fn a_server_name_that_reads_otherwise_than_it_is_written_is_refused() {
+    Site::new().with("name = \"Orbis\"", "name = \"Orbis\\u202E\"").refused(&["name"]);
+}
+
+#[test]
 fn a_secret_in_the_file_is_refused_and_never_repeated() {
     for line in [format!("client_secret = \"{SECRET}\""), format!("Client_Secret = \"{SECRET}\""), format!("secret = \"{SECRET}\"")] {
         let problems = Site::new().with("client_id = ", &format!("{line}\nclient_id = ")).load().expect_err("a secret was accepted");

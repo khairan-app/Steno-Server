@@ -11,7 +11,7 @@
 use rusqlite::{OptionalExtension, params};
 
 use crate::audit::{Action, Record};
-use crate::{Actor, Error, Id, Interface, Tx};
+use crate::{Actor, Error, Id, Interface, Tx, cleaned};
 
 /// A person's role in a project.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -78,9 +78,9 @@ pub struct Administration<'t> {
 }
 
 /// A project's name as it is kept.
-pub(crate) fn project_name(name: &str) -> Result<&str, Error> {
-    let name = name.trim();
-    if name.is_empty() || name.chars().count() > 120 || name.chars().any(char::is_control) {
+pub(crate) fn project_name(name: &str) -> Result<String, Error> {
+    let name = cleaned(name, usize::MAX);
+    if name.is_empty() || name.chars().count() > 120 {
         return Err(Error::InvalidInput("a project name is one line of 1 to 120 characters"));
     }
     Ok(name)
@@ -314,6 +314,33 @@ impl Administration<'_> {
                     db.execute("UPDATE person SET closed_at = ?2 WHERE id = ?1", params![person, self.tx.now])?;
                     db.execute("DELETE FROM session WHERE person_id = ?1", [person])?;
                     self.tx.record(&Record { person: Some(person), ..self.record(Action::AccountClosed) })
+                }
+            }
+        })
+    }
+
+    /// Opens a closed account again. The person keeps the roles they had on projects, and nothing
+    /// that was signed in: an app that has not asked since the closing was never told of it, and
+    /// its tokens must not open anything again. The administrator role is not given back: the
+    /// group says it again at the next sign-in, or the operator does.
+    pub fn reopen_account(&self, person: Id) -> Result<(), Error> {
+        self.tx.change(|| {
+            let db = &self.tx.db;
+            let closed: Option<bool> =
+                db.query_row("SELECT closed_at IS NOT NULL FROM person WHERE id = ?1", [person], |r| r.get(0)).optional()?;
+            match closed {
+                None => Err(Error::NotFound),
+                Some(false) => Ok(()),
+                Some(true) => {
+                    db.execute("UPDATE person SET closed_at = NULL, server_role = 'member' WHERE id = ?1", [person])?;
+                    let devices = db
+                        .prepare("SELECT id FROM device WHERE person_id = ?1 AND revoked_at IS NULL")?
+                        .query_map([person], |r| r.get(0))?
+                        .collect::<Result<Vec<Id>, _>>()?;
+                    for device in devices {
+                        self.tx.revoke(device)?;
+                    }
+                    self.tx.record(&Record { person: Some(person), ..self.record(Action::AccountReopened) })
                 }
             }
         })

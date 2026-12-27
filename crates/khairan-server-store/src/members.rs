@@ -86,6 +86,8 @@ pub struct AdminPerson {
     pub email: Option<String>,
     pub administrator: bool,
     pub closed: bool,
+    /// How many projects they have a role on, closed or not.
+    pub projects: u32,
 }
 
 /// A project, as an administrator lists it: its name and counts.
@@ -270,10 +272,13 @@ impl Administration<'_> {
 
     /// Everybody who ever signed in.
     pub fn people(&self) -> Result<Vec<AdminPerson>, Error> {
-        let sql = "SELECT id, name, email, server_role <> 'member', closed_at IS NOT NULL FROM person ORDER BY name, id";
+        let sql = "SELECT p.id, p.name, p.email, p.server_role <> 'member', p.closed_at IS NOT NULL,
+                     (SELECT count(*) FROM project_grant g WHERE g.person_id = p.id)
+                   FROM person p ORDER BY p.name, p.id";
         let mut statement = self.tx.db.prepare(sql)?;
         let people = statement.query_map([], |r| {
-            Ok(AdminPerson { id: r.get(0)?, name: r.get(1)?, email: r.get(2)?, administrator: r.get(3)?, closed: r.get(4)? })
+            let (id, name, email) = (r.get(0)?, r.get(1)?, r.get(2)?);
+            Ok(AdminPerson { id, name, email, administrator: r.get(3)?, closed: r.get(4)?, projects: r.get(5)? })
         })?;
         Ok(people.collect::<Result<_, _>>()?)
     }

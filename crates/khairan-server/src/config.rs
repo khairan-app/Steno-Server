@@ -10,6 +10,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use khairan_server_store::is_unclean;
 use tokio_rustls::rustls::pki_types::pem::PemObject as _;
 use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use tokio_rustls::rustls::{self, ServerConfig};
@@ -125,7 +126,13 @@ fn read_config(table: Table, secret_variable: Option<OsString>) -> Result<Config
     let data_dir = root.required(p, "data_dir").and_then(|dir| root.check(p, "data_dir", data_directory(&dir)));
     let public_url =
         root.required(p, "public_url").and_then(|url| root.check(p, "public_url", public_origin(&url, development).map(|()| url)));
-    let name = root.required(p, "name").and_then(|name| root.check(p, "name", one_line(name, 120)));
+    let name = root.required(p, "name").and_then(|name| {
+        let name = one_line(name, 120).and_then(|name| match name.chars().any(is_unclean) {
+            true => Err("holds a character that hides or turns text around".to_owned()),
+            false => Ok(name),
+        });
+        root.check(p, "name", name)
+    });
     let listen = root.required(p, "listen").and_then(|listen| {
         let address = listen.parse::<SocketAddr>().map_err(|_error| "must be an address and a port, as 127.0.0.1:8080");
         root.check(p, "listen", address.map_err(str::to_owned))

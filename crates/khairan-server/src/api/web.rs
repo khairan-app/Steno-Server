@@ -101,6 +101,7 @@ pub(super) fn routes(web: Arc<Web>) -> Router {
         .route("/web/api/admin/projects", get(all_projects))
         .route("/web/api/admin/projects/{id}", delete(delete_unowned_project))
         .route("/web/api/admin/people/{id}/close", post(close_account))
+        .route("/web/api/admin/people/{id}/reopen", post(reopen_account))
         .route("/web/api/admin/people/{id}/revoke-devices", post(revoke_devices))
         .with_state(web)
 }
@@ -526,7 +527,7 @@ async fn all_people(State(web): State<Arc<Web>>, Extension(actor): Extension<Act
         .iter()
         .map(|p| {
             json!({ "id": p.id.to_string(), "name": p.name, "email": p.email,
-                    "role": if p.administrator { "admin" } else { "member" }, "closed": p.closed })
+                    "role": if p.administrator { "admin" } else { "member" }, "closed": p.closed, "projects": p.projects })
         })
         .collect();
     Ok(ok(&json!({ "people": people })))
@@ -547,6 +548,12 @@ async fn all_projects(State(web): State<Arc<Web>>, Extension(actor): Extension<A
 async fn close_account(State(web): State<Arc<Web>>, Extension(actor): Extension<Actor>, Path(person): Path<String>) -> Answer {
     let person = path_id(&person)?;
     web.run(move |tx| tx.administrator(&actor)?.close_account(person)).await?;
+    Ok(done())
+}
+
+async fn reopen_account(State(web): State<Arc<Web>>, Extension(actor): Extension<Actor>, Path(person): Path<String>) -> Answer {
+    let person = path_id(&person)?;
+    web.run(move |tx| tx.administrator(&actor)?.reopen_account(person)).await?;
     Ok(done())
 }
 

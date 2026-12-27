@@ -294,7 +294,7 @@ async fn projects_are_listed_to_members_and_created_with_their_creator_as_owner(
     assert_eq!(made.status, 201, "{}", made.body);
     let made = made.json();
     assert_eq!((made["name"].as_str(), made["role"].as_str(), made["subscribed"].as_bool()), (Some("Ocelot"), Some("owner"), Some(false)));
-    for body in ["", "{}", "[]", "\"Ocelot\"", r#"{ "name": 3 }"#, r#"{ "name": "" }"#, r#"{ "name": "a\nb" }"#, "{"] {
+    for body in ["", "{}", "[]", "\"Ocelot\"", r#"{ "name": 3 }"#, r#"{ "name": "" }"#, r#"{ "name": "\u202e\n" }"#, "{"] {
         assert_eq!(post(body).await.refusal(), (400, "invalid_request".to_owned()), "{body}");
     }
 }

@@ -41,7 +41,7 @@ pub use rights::{Administration, Proof, Right, Role};
 pub use sessions::{Opened, SESSION_IDLE, SESSION_LIFETIME, Session};
 pub use state::Usage;
 pub use tokens::{ACCESS_LIFETIME, Account, Actor, Device, Refresh, SignIn, Tokens};
-pub use value::{FileHash, Id, Time};
+pub use value::{FileHash, Id, Time, cleaned, is_unclean};
 
 use files::Files;
 

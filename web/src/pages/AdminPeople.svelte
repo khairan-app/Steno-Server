@@ -16,6 +16,7 @@
     email: string | null;
     role: 'member' | 'admin';
     closed: boolean;
+    projects: number;
   }
 
   const list = new Remote<{ people: Person[] }>('/web/api/admin/people');
@@ -23,19 +24,25 @@
   let shown = $state(100);
   const found = $derived((list.data?.people ?? []).filter((p) => matches(typed, p.name, p.email)));
 
-  let asked = $state<{ what: 'close' | 'revoke-devices'; person: Person } | null>(null);
+  type What = 'close' | 'reopen' | 'revoke-devices';
+  let asked = $state<{ what: What; person: Person } | null>(null);
   let failure = $state<Failure | null>(null);
 
   async function carryOut() {
     if (!asked) return;
     const answer = await change('POST', `/web/api/admin/people/${asked.person.id}/${asked.what}`, {});
     if (!answer.ok) return void (failure = answer.failure);
-    announce(asked.what === 'close' ? t('Le compte a été fermé.') : t('Les appareils et navigateurs ont été déconnectés.'));
+    const done = {
+      close: t('Le compte a été fermé.'),
+      reopen: t('Le compte a été rouvert.'),
+      'revoke-devices': t('Les appareils et navigateurs ont été déconnectés.'),
+    };
+    announce(done[asked.what]);
     await list.load();
     asked = null;
   }
 
-  function ask(what: 'close' | 'revoke-devices', person: Person) {
+  function ask(what: What, person: Person) {
     [asked, failure] = [{ what, person }, null];
   }
 </script>
@@ -67,7 +74,11 @@
             </span>
             <div class="meta">{person.email || t('Sans adresse')}</div>
           </div>
-          {#if !person.closed && person.id !== session.me?.id}
+          {#if person.closed}
+            <div class="does">
+              <button type="button" class="btn sm" aria-label={t('Rouvrir le compte de {name}', { name: person.name })} onclick={() => ask('reopen', person)}>{t('Rouvrir le compte')}</button>
+            </div>
+          {:else if person.id !== session.me?.id}
             <div class="does">
               <button type="button" class="btn sm" aria-label={t('Déconnecter les appareils de {name}', { name: person.name })} onclick={() => ask('revoke-devices', person)}>{t('Déconnecter les appareils')}</button>
               <button type="button" class="btn sm danger" aria-label={t('Fermer le compte de {name}', { name: person.name })} onclick={() => ask('close', person)}>{t('Fermer le compte')}</button>
@@ -83,18 +94,32 @@
 {/if}
 
 {#if asked}
-  {@const closing = asked.what === 'close'}
+  {@const { what, person } = asked}
+  {@const name = person.name}
   <Dialog
-    title={closing ? t('Fermer le compte de {name} ?', { name: asked.person.name }) : t('Déconnecter les appareils de {name} ?', { name: asked.person.name })}
-    confirm={closing ? t('Fermer le compte') : t('Déconnecter')}
-    danger
+    title={what === 'close'
+      ? t('Fermer le compte de {name} ?', { name })
+      : what === 'reopen'
+        ? t('Rouvrir le compte de {name} ?', { name })
+        : t('Déconnecter les appareils de {name} ?', { name })}
+    confirm={what === 'close' ? t('Fermer le compte') : what === 'reopen' ? t('Rouvrir le compte') : t('Déconnecter')}
+    danger={what !== 'reopen'}
     {failure}
     onconfirm={carryOut}
     onclose={() => (asked = null)}
   >
-    {#if closing}
+    {#if what === 'close'}
       <p>{t('Cette personne ne pourra plus se connecter. Son application Khairan supprimera les copies reçues de ce serveur.')}</p>
-      <p>{t('Les réunions qu’elle a partagées restent dans leurs projets. Cette page ne permet pas de rouvrir un compte.')}</p>
+      <p>{t('Les réunions qu’elle a partagées restent dans leurs projets. Un administrateur peut rouvrir le compte.')}</p>
+    {:else if what === 'reopen'}
+      <p>
+        {t('Cette personne pourra de nouveau se connecter, si l’annuaire de l’entreprise l’accepte.')}
+        {person.projects === 0 ? t('Elle n’a de rôle sur aucun projet.') : tn(person.projects, 'Elle retrouvera son rôle sur {n} projet.', 'Elle retrouvera ses rôles sur {n} projets.')}
+      </p>
+      <p>{t('Ses anciens appareils et navigateurs restent déconnectés.')}</p>
+      {#if person.role === 'admin'}
+        <p>{t('Cette page ne rend pas le rôle d’administrateur : il revient avec le groupe de l’annuaire, ou l’opérateur du serveur le redonne.')}</p>
+      {/if}
     {:else}
       <p>{t('Ses applications et ses navigateurs devront se connecter à nouveau. Rien n’est supprimé sur ses ordinateurs.')}</p>
     {/if}

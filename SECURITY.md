@@ -54,7 +54,8 @@ and this section completed, before any first release. In short:
   a host name of its own: another service on the same name, on another port, could replace the cookie.
 - Somebody removed from the provider can no longer sign in, but the app they signed in with keeps
   reading until that sign-in ends (`access.sign_in_days`, 7 days by default), unless an administrator
-  closes their account.
+  closes their account. An administrator can open a closed account again: the person then signs in
+  anew, with the roles that were not removed meanwhile and no device or session from before.
 - A person reads a project only as one of its members (reader, contributor or owner). Being an
   administrator of the server gives **no access to content**.
 - A project's owners remove what others shared into it, never change it, and they archive or delete

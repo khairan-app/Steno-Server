@@ -359,3 +359,41 @@ test('a violation of the policy would be seen', async ({ page, complaints }) => 
   await expect.poll(() => complaints.length).toBeGreaterThan(0);
   complaints.length = 0;
 });
+
+test('a closed account is opened again, and the person finds their projects', async ({ page, browser, server }) => {
+  await signIn(page, 'lea', '/admin/people');
+  const row = page.getByRole('listitem').filter({ hasText: 'Emma Leroy' });
+  await expect(row).toContainText('Compte fermé');
+  await row.getByRole('button', { name: 'Rouvrir le compte de Emma Leroy' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toContainText('Cette personne pourra de nouveau se connecter');
+  await expect(dialog).toContainText('Elle retrouvera son rôle sur 1 projet.');
+  await checked(page, 1280);
+  await dialog.getByRole('button', { name: 'Rouvrir le compte' }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(row).not.toContainText('Compte fermé');
+
+  // And closing says who can undo it.
+  await row.getByRole('button', { name: 'Fermer le compte de Emma Leroy' }).click();
+  await expect(dialog).toContainText('Un administrateur peut rouvrir le compte.');
+  await dialog.getByRole('button', { name: 'Annuler' }).click();
+
+  const context = await browser.newContext({ locale: 'fr-FR', baseURL: server });
+  const emma = await context.newPage();
+  await signIn(emma, 'emma');
+  await expect(emma.getByRole('link', { name: 'Ancien partenariat' })).toBeVisible();
+  await context.close();
+});
+
+test('opening an account again reads in English, and on a phone', async ({ browser, server }) => {
+  const context = await browser.newContext({ locale: 'en-GB', baseURL: server, viewport: sizes.phone });
+  const page = await context.newPage();
+  await signIn(page, 'lea', '/admin/people');
+  await page.getByRole('button', { name: 'Reopen the account of Emma Leroy' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toContainText('This person will be able to sign in again');
+  await checked(page, 390);
+  await dialog.getByRole('button', { name: 'Reopen the account' }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'The account was reopened.' })).toBeVisible();
+  await context.close();
+});
