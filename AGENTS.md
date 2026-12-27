@@ -34,8 +34,8 @@ Where things are:
 
 **Status**: `serve` opens the store, signs the app in with the identity provider (`/oauth/…`) and
 answers `GET /api/v1/server` and, to a token, the app's reads (projects, subscriptions, manifest,
-files, withdrawal). A browser signs in at `/sign-in` and the server's own pages will call `/web/api/…`
-(session, projects, members, administration); no page is written yet. The operator's commands (`admin`, `audit`, `backup`, `restore`, `check`) work on
+files, withdrawal). A browser signs in at `/sign-in` and the server's own pages (`web/`) call `/web/api/…`
+(session, projects, members, administration); they show no meeting yet. The operator's commands (`admin`, `audit`, `backup`, `restore`, `check`) work on
 the host. The maintainer answered the questions that came before
 any code on 2026-12-27: the first slice (`docs/design.md`, section 14) can be built. A part whose
 question is still open waits for its answer.
@@ -56,8 +56,11 @@ In `web/`, when it or the pages' serving changed:
 npm ci
 npm run check && npm test && npm run build
 npm audit --omit=dev
-npm run test:e2e       # the real binary in Playwright's Chromium (npx playwright install chromium)
+npm run test:e2e       # the real service in Playwright's Chromium (npx playwright install chromium)
 ```
+
+`playwright install` removes the browsers it does not know from the shared cache: on a computer that
+other projects use, set `PLAYWRIGHT_BROWSERS_PATH` to a folder under `target/` first.
 
 CI runs these with the exact compiler of `.github/workflows/ci.yml` (raise it with `rust-version`),
 and builds the static Linux binary, which must need no library of the system. `CI` is the one check
@@ -190,7 +193,11 @@ Do not settle these in code, in a pull request or in documentation. Write them u
   fails. `build.rs` reads `web/dist`: run `npm run build` in `web/` before testing pages by hand.
 - The pages' Content-Security-Policy allows no inline style: no `style` attribute, no `style:`
   directive, no `data:` address. A browser test fails on any violation.
-- Every text of the pages is `t('…')` in French, with its English in `web/src/i18n/en.ts`.
+- Every text of the pages is `t('…')` in French, with its English in `web/src/i18n/en.ts` (`tn` for a
+  count). The i18n test reads literals only.
+- The browser tests sign in for real: `crates/khairan-server/tests/browser_server.rs` (ignored by
+  `cargo test`, built by `web/e2e/build.ts`) serves the router with the made-up provider and a
+  made-up world. It is test code: nothing of it goes into what is installed.
 - A route is added to the router **before** `http::guard`: one added after it has no bounds, no
   security headers and no log line. A JSON error a handler writes itself passes the guard unchanged.
 - Tests that need a data directory write under `CARGO_TARGET_TMPDIR`: the system's temporary

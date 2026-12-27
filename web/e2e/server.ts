@@ -1,92 +1,78 @@
-// The real server, on a loopback port the system chose, with a data directory of its own under the
-// build directory: the server refuses one under a world-writable directory. Its identity provider is
-// made up and never asked, as nothing here signs in.
+// The real service on a loopback port the system chose, with its made-up identity provider and a
+// made-up world (`crates/khairan-server/tests/browser_server.rs`): the sign-in is a real one. The
+// one difference from an installation: the provider's name is resolved to this computer.
 
-import { spawn, type ChildProcess } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:net';
-import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { test as base, expect } from '@playwright/test';
+import { spawn } from 'node:child_process';
+import { test as base, expect, type BrowserContext, type Page } from '@playwright/test';
 
-const target = fileURLToPath(new URL('../../target', import.meta.url));
+export type Seed = 'orbis' | 'large';
+export type Person = 'lea' | 'bruno' | 'chloe' | 'hugo' | 'markup' | 'emma' | 'nadia';
 
-/** A port that was free a moment ago: `public_url` has to name it before the server starts. */
-function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const probe = createServer();
-    probe.once('error', reject);
-    probe.listen(0, '127.0.0.1', () => {
-      const address = probe.address();
-      probe.close(() => (address && typeof address === 'object' ? resolve(address.port) : reject(new Error('no port'))));
-    });
+async function start(seed: Seed): Promise<{ url: string; stop: () => void }> {
+  const child = spawn(process.env.BROWSER_SERVER!, ['serve_for_browsers', '--ignored', '--exact', '--nocapture'], {
+    env: { ...process.env, SEED: seed },
+    stdio: ['pipe', 'pipe', 'pipe'],
   });
-}
-
-async function start(name: string): Promise<{ url: string; child: ChildProcess; folder: string }> {
-  mkdirSync(join(target, 'e2e'), { recursive: true });
-  const folder = mkdtempSync(join(target, 'e2e', 'server-'));
-  const data = join(folder, 'data');
-  mkdirSync(data, { mode: 0o700 });
-  chmodSync(data, 0o700);
-  writeFileSync(join(folder, 'secret'), 'made-up-client-secret\n', { mode: 0o600 });
-  const url = `http://127.0.0.1:${await freePort()}`;
-  const config = join(folder, 'config.toml');
-  const lines = [
-    `data_dir = ${JSON.stringify(data)}`,
-    `public_url = "${url}"`,
-    'insecure_development = true',
-    `name = ${JSON.stringify(name)}`,
-    `listen = "${url.slice('http://'.length)}"`,
-    '[identity_provider]',
-    'issuer = "https://login.orbis.example"',
-    'client_id = "khairan-server"',
-    `client_secret_file = ${JSON.stringify(join(folder, 'secret'))}`,
-  ];
-  writeFileSync(config, `${lines.join('\n')}\n`, { mode: 0o600 });
-
-  const env = { ...process.env };
-  delete env.KHAIRAN_OIDC_CLIENT_SECRET;
-  const child = spawn(join(target, 'debug', 'khairan-server'), ['serve', '--config', config], { env, stdio: ['ignore', 'ignore', 'pipe'] });
-  await new Promise<void>((resolve, reject) => {
-    let said = '';
-    child.stderr!.on('data', (chunk: Buffer) => {
-      said += chunk.toString();
-      if (said.includes('listening on ')) resolve();
+  let out = '';
+  let err = '';
+  child.stderr.on('data', (chunk: Buffer) => (err = (err + chunk.toString()).slice(-4000)));
+  const url = await new Promise<string>((resolve, reject) => {
+    child.stdout.on('data', (chunk: Buffer) => {
+      out += chunk.toString();
+      const said = out.match(/SERVER (http:\S+)\n/);
+      if (said) resolve(said[1]);
     });
-    child.once('exit', (code) => reject(new Error(`the server stopped (${code}): ${said}`)));
+    child.once('exit', (code) => reject(new Error(`the server stopped (${code}): ${out}${err}`)));
     child.once('error', reject);
   });
-  return { url, child, folder };
+  child.removeAllListeners('exit');
+  // It serves until its input closes.
+  return { url, stop: () => child.stdin.end() };
+}
+
+/** Who the made-up provider will say is at this browser. */
+export async function as(context: BrowserContext, person: Person): Promise<void> {
+  await context.addCookies([{ name: 'person', value: person, domain: 'id.orbis.example', path: '/' }]);
+}
+
+/** Signs `person` in from the button of the sign-in page, and arrives at `path`. */
+export async function signIn(page: Page, person: Person, path = '/'): Promise<void> {
+  await as(page.context(), person);
+  await page.goto(path);
+  await page.getByRole('link', { name: /^(Se connecter|Sign in)$/ }).click();
+  // Hidden behind the menu on a phone: there all the same.
+  await expect(page.locator('nav').first()).toBeAttached();
 }
 
 interface Fixtures {
+  seed: Seed;
+  server: string;
   /** What the page or the browser refused or complained of: empty at the end of every test. */
   complaints: string[];
 }
 
-export const test = base.extend<Fixtures, { server: string }>({
-  server: [
-    async ({}, use) => {
-      const { url, child, folder } = await start('Orbis');
-      await use(url);
-      child.removeAllListeners('exit');
-      child.kill();
-      rmSync(folder, { recursive: true, force: true });
-    },
-    { scope: 'worker' },
-  ],
+export const test = base.extend<Fixtures>({
+  seed: ['orbis', { option: true }],
+  server: async ({ seed }, use) => {
+    const { url, stop } = await start(seed);
+    await use(url);
+    stop();
+  },
   baseURL: async ({ server }, use) => use(server),
   complaints: [
-    async ({ page }, use) => {
+    async ({ context }, use) => {
       const complaints: string[] = [];
       // A violation of the Content-Security-Policy is an event and a line of the console.
-      page.on('console', (message) => {
-        if (message.type() === 'error' || message.type() === 'warning') complaints.push(message.text());
+      context.on('console', (message) => {
+        if (message.type() !== 'error' && message.type() !== 'warning') return;
+        // The browser's own line for an answer the pages expect: not signed in, gone, refused.
+        if (/^Failed to load resource: .* status of (401|403|404|409|429) /.test(message.text())) return;
+        complaints.push(message.text());
       });
-      page.on('pageerror', (error) => complaints.push(error.message));
-      await page.exposeFunction('violated', (what: string) => complaints.push(what));
-      await page.addInitScript(() => {
+      context.on('weberror', (error) => complaints.push(error.error().message));
+      await context.exposeFunction('violated', (what: string) => complaints.push(what));
+      // Only on the server's own pages: the provider's page is made up.
+      await context.addInitScript(() => {
         document.addEventListener('securitypolicyviolation', (e) =>
           (window as unknown as { violated(what: string): void }).violated(`${e.violatedDirective} ${e.blockedURI}`),
         );

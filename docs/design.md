@@ -2,8 +2,8 @@
 
 **Status: the configuration, the HTTP service, what the server keeps (`crates/khairan-server-store`:
 sections 4, 6, 7 for tokens, and 9), the sign-in of the app (sections 5 and 7) and the reads it asks
-for, the browser's session and what the web interface will call for the people of a project are
-implemented**; nothing can be shared yet, and the web application is its sign-in page only. What the maintainer decided (decision D-009 of the app
+for, the browser's session, and the web pages for projects, their members, a person's account and the
+administration are implemented**; nothing can be shared yet, and the pages show no meeting. What the maintainer decided (decision D-009 of the app
 repository, the design validated on 2026-12-12, the answers of 2026-12-26 and 2026-12-27) is marked
 **Decided** or **answered**; everything else is a **Proposal** and may change. The questions that came
 before any code were answered on 2026-12-27, so the first slice (section 14) can be built. The
@@ -772,6 +772,23 @@ is its design language and its building blocks, not its screens.
   serves G9. The session cookie is `HttpOnly`: the page's code never holds a credential.
 - **Never to record**: the web application captures nothing and uploads no meeting. Sharing stays in
   the app, on the user's action.
+
+### What the pages hold
+
+- **One's projects** with one's role, creating one when allowed; an archived project says so and what
+  it means. **A project**: its name, its members with who gave each role and when, adding somebody
+  among those who already signed in, changing a role, removing, leaving, its history.
+- **My account**: the browsers and devices connected, ending each.
+- **Administration**, shown to administrators only: people (close an account, sign out its devices)
+  and projects (counts, never content). A project one is not a member of can be managed there, and
+  joining it is seen by its owners.
+- A page is shown by its address (`/`, `/projects/{id}`, `/account`, `/admin/…`); the server answers
+  them all with the same file, and `/web/api` decides what may be read or done. What the pages hide
+  is a convenience, never the rule.
+- Every change that is hard to undo asks once, in a dialog whose safe button has the focus.
+- The token a change needs (`X-CSRF-Token`) is held in memory only. When the session ends under an
+  open page, the page stays, and signing in again opens in another tab.
+- Names come from outside: shown as text, on one line, cut with the whole available.
 
 ### How the pages are built and served
 

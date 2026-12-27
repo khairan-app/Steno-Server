@@ -59,10 +59,25 @@ a { color: inherit; }
 }
 .btn.primary { background: var(--accent); border-color: transparent; color: var(--accent-ink); }
 .btn.primary:hover { background: var(--accent-hover); }
+.btn:hover:not(:disabled):not(.primary):not(.danger) { background: var(--surface-2); }
+.btn:disabled { opacity: 0.5; }
+.btn.danger { color: var(--err-text); }
+.btn.danger:hover:not(:disabled) { background: var(--err-soft); }
+.btn.danger.solid { background: var(--live-solid); border-color: transparent; color: #fff; }
+.btn.danger.solid:hover:not(:disabled) { background: color-mix(in srgb, var(--live-solid) 88%, #000); }
+.btn.sm { min-height: 28px; padding: 0 10px; font-size: var(--fs-meta); border-radius: 7px; }
 .btn.lg { min-height: 40px; padding: 8px 18px; font-size: var(--fs-body); font-weight: 600; border-radius: 10px; }
 
+input[type='radio'] {
+  accent-color: var(--accent);
+  width: 15px;
+  height: 15px;
+  margin: 0;
+}
+
 .input {
-  height: 30px;
+  min-width: 0;
+  height: 32px;
   padding: 0 8px;
   border: 1px solid var(--field-border);
   border-radius: var(--radius);

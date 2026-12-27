@@ -98,6 +98,8 @@ pub(crate) struct Behaviour {
     pub(crate) discovery_changes: Value,
     /// Who signs in.
     pub(crate) person: Value,
+    /// Who else may: a browser that sends the cookie `person=<key>` signs in as that one.
+    pub(crate) people: HashMap<String, Value>,
     /// Replaces claims of the identity token; `null` removes one.
     pub(crate) claim_changes: Value,
 }
@@ -115,6 +117,7 @@ struct Grant {
     nonce: String,
     challenge: String,
     redirect_uri: String,
+    person: Option<Value>,
     used: bool,
 }
 
@@ -189,18 +192,21 @@ async fn discovery(State(shared): State<Shared>) -> Response {
     }
 }
 
-async fn authorize(State(shared): State<Shared>, RawQuery(query): RawQuery) -> Response {
+async fn authorize(State(shared): State<Shared>, headers: HeaderMap, RawQuery(query): RawQuery) -> Response {
     let query = pairs(&query.unwrap());
     assert_eq!(query["response_type"], "code");
     assert_eq!(query["client_id"], CLIENT_ID);
     assert_eq!(query["code_challenge_method"], "S256");
     assert!(query["scope"].split(' ').any(|scope| scope == "openid"), "{query:?}");
+    let cookie = headers.get(header::COOKIE).and_then(|value| value.to_str().ok()?.split("; ").find_map(|c| c.strip_prefix("person=")));
+    let person = cookie.map(|key| shared.behaviour.lock().unwrap().people[key].clone());
     let mut seen = shared.seen.lock().unwrap();
     let code = format!("made-up-code-{}", seen.codes.len() + 1);
     let grant = Grant {
         nonce: query["nonce"].clone(),
         challenge: query["code_challenge"].clone(),
         redirect_uri: query["redirect_uri"].clone(),
+        person,
         used: false,
     };
     seen.codes.insert(code.clone(), grant);
@@ -246,7 +252,7 @@ async fn token(State(shared): State<Shared>, headers: HeaderMap, body: String) -
     let mut claims = json!({
         "iss": shared.issuer, "aud": CLIENT_ID, "iat": NOW, "exp": NOW + 300, "nonce": grant.nonce,
     });
-    for changes in [&behaviour.person, &behaviour.claim_changes] {
+    for changes in [grant.person.as_ref().unwrap_or(&behaviour.person), &behaviour.claim_changes] {
         for (key, value) in changes.as_object().into_iter().flatten() {
             if value.is_null() {
                 claims.as_object_mut().unwrap().remove(key);
@@ -314,6 +320,7 @@ pub(crate) async fn start(key: Key) -> Fake {
             token_endpoint: TokenEndpoint::Right,
             discovery_changes: json!({}),
             person: lea(),
+            people: HashMap::new(),
             claim_changes: json!({}),
         })),
         seen: Arc::default(),

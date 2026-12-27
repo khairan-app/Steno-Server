@@ -7,7 +7,7 @@
     "check": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings && tsc -p tsconfig.node.json",
     "test": "vitest run",
     "build": "vite build",
-    "test:e2e": "vite build && cargo build -p khairan-server --manifest-path ../Cargo.toml && playwright test"
+    "test:e2e": "vite build && playwright test"
   },
   "dependencies": {
     "svelte": "5.61.1"

@@ -83,7 +83,8 @@ and this section completed, before any first release. In short:
 The web application is served by the server from its own binary, under a Content Security Policy
 that allows its own origin only: no inline script or style, no `eval`, no frame, no other host. The
 browser is told that the pages use no camera, microphone or screen capture. The browser keeps the
-language and theme a person chose, and nothing else.
+language and theme a person chose, and nothing else: what the pages read, and the token a change
+needs, stay in memory. Names come from outside and are shown as text only.
 
 ### What the operator is responsible for
 

@@ -1,0 +1,200 @@
+//! **Not a test**: the server that the browser tests of `web/` drive, and never a part of what is
+//! installed. It is the real service (router, sign-in, store) with the made-up identity provider,
+//! a made-up world of Orbis, and one change: the provider's name is resolved to this computer.
+//!
+//! It prints `SERVER <address>` and serves until its input closes. A browser chooses who signs in
+//! with a cookie `person=<key>` on the provider's host (see [`PEOPLE`]).
+#![cfg(test)]
+
+mod common;
+#[path = "common/provider.rs"]
+#[allow(dead_code, reason = "each test binary uses a part of the fake provider")]
+mod provider;
+
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use common::Folder;
+use khairan_server::api::app;
+use khairan_server::config::load;
+use khairan_server::data::Data;
+use khairan_server::http::{Info, Limits, Log, serve};
+use khairan_server::oauth::{self, Clock};
+use khairan_server::sign_in::{Provider, outbound};
+use khairan_server_outbound::Resolve;
+use khairan_server_store::{Actor, CheckedMeeting, Id, MeetingFacts, Right, Role, SignIn, Store, Time};
+use provider::{CLIENT_ID, Key, SECRET};
+use serde_json::json;
+use tokio::net::TcpListener;
+
+/// The key of the cookie, the name and the address. `lea` administers.
+const PEOPLE: [(&str, &str, &str); 7] = [
+    ("lea", "Léa Martin", "lea.martin@orbis.example"),
+    ("bruno", "Bruno Petit", "bruno.petit@orbis.example"),
+    ("chloe", "Chloé Nguyen", "chloe.nguyen@orbis.example"),
+    ("hugo", "Hugo Bernard", "hugo.bernard@orbis.example"),
+    // A name may be anything, and an address may be missing.
+    ("markup", "<img src=x onerror=alert(1)> WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW שלום עולם", ""),
+    ("emma", "Emma Leroy", "emma.leroy@orbis.example"),
+    // Has not signed in yet: the seed leaves them out.
+    ("nadia", "Nadia Haddad", "nadia.haddad@orbis.example"),
+];
+
+struct Seed<'a> {
+    store: &'a Store,
+    issuer: &'a str,
+}
+
+impl Seed<'_> {
+    fn person(&self, key: &str, name: &str, email: &str) -> (Id, Actor) {
+        let who = SignIn {
+            issuer: self.issuer,
+            subject: key,
+            name,
+            email: Some(email).filter(|email| !email.is_empty()),
+            device_name: "",
+            administrator_by_group: Some(key == "lea"),
+            project_creator: false,
+        };
+        let opened = self.store.open_session(Time::now(), &who).unwrap();
+        (opened.person, self.store.session(Time::now(), &opened.token).unwrap())
+    }
+
+    fn project(&self, owner: &Actor, name: &str, members: &[(Id, Role)], meetings: usize) -> Id {
+        let project = self.store.transaction(Time::now(), |tx| Ok(tx.create_project(owner, name)?.project())).unwrap();
+        for &(person, role) in members {
+            let grant = self.store.transaction(Time::now(), |tx| tx.authorize(owner, project, Right::Manage)?.grant(person, role));
+            grant.unwrap();
+        }
+        for n in 0..meetings {
+            // One entry for a person and a share id: each meeting needs its own.
+            static SHARED: AtomicUsize = AtomicUsize::new(0);
+            let shared = SHARED.fetch_add(1, Ordering::Relaxed);
+            let facts = MeetingFacts {
+                share_id: Id::parse(&format!("00000000-0000-4000-8000-{shared:012}")).unwrap(),
+                exported_at: Time::now(),
+                transcript: false,
+                started_at: None,
+                ended_at: None,
+            };
+            let file = CheckedMeeting::for_tests(facts, format!("made-up meeting {n} of {name}").into_bytes());
+            let share = |tx: &khairan_server_store::Tx<'_>| tx.authorize(owner, project, Right::Contribute)?.share(&file);
+            self.store.transaction(Time::now(), share).unwrap();
+        }
+        project
+    }
+}
+
+fn orbis(seed: &Seed<'_>) {
+    let people: HashMap<&str, (Id, Actor)> =
+        PEOPLE.iter().filter(|(key, ..)| *key != "nadia").map(|(key, name, email)| (*key, seed.person(key, name, email))).collect();
+    let id = |key: &str| people[key].0;
+    let actor = |key: &str| &people[key].1;
+    use Role::{Contributor, Owner, Reader};
+
+    let site = seed.project(actor("lea"), "Refonte du site", &[(id("bruno"), Contributor), (id("chloe"), Reader)], 3);
+    seed.project(actor("bruno"), "Comité produit", &[(id("lea"), Contributor), (id("hugo"), Owner)], 1);
+    let moving = seed.project(actor("lea"), "Déménagement des bureaux", &[(id("hugo"), Reader)], 2);
+    seed.store.transaction(Time::now(), |tx| tx.authorize(actor("lea"), moving, Right::Manage)?.archive()).unwrap();
+    seed.project(actor("chloe"), "Recrutement 2027", &[(id("markup"), Contributor)], 0);
+    seed.project(actor("emma"), "Ancien partenariat", &[(id("bruno"), Reader)], 1);
+    seed.store.transaction(Time::now(), |tx| tx.administrator(actor("lea"))?.close_account(id("emma"))).unwrap();
+    // A history worth reading.
+    let change = |role| seed.store.transaction(Time::now(), |tx| tx.authorize(actor("lea"), site, Right::Manage)?.grant(id("chloe"), role));
+    change(Contributor).unwrap();
+    change(Reader).unwrap();
+
+    // What an account page lists: another browser and an application.
+    seed.person("lea", "Léa Martin", "lea.martin@orbis.example");
+    let app = SignIn {
+        issuer: seed.issuer,
+        subject: "lea",
+        name: "Léa Martin",
+        email: Some("lea.martin@orbis.example"),
+        device_name: "Khairan (macOS)",
+        administrator_by_group: Some(true),
+        project_creator: false,
+    };
+    seed.store.sign_in(Time::now(), &app, Duration::from_secs(7 * 24 * 3600)).unwrap();
+}
+
+/// What the lists have to hold up to: 2,000 people, 500 projects, all of which `lea` owns.
+fn large(seed: &Seed<'_>) {
+    let (_, lea) = seed.person("lea", "Léa Martin", "lea.martin@orbis.example");
+    for n in 0..1_999 {
+        seed.person(&format!("p{n}"), &format!("Personne {n:04}"), &format!("personne.{n}@orbis.example"));
+    }
+    for n in 0..500 {
+        seed.project(&lea, &format!("Projet {n:03}"), &[], 0);
+    }
+}
+
+#[tokio::test]
+#[ignore = "not a test: the server that the browser tests of web/ drive, until its input closes"]
+async fn serve_for_browsers() {
+    // Without a world to make, nobody is waiting for it: `cargo test -- --ignored` goes on.
+    let Ok(seed_name) = std::env::var("SEED") else { return };
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let fake = provider::start(Key::ec("first")).await;
+    // Today's identity tokens, not those of the Rust tests' frozen clock.
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+    fake.behave(|b| {
+        b.claim_changes = json!({ "iat": now, "exp": now + 3600 });
+        b.people = PEOPLE
+            .iter()
+            .map(|(key, name, email)| {
+                let groups = if *key == "lea" { vec!["khairan-admins"] } else { vec![] };
+                let mut claims = json!({ "sub": key, "name": name, "email": email, "email_verified": true, "groups": groups });
+                if email.is_empty() {
+                    claims.as_object_mut().unwrap().remove("email");
+                }
+                ((*key).to_owned(), claims)
+            })
+            .collect();
+    });
+
+    let folder = Folder::new();
+    let data = folder.dir("data", 0o700);
+    let authority = folder.file("authority.pem", &fake.authority_pem, 0o644);
+    let text = format!(
+        "data_dir = \"{}\"\npublic_url = \"http://{address}\"\ninsecure_development = true\nname = \"Orbis\"\n\
+         listen = \"{address}\"\n[identity_provider]\nissuer = \"{}\"\nclient_id = \"{CLIENT_ID}\"\nca_file = \"{}\"\n\
+         [access]\nadmin_group = \"khairan-admins\"\n",
+        data.display(),
+        fake.issuer,
+        authority.display(),
+    );
+    let config = load(&folder.file("config.toml", &text, 0o600), Some(SECRET.into())).unwrap();
+    let loopback: Resolve = Arc::new(|_host: &str, port| Ok(vec![SocketAddr::from(([127, 0, 0, 1], port))]));
+    let client = outbound(&config, khairan_server_outbound::Limits::default()).unwrap().resolving_with(loopback);
+    let store = Store::open(&config.data_dir).unwrap();
+    let seed = Seed { store: &store, issuer: &fake.issuer };
+    match seed_name.as_str() {
+        "orbis" => orbis(&seed),
+        "large" => large(&seed),
+        other => panic!("no world is called {other}"),
+    }
+
+    let info = Info {
+        server_id: store.server_id().to_string(),
+        name: config.name.clone(),
+        public_url: config.public_url.clone(),
+        policy: config.policy,
+        everyone_creates_projects: true,
+    };
+    let data = Data::new(store);
+    let log: Log = Arc::new(|line| eprintln!("{line}"));
+    let clock: Clock = Arc::new(SystemTime::now);
+    let sign_in = oauth::router(&config, Provider::new(&config, client), data.clone(), log.clone(), clock.clone());
+    let limits = Limits::default();
+    let app = app(&info, data, sign_in, clock, &limits, log);
+    tokio::spawn(serve(listener, app, None, limits, std::future::pending()));
+    println!("SERVER http://{address}");
+
+    let closed = tokio::task::spawn_blocking(|| std::io::copy(&mut std::io::stdin(), &mut std::io::sink()));
+    closed.await.unwrap().unwrap();
+}

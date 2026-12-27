@@ -34,6 +34,16 @@
   --accent-text: light-dark(#104e3a, #7fd4b0);
   --accent-soft: light-dark(rgba(19, 88, 66, 0.09), rgba(78, 151, 122, 0.13));
   --focus: light-dark(#135842, #6ec4a0);
+  --hover: light-dark(rgba(21, 33, 28, 0.045), rgba(255, 255, 255, 0.045));
+  --side-active: rgba(255, 255, 255, 0.11);
+  --side-hover: rgba(255, 255, 255, 0.06);
+
+  /* States: the colour behind white text, and the colours of small text on their own tint. */
+  --live-solid: light-dark(#c8323a, #d0393f);
+  --err-text: light-dark(#b03038, #ff6369);
+  --err-soft: light-dark(rgba(201, 53, 59, 0.09), rgba(255, 99, 105, 0.12));
+  --warn-text: light-dark(#8f5108, #e8a33d);
+  --warn-soft: light-dark(rgba(196, 122, 20, 0.12), rgba(232, 163, 61, 0.13));
 
   /* The forest band of the application, darker at night. */
   --side-1: light-dark(#123c2f, #0d1c17);
@@ -48,6 +58,7 @@
   --side-line: rgba(255, 255, 255, 0.1);
   --side-accent: #8dd6b8;
 
+  --shadow: 0 1px 2px light-dark(rgba(27, 31, 42, 0.06), rgba(0, 0, 0, 0.3)), 0 12px 32px light-dark(rgba(27, 31, 42, 0.12), rgba(0, 0, 0, 0.45));
   --shadow-xs: 0 1px 1px light-dark(rgba(27, 31, 42, 0.04), transparent);
 }
 
