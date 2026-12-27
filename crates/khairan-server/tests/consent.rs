@@ -183,7 +183,8 @@ async fn what_waits_is_answered_once() {
     for answer in ["allow", "refuse"] {
         let asked = asked_to_sign_in(&world).await;
         assert_eq!(world.press(&asked, answer).await.status, 303);
-        // A second press, or the back button: a sentence.
+        world.pass(2);
+        // Pressed again later, or the back button: a sentence.
         for again in ["allow", "refuse"] {
             let second = world.press(&asked, again).await;
             second.assert_page(400);
@@ -191,6 +192,38 @@ async fn what_waits_is_answered_once() {
         }
         let back = world.get(&asked.page(), &[("Cookie", &asked.cookie)]).await;
         back.assert_page(400);
+    }
+}
+
+/// Firefox drops the first answer for the second when a double click sends the form twice.
+#[tokio::test]
+async fn a_double_click_has_one_answer() {
+    let world = world().await;
+    for (answer, other) in [("allow", "refuse"), ("refuse", "allow")] {
+        let before = lines_with(&world, "the person refused");
+        let asked = asked_to_sign_in(&world).await;
+        let first = world.press(&asked, answer).await;
+        world.pass(1);
+        let second = world.press(&asked, answer).await;
+        assert_eq!((second.status, second.header("location")), (303, first.header("location")));
+        // Nothing for the other button, nor for another browser.
+        world.press(&asked, other).await.assert_page(400);
+        let theirs = asked_to_sign_in(&world).await;
+        for cookie in ["", theirs.cookie.as_str()] {
+            press(&world, &asked.request, answer, cookie, &FROM_HERE).await.assert_page(400);
+        }
+        if answer == "allow" {
+            assert_eq!(world.exchange(&second.sent("code").unwrap()).await.status, 200);
+        }
+        assert_eq!(lines_with(&world, "the person refused") - before, usize::from(answer == "refuse"));
+    }
+    // Counted once each: ten a minute, whatever the clicks.
+    world.pass(60);
+    for _ in 0..10 {
+        let asked = asked_to_sign_in(&world).await;
+        for _ in 0..2 {
+            assert!(world.press(&asked, "allow").await.sent("code").is_some());
+        }
     }
 }
 

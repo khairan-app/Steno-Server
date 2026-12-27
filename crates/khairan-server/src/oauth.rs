@@ -37,7 +37,7 @@ use crate::http::{Line, Log, Peer};
 use crate::limits::{self, Allowance, Over, Reached, Subject};
 use crate::metrics::SignInRefused;
 use crate::sign_in::{CALLBACK_PATH, Failure, Identity, Provider, Return, Trip, encoded, random, same};
-use waiting::{Codes, Consents, Presented, Rate, Trips, client, declared};
+use waiting::{Answers, Codes, Consents, Presented, Rate, Trips, client, declared};
 
 /// The one client there is: the app, which holds no secret.
 const APP: &str = "khairan-app";
@@ -95,6 +95,8 @@ struct Grant {
 struct Waiting {
     trips: Trips<Pending>,
     consents: Consents<consent::Asking>,
+    /// What the last presses were answered.
+    pressed: Answers<consent::Press>,
     codes: Codes<Grant, Id>,
     starts: Rate,
     wrong: Rate,
@@ -159,6 +161,7 @@ pub fn router(config: &Config, provider: Provider, data: Data, log: Log, clock: 
         waiting: Mutex::new(Waiting {
             trips: Trips::default(),
             consents: Consents::default(),
+            pressed: Answers::default(),
             codes: Codes::default(),
             starts: Rate::new(STARTS),
             wrong: Rate::new(WRONG),

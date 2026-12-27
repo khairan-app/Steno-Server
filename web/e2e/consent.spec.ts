@@ -79,7 +79,8 @@ test('allowed with the keyboard, the app gets its code', async ({ page, browserN
   await expect(page.getByRole('heading', { name: 'Back in the app' })).toBeVisible();
   expect(app.brought.map((query) => [query.get('state'), query.get('code')?.length])).toEqual([['made-up-state', 43]]);
 
-  // The back button: a sentence, and nothing more for the app.
+  // The back button, once the time of a double click is past: a sentence, and nothing more for the app.
+  await page.waitForTimeout(2100);
   await page.goBack();
   const again = page.getByRole('button', { name: 'Autoriser', exact: true });
   if (await again.isVisible()) await again.click();
@@ -87,6 +88,18 @@ test('allowed with the keyboard, the app gets its code', async ({ page, browserN
   expect(app.brought).toHaveLength(1);
   // The browser's own line for the answer that says so.
   complaints.splice(0, complaints.length, ...complaints.filter((line) => !/status of 400 /.test(line)));
+  withoutFirefoxNoise(complaints);
+  app.server.close();
+});
+
+test('a double click on « Autoriser » signs in all the same', async ({ page, complaints }) => {
+  const app = await listening();
+  await asked(page, app.redirect);
+  await page.getByRole('button', { name: 'Autoriser', exact: true }).dblclick();
+  await expect(page.getByRole('heading', { name: 'Back in the app' })).toBeVisible();
+  // The browser may bring the answer twice: it is the same.
+  expect(new Set(app.brought.map((query) => query.get('code'))).size).toBe(1);
+  expect(app.brought[0].get('code')).toHaveLength(43);
   withoutFirefoxNoise(complaints);
   app.server.close();
 });

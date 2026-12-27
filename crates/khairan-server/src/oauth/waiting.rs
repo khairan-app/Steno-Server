@@ -1,7 +1,7 @@
 //! What a sign-in leaves waiting, all of it in memory and bounded, and the rates by client address.
 //! A restart loses it, which only means signing in again. The time is always the caller's.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::hash::Hash;
 use std::net::{IpAddr, Ipv6Addr};
 use std::time::{Duration, SystemTime};
@@ -16,6 +16,8 @@ const MOST_CODES: usize = 1024;
 const CODES_OF_ONE: usize = 5;
 /// As long as the app waits for the browser to come back.
 pub(super) const CONSENT_LASTS: Duration = Duration::from_secs(5 * 60);
+/// How long the browser that pressed is given the same answer again: the time of a double click.
+const PRESSED_AGAIN: Duration = Duration::from_secs(2);
 const MOST_CONSENTS: usize = 1024;
 const CONSENTS_OF_ONE: usize = 5;
 const MOST_RATED: usize = 10_000;
@@ -227,6 +229,38 @@ impl<T> Consents<T> {
     }
 }
 
+struct Answer<K> {
+    press: K,
+    since: SystemTime,
+    location: String,
+}
+
+/// Where the last presses sent their browsers. A double click sends the form twice, and Firefox then
+/// drops the first answer for the second.
+pub(super) struct Answers<K> {
+    last: VecDeque<Answer<K>>,
+}
+
+impl<K> Default for Answers<K> {
+    fn default() -> Self {
+        Self { last: VecDeque::new() }
+    }
+}
+
+impl<K: PartialEq> Answers<K> {
+    pub(super) fn keep(&mut self, press: K, now: SystemTime, location: String) {
+        self.last.retain(|a| fresh(a.since, now, PRESSED_AGAIN));
+        if self.last.len() >= MOST_CONSENTS {
+            self.last.pop_front();
+        }
+        self.last.push_back(Answer { press, since: now, location });
+    }
+
+    pub(super) fn again(&self, press: &K, now: SystemTime) -> Option<&str> {
+        self.last.iter().find(|a| a.press == *press && fresh(a.since, now, PRESSED_AGAIN)).map(|a| a.location.as_str())
+    }
+}
+
 /// At most so many of something in a window of time, for each client address or other key.
 pub(crate) struct Rate<K = IpAddr> {
     most: u32,
@@ -420,6 +454,21 @@ mod tests {
         }
         assert_eq!(consents.waiting.len(), 1 + CONSENTS_OF_ONE);
         assert_eq!(consents.take(&[200; 32], at(0), |_| true), Some(0));
+    }
+
+    #[test]
+    fn the_same_press_has_the_same_answer_for_two_seconds() {
+        let mut answers = Answers::default();
+        answers.keep((1, true), at(0), "a".into());
+        assert_eq!(answers.again(&(1, true), at(1)), Some("a"));
+        assert_eq!((answers.again(&(1, false), at(1)), answers.again(&(2, true), at(1))), (None, None));
+        assert_eq!(answers.again(&(1, true), at(2)), None);
+        for n in 0..2 * MOST_CONSENTS {
+            answers.keep((n, true), at(5), "b".into());
+        }
+        assert_eq!(answers.last.len(), MOST_CONSENTS);
+        answers.keep((1, true), at(8), "c".into());
+        assert_eq!(answers.last.len(), 1, "nothing is kept past its time");
     }
 
     #[test]

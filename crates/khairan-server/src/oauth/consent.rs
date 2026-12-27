@@ -3,7 +3,8 @@
 //! program of their computer cannot sign in through the session their browser has, unseen.
 //!
 //! What waits for the press is in memory, bounded, tied to the browser and to one sign-in, and taken
-//! once. It opens nothing: no code exists before the press.
+//! once. It opens nothing: no code exists before the press. The same press of the same browser is
+//! given the same answer again for two seconds, no other: it is the second click of a double click.
 
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -42,6 +43,14 @@ pub(super) struct Asking {
     grant: Grant,
     /// The app's own `state`, given back with the answer.
     state: String,
+}
+
+/// One button of one page, in one browser.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Press {
+    request: [u8; 32],
+    cookie: [u8; 32],
+    allows: bool,
 }
 
 /// The end of the app's trip: the person is asked, or the app is told why not.
@@ -181,19 +190,40 @@ pub(super) async fn answer(State(server): State<Arc<Server>>, headers: HeaderMap
     let Some((request, answer @ ("allow" | "refuse"))) = pressed else {
         return page(&server.company, &headers, StatusCode::BAD_REQUEST);
     };
+    let (request, allows) = (sha256(request), answer == "allow");
     let now = (server.clock)();
-    let taken = server.waiting().consents.take(&sha256(request), now, |asking| asked_here(&headers, asking));
-    let Some(Asking { grant, state, .. }) = taken else { return gone(&server, &headers) };
+    let taken = {
+        let mut waiting = server.waiting();
+        let taken = waiting.consents.take(&request, now, |asking| asked_here(&headers, asking));
+        if taken.is_none() {
+            // The second click of a double click: the same answer, for the browser that dropped the first.
+            let mut presses = cookies(&headers, COOKIE).map(|cookie| Press { request, cookie: sha256(cookie), allows });
+            if let Some(location) = presses.find_map(|press| waiting.pressed.again(&press, now)) {
+                return see_other(location.to_owned());
+            }
+        }
+        taken
+    };
+    let Some(Asking { cookie, grant, state }) = taken else { return gone(&server, &headers) };
+    let response = decide(&server, grant, &state, allows, now).await;
+    if let Some(location) = response.headers().get(header::LOCATION).and_then(|location| location.to_str().ok()) {
+        server.waiting().pressed.keep(Press { request, cookie, allows }, (server.clock)(), location.to_owned());
+    }
+    response
+}
+
+/// What the app is told of the press: a code, or why there is none.
+async fn decide(server: &Server, grant: Grant, state: &str, allows: bool, now: SystemTime) -> Response {
     let redirect_uri = grant.redirect_uri.clone();
     let denied = |why: &str| {
         (server.log)(Line::warn("sign_in_not_completed").said("why", why));
-        refused_sign_in(back(&redirect_uri, &state, ("error", "access_denied")))
+        refused_sign_in(back(&redirect_uri, state, ("error", "access_denied")))
     };
-    if answer == "refuse" {
+    if !allows {
         return denied("the person refused to let the app sign in");
     }
-    let failed = || back(&redirect_uri, &state, ("error", "temporarily_unavailable"));
-    let person = match known(&server, &grant.issuer, &grant.subject).await {
+    let failed = || back(&redirect_uri, state, ("error", "temporarily_unavailable"));
+    let person = match known(server, &grant.issuer, &grant.subject).await {
         Ok(Some((_, true))) => return denied("this account is closed"),
         Ok(known) => known.map(|(person, _)| person),
         Err(why) => {
@@ -202,14 +232,14 @@ pub(super) async fn answer(State(server): State<Arc<Server>>, headers: HeaderMap
             return response;
         }
     };
-    if let Err(over) = count_sign_in(&server, &grant.issuer, &grant.subject, person, now) {
+    if let Err(over) = count_sign_in(server, &grant.issuer, &grant.subject, person, now) {
         return over.on(failed());
     }
     let Ok(code) = random() else { return failed() };
     let owner = format!("{}\0{}", grant.issuer, grant.subject);
     // The clock again: the code's minute starts now.
     server.waiting().codes.keep(sha256(&code), owner, (server.clock)(), grant);
-    back(&redirect_uri, &state, ("code", &code))
+    back(&redirect_uri, state, ("code", &code))
 }
 
 /// Back to the app with its `state`.
