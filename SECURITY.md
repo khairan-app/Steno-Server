@@ -46,7 +46,9 @@ say so when that date is far back: it says nothing of whether a fix exists.
 ## Security model
 
 The full threat model is in [`docs/design.md`](docs/design.md#threat-model). It must be reviewed,
-and this section completed, before any first release. In short:
+and this section completed, before any first release. In short, as built today: **the upload of meetings,
+the MCP endpoint and the company's AI are not built**. What is said of them here is the design, and
+nothing holds it yet.
 
 ### What never reaches the server
 
@@ -128,7 +130,16 @@ What personal data the server holds, for how long and how it is erased is in
 
 The company that hosts the server is responsible for the host, its disk encryption and backups,
 TLS in front of the server or its certificate, the identity provider's configuration, who can write
-the configuration file, and applying updates.
+the configuration file, and applying updates. In particular:
+
+- **Behind a proxy**, the server listens in plain HTTP and serves whoever reaches that port: let only
+  the proxy reach it. Declare the proxy's addresses, or every client shares the sign-in limit of one.
+- **The metrics port** asks for no sign-in: keep it where only your monitoring reaches it.
+- **The configuration, the client secret and the folders that hold them** must be writable by you
+  alone. The server refuses a configuration file that anybody can write; it accepts one its group can
+  write, and does not look at the folders above.
+- **Restore only your own backups.** The server refuses a damaged or altered one; a backup made to pass
+  is taken whole, with its roles and its key.
 
 The server keeps the provider's refresh token of each device and browser, encrypted with
 `directory.key`, which no backup holds. They are of use to someone who also has the client secret.
@@ -153,6 +164,44 @@ administer. A role gained through a group is shown to the project's owners, in i
 signing in as someone else shows only in the provider's own log. Choose who administers a group that
 holds a role with as much care as who is in it. The server keeps only the groups an administrator chose,
 and nothing of the others a person is in.
+
+### What stays possible
+
+The residual risks, in one place. Nothing in the server prevents these.
+
+- A person who could read a meeting can keep what they read or exported; removal does not undo it.
+- The operator of the host can read everything stored, and someone with root on it can rewrite the
+  audit log whole.
+- Whoever administers the identity provider can open any project (above). Through a group, the
+  project's owners see it; signing in as someone else shows only in the provider's own log.
+- When the provider cannot be reached, or gave nothing to ask with, somebody it removed goes on
+  reading for a day at most. Signing out of the server does not sign out of the provider.
+- A program that runs as a person on their computer can start the app's sign-in through the session
+  their browser has at the provider, and get a token of theirs: the server asks no consent of its own.
+  The computer then shows in the person's list, and the sign-in in the log.
+- Whoever sees the address a sign-in returns to can spend its code first and make it fail; they get
+  nothing from it.
+- Cookies do not separate ports: a hostile service on the same host name can replace the session.
+- Whoever may create a project manages one, and so can search the directory: a few thousand names a
+  day, within the bounds of `docs/design.md`, section 6.
+- An administrator can join a project (it shows to its owners), remove its owners, or close their
+  accounts and then delete it. The log holds each step.
+- A download of the audit log that has started goes to its end, an hour at most, even when the
+  administrator's role or account is taken away meanwhile.
+- `backup` takes all there is and writes no event in the log; `export-all` writes one.
+- A backup holds every shared meeting.
+- Connections held from one machine are not bounded, and requests to the app's or the pages' routes with a credential that opens nothing
+  are not counted for anybody. A person's sign-ins are counted by their address only, and each one
+  writes to the log.
+- The time the server takes to refuse has not been measured: it may tell two refusals apart.
+- The project cannot tell a company that its version has a known vulnerability: the operator watches
+  for it.
+- A meeting shared, then made confidential on its author's computer, stays readable on the server until
+  its author withdraws it.
+- The AI agents that a project's members chose may read what is shared there.
+- The server cannot recognise every confidential meeting: it relies on the app for those that are
+  confidential by the user's choice.
+- A server in the wrong hands can show false minutes and take back the copies it gave (below).
 
 ### If the server is in the wrong hands
 
