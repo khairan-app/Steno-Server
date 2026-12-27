@@ -1,0 +1,211 @@
+# Running Steno-Server
+
+For whoever installs and looks after the server of a company. Orbis and `orbis.example` are made up:
+put your own.
+
+> **There is no release and nobody can share yet.** People can sign in from the app, and the server
+> can be backed up and restored. There is no guaranteed support and no guaranteed time to fix.
+
+**What you answer for**: the host, its disk encryption, the backups, TLS, the registration at the
+identity provider, who can write the configuration, and applying updates. **Anybody with root on the
+host, or with a backup, can read every shared meeting.** The server never calls the Khairan project,
+so it cannot say that it is out of date: watch the releases and security advisories of this
+repository ([`SECURITY.md`](../SECURITY.md)).
+
+## 1. Register the server at your identity provider
+
+Any OpenID Connect provider. Create a **confidential client** (authorization code flow, with PKCE):
+
+| What | Value |
+|---|---|
+| Redirect address | `https://meetings.orbis.example/oauth/callback` |
+| Scopes | `openid profile email`, and `groups` if the provider lists it |
+| Client authentication | the secret, as HTTP Basic or in the form |
+| Groups | a claim of the ID token that lists a person's groups (`groups` by default) |
+
+Keep the client id and the secret. To manage the server by group, create one, here
+`meetings-admins`, and send it in the claim. Some providers send no group: see section 4.
+
+## 2. Install
+
+One server per data directory, on a local disk. The server leaves 1 GiB of it free. Build from the
+source, on Linux, with the compiler of `rust-version` in `Cargo.toml` and `musl-tools`
+(`aarch64-unknown-linux-musl` and `arm64` on an ARM host):
+
+```sh
+rustup target add x86_64-unknown-linux-musl
+cargo build --locked --release --target x86_64-unknown-linux-musl
+```
+
+### In a container
+
+```sh
+install -D target/x86_64-unknown-linux-musl/release/khairan-server target/image/amd64/khairan-server
+docker build -t khairan-server .
+```
+
+No image is published yet. Docker 25 or later, with Compose. Copy `deploy/` to the host, for
+instance to `/srv/khairan`, and there:
+
+```sh
+# Yours: the address, the provider, the client id, the group.
+$EDITOR config.toml Caddyfile
+chmod 644 config.toml
+# The secret, readable by the image's user (65532) and nobody else.
+(umask 077 && cat > client-secret)    # paste it, Enter, Ctrl-D
+sudo chown 65532:65532 client-secret
+sudo chmod 400 client-secret
+# Where backups are written.
+sudo install -d -o 65532 -g 65532 -m 700 backup
+# The certificate of meetings.orbis.example and its key, for the proxy.
+mkdir tls    # then put certificate.pem and key.pem in it
+docker compose run --rm server check-config --config /etc/khairan-server/config.toml
+docker compose up -d
+docker compose ps    # the server says "healthy"
+```
+
+The server runs as a user that is not root, with no capability, on a read-only file system, and needs
+no `/tmp`. Its data is in the volume `khairan_data`. The image has no shell: every command is the
+binary itself.
+
+### The binary alone
+
+The host needs its certificate authorities (the `ca-certificates` package of most systems): without
+them, and without `identity_provider.ca_file`, the server does not start.
+
+```sh
+sudo install -m 755 target/x86_64-unknown-linux-musl/release/khairan-server /usr/local/bin/
+sudo useradd --system --user-group --no-create-home khairan
+sudo install -d -o khairan -g khairan -m 700 /var/lib/khairan-server /var/backups/khairan-server
+sudo install -d -m 755 /etc/khairan-server
+sudo install -m 644 docs/khairan-server.example.toml /etc/khairan-server/config.toml
+sudo install -o khairan -g khairan -m 400 /dev/null /etc/khairan-server/client-secret
+sudoedit /etc/khairan-server/config.toml
+sudo tee /etc/khairan-server/client-secret >/dev/null    # paste it, Enter, Ctrl-D
+sudo -u khairan khairan-server check-config --config /etc/khairan-server/config.toml
+sudo -u khairan khairan-server serve --config /etc/khairan-server/config.toml
+```
+
+Run the last line under your service manager, as that user. It logs to standard error and stops
+cleanly on `SIGTERM`.
+
+## 3. Configure, and TLS
+
+Every key is in [`khairan-server.example.toml`](khairan-server.example.toml). The server does not
+start on an unknown key or an unsafe setting, and says all that is wrong at once. A change takes a
+restart (`docker compose restart server`).
+
+**TLS** ends in one of two places:
+
+- **at a reverse proxy**, as in the Compose example: `[reverse_proxy].addresses` lists where the proxy
+  connects from, so that the server knows who calls. If your network already uses
+  `172.30.57.0/24`, change the subnet in `compose.yaml` and that address together;
+- **at the server**, with `[tls]` and no `[reverse_proxy]`.
+
+Certificates are read at start: restart after renewing them.
+
+**Certificate authorities**, to trust the identity provider's certificate. The image has none. The
+Compose example mounts the host's bundle, `/etc/ssl/certs/ca-certificates.crt` (on Red Hat and its
+family, mount `/etc/pki/tls/certs/ca-bundle.crt` there instead). So the host's package updates keep
+it current, and **the server reads it at start: restart it after an update of the bundle**. An
+authority of your company goes in the host's bundle, or in `identity_provider.ca_file` (mount the
+file too).
+
+## 4. Name the first administrator
+
+With `access.admin_group`, its members administer at their next sign-in: there is nothing to do.
+Without a group, the person signs in from the app once, and you name them:
+
+```sh
+docker compose exec server /khairan-server admin list --config /etc/khairan-server/config.toml
+docker compose exec server /khairan-server admin bootstrap <person id> --config /etc/khairan-server/config.toml
+```
+
+It works only while nobody administers. An administrator reads no content by that role.
+
+With the binary alone, write each command of this page as
+`sudo -u khairan khairan-server <command> --config /etc/khairan-server/config.toml`.
+
+## 5. Back up
+
+While the server runs, into a folder that does not exist yet:
+
+```sh
+day=$(date +%F)
+docker compose exec server /khairan-server backup /backup/$day --config /etc/khairan-server/config.toml
+docker compose exec server /khairan-server check /backup/$day --config /etc/khairan-server/config.toml
+```
+
+With the binary alone, the folder is, for instance, `/var/backups/khairan-server/<date>`.
+
+Copy it off the host, and treat it as the data itself: **it holds every shared meeting**. It signs
+nobody in. The client secret and the configuration are not in it: keep them too.
+
+A backup cut by a crash or a kill leaves a folder without the file `complete`. It is refused by
+`restore`, but **it still holds shared meetings: delete it** (`sudo rm -rf backup/<date>`). Delete old
+backups too: a meeting withdrawn since is still in them.
+
+`check` without a folder looks for damage in the live data. `audit verify` checks the audit log's
+chain, and `audit export` prints it as JSON lines, for your own log system.
+
+## 6. Update
+
+Back up first. Then, with the new source:
+
+```sh
+docker tag khairan-server khairan-server:previous
+# Build the binary and the image as in section 2.
+docker compose up -d
+docker compose logs --tail 5 server
+```
+
+With the binary alone: stop it, install the new binary, start it.
+
+A new version may bring the database to a newer schema. It then keeps the database as it was for 30
+days, as `server.db.before-update` in the data directory, and needs that much free room to start.
+
+**To undo an update**, put the previous version back **and restore the backup made before the
+update**: an older server refuses a newer database, and leaves it as it is.
+
+```sh
+docker tag khairan-server:previous khairan-server
+# Then section 7.
+```
+
+## 7. Restore
+
+A restore fills an **empty** data directory: it never writes over one. It brings the server back as it
+was at the backup, so people removed since can read again, accounts closed since are open again and
+meetings withdrawn since are back. **Ask the owners of the projects to look at their members and
+meetings.** Meetings shared since are gone, from the computers that fetched them too. Every computer
+is signed out.
+
+```sh
+docker compose rm --stop --force server
+# This deletes the server's data. Keep a backup of it first if in doubt.
+docker volume rm khairan_data
+docker compose run --rm server restore /backup/<date> --config /etc/khairan-server/config.toml
+docker compose up -d
+```
+
+With the binary alone: stop the server, move `/var/lib/khairan-server` aside, make it again as in
+section 2, then `restore`, and start.
+
+## 8. What the log says
+
+The log is standard error (`docker compose logs server`). No line holds a name, an address, a title or
+a token.
+
+| Line | What it means, and what to do |
+|---|---|
+| `listening on <address>, reached at <public URL>` | The server is up |
+| `request method=GET route=/api/v1/server status=200 duration_ms=1` | One per request. `route=/healthz` every 30 s is the container's health check. `fault=` names what the server could not do |
+| `sign-in not started: …`, `sign-in not completed: …` | The cause: the provider could not be read or reached, refused, or what it sent did not pass. Check the registration (section 1), the authorities (section 3), and `identity_provider.other_hosts` |
+| `a request carried X-Forwarded-For from an address that is not in reverse_proxy.addresses…` | Put the proxy's address there; until then everybody behind it shares one sign-in limit |
+| `the database was updated: …` | An update changed the schema (section 6) |
+| `removed the copy of the database made before an update` | 30 days passed |
+| `the audit log does not verify: event <n> does not fit` | The log was changed or damaged. Compare with your exports, and find who reached the host |
+| `the audit log could not be looked after: …` | Often a full disk: free some room |
+| `panic at <file>:<line>` | A bug: report it, privately if it looks like a security one |
+
+`docker compose ps` says `unhealthy` when the server does not answer its own `health` command.

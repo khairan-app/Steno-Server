@@ -22,6 +22,8 @@ Where things are:
 - `docs/design.md`: the architecture, the threat model and the open questions;
 - `SECURITY.md`: how to report a vulnerability, and the security model;
 - `LICENSE`: PolyForm Shield 1.0.0, exact text;
+- `docs/operating.md`: installing and running it; `Dockerfile`, `deploy/` (the Compose example) and
+  `.github/image-test.sh`, which CI runs against them;
 - `crates/khairan-server`: the binary an operator starts. Each part comes with the pull request that
   needs it, a crate of its own only when another crate must not see what it holds;
 - `crates/khairan-server-store`: everything the server keeps (database, shared files, audit log,
@@ -171,7 +173,8 @@ Do not settle these in code, in a pull request or in documentation. Write them u
 - A route is added to the router **before** `http::guard`: one added after it has no bounds, no
   security headers and no log line. A JSON error a handler writes itself passes the guard unchanged.
 - Tests that need a data directory write under `CARGO_TARGET_TMPDIR`: the system's temporary
-  directory is world-writable on Linux, and the configuration refuses it.
+  directory is world-writable on Linux, and the configuration refuses it. For the same reason the
+  tests of `khairan-server` fail in a checkout under `/tmp`.
 - Anything that connects goes through `khairan-server-outbound`. Cargo turns a feature on for every
   crate at once, so `hyper::client` compiles elsewhere too: a test reads the sources for it.
 - Data from outside (uploads, identity provider answers, API requests, AI answers) is untrusted.
