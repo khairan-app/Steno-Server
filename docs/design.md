@@ -350,6 +350,26 @@ issuer and subject, so a later version can add one without changing what is stor
   subject, never by email (emails change and get reused). Groups come from a configurable claim at
   each sign-in, then from provisioning. So whoever administers the provider decides who holds the
   roles mapped from its groups: the server cannot prevent it, it makes it visible (section 9).
+- **How soon a change in the directory applies** (**decided on 2026-12-27**, #84; not built yet: until then, at
+  the next sign-in). While a person uses the server, it asks the provider about them again, **once every
+  15 minutes**: at the app's refresh, whose access token lasts that long, and in a browser at the first
+  request after that time. Groups, `access.allowed_groups` and the administrator's group are read
+  again from the answer. Three cases:
+  - the provider **refuses** (account disabled, access withdrawn, its token ended): the device or the
+    session concerned ends, and the person signs in again if they still can. The app keeps its copies, as
+    for any sign-in that ends: a refusal is not a closed account;
+  - the provider **does not answer**, or answers without an identity token: the last word it gave holds,
+    for **one day** at most since it was given. Then the sign-in ends;
+  - the provider **gives nothing to ask again with** (no refresh token): the same day holds, so people sign
+    in once a day. `docs/operating.md` says how to allow it at the usual providers.
+
+  So nothing the server believes of a person from the directory is ever older than a day, whatever
+  `access.sign_in_days` says, which stays the longest a sign-in lasts.
+- **The provider's refresh tokens** are what this costs: one for each device and each session, kept by the
+  server and sent to the provider only. They are encrypted with a key kept beside the database, never
+  written in a log, left out of every backup like the other credentials, and deleted with the device or the
+  session. The provider accepts one only with the server's own secret. The operator of the host has both, as
+  they can already read everything stored.
 - **Provisioning (SCIM 2.0)**, phase 3: people and groups pushed by the identity provider. A
   deactivated person's account is **closed**: every session and device token stops working at once.
   Without SCIM, an administrator closes the account. Until then, a person removed from the directory
@@ -459,6 +479,23 @@ Server roles:
 - **administrator**: manages people, groups, server policies, team settings, project membership
   and the audit log. **Reads no content by this role.** The administrator view shows project
   names, members and counts, never titles or text of meetings.
+
+**Groups** (**decided on 2026-12-27**, #38; not built yet):
+
+- **The administrators choose which groups of the directory the server knows.** Each is added in the
+  administration with the value the provider sends (a name, or the identifier some providers send instead)
+  and the name people will read. Only these can be given a role, and the owners of projects see only these:
+  the name of a group can say something that not everybody should read.
+- **The server keeps nothing of the other groups**, not even that a person is in one, but the two answers it
+  already keeps from the configuration (administrator, may create projects).
+- An owner gives a group a role in their project, changes it and removes it, as for a person. The members
+  shown are the group, its role, and those of it who signed in to this server: the others are not known here.
+- **A role gained or lost through a group is an event of the project** (section 9). Losing the last role in a
+  project ends the subscription, as a removal does.
+- An owner through a group counts as an owner only while they are in it with an open account. The directory
+  asks nobody before it changes, so a project can be left without an owner that way: the administration shows
+  it, as when an account is closed.
+- Removing a group from the list removes the roles it gave, after a page that says in how many projects.
 
 Project roles (a person's role is the highest of their own grant and their groups' grants):
 
@@ -893,8 +930,13 @@ puts those files in the binary (`pages.rs`): no path of the disk is made from a 
 | B. A container image built from that binary, with a Compose example | What most companies' infrastructure expects; same binary as A | An image registry to publish to; base image to maintain (or none: a scratch image) |
 | C. A Helm chart on top of B | Kubernetes shops | Needs several instances to be worth it, so PostgreSQL (Q7); more to maintain |
 
-Where the images are published is settled with the first release (#55). CI builds the image for
-x86-64 and arm64, runs it as the Compose example does and publishes nothing.
+**Where releases are published** (**decided on 2026-12-27**, #55): on GitHub, the binaries on the releases page
+of this repository and the image in its registry (`ghcr.io/khairan-app/khairan-server`). Both are signed with
+the release key of the application, which stays on the maintainer's computer and never goes to GitHub: the
+signed `SHA256SUMS` lists the archives and the digest of the image, under a signature namespace of its own, so
+that a file signed for one program cannot pass for the other. A workflow prepares a draft; the maintainer
+checks, signs and publishes it. Nothing is published before the licence's `Required Notice:` line (#15). Today
+CI builds the image for x86-64 and arm64, runs it as the Compose example does and publishes nothing.
 
 **The image** (`Dockerfile`) holds the binary, the licence and two empty directories that give their
 owner and mode to what is mounted on them: the data directory and `/backup`. It runs as user 65532,
@@ -1151,7 +1193,7 @@ For the maintainer. Each answer will be recorded here before the part it touches
 **Not decided by D-009**
 
 1. **Packaging**: **answered on 2026-12-27**: one static binary for Linux (x86-64 and arm64), and a container
-   image made from it. Where images are published is still to say, before the first release.
+   image made from it. Both are published on GitHub, signed with the application's release key (section 12).
 2. **Reusing the interface**: **answered on 2026-12-27**: the server has **its own screens**, in its own web
    application, with the app's style (section 11, D-031 of the app repository). The building blocks are a
    copy kept in this repository, not a published package.
