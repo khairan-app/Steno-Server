@@ -52,31 +52,46 @@ jobs:
         with:
           command: check
 
-  # What an operator installs is one file that needs nothing of the system (docs/design.md,
-  # section 12): a dependency that breaks this is seen in its own pull request.
+  # What an operator installs is one file that needs nothing of the system, and the image made from
+  # it (docs/design.md, section 12): a dependency that breaks this is seen in its own pull request.
+  # Nothing is published.
   static:
-    name: Static Linux binary
-    runs-on: ubuntu-24.04
+    name: Static Linux binary and image (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04, target: x86_64-unknown-linux-musl }
+          - { arch: arm64, runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
+    env:
+      TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: "1.100.1"
-          targets: x86_64-unknown-linux-musl
+          targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # The TLS cryptography (aws-lc-sys) and SQLite (rusqlite, bundled) are C: they need a compiler
       # that builds against musl.
       - run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends musl-tools
-      - run: cargo build --locked --release --target x86_64-unknown-linux-musl
+      - run: cargo build --locked --release --target "$TARGET"
       - name: It starts, and needs no library of the system
         run: |
-          bin=target/x86_64-unknown-linux-musl/release/khairan-server
+          bin=target/$TARGET/release/khairan-server
           "$bin" version
           file "$bin"
           if readelf --dynamic "$bin" | grep NEEDED; then exit 1; fi
-      # The binary does not hold the store yet: its tests show that SQLite links and works with musl.
-      - run: cargo test --locked --target x86_64-unknown-linux-musl --package khairan-server-store
+      # SQLite is C: the store's tests run it as linked against musl.
+      - run: cargo test --locked --target "$TARGET" --package khairan-server-store
+      - name: The image
+        run: |
+          install -D "target/$TARGET/release/khairan-server" target/image/${{ matrix.arch }}/khairan-server
+          docker build --tag khairan-server .
+      - name: The image starts as the Compose example runs it, answers and backs up
+        run: .github/image-test.sh
 
   # The one check that `main` requires: any job that failed, or was cancelled, fails it. `always()`
   # makes it report even then: a skipped required check would count as passed. List every new job

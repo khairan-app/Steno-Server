@@ -1,0 +1,9 @@
+# The company's own certificate: nothing is asked from a public certificate authority.
+{
+	auto_https off
+}
+
+https://meetings.orbis.example {
+	tls /etc/caddy/tls/certificate.pem /etc/caddy/tls/key.pem
+	reverse_proxy server:8080
+}

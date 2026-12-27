@@ -347,7 +347,7 @@ fn made_at(folder: &Path) -> Result<Time, Error> {
 fn read_only(path: &Path) -> Result<Connection, Error> {
     let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
     db.busy_timeout(Duration::from_secs(5))?;
-    db.execute_batch("PRAGMA trusted_schema = OFF")?;
+    db.execute_batch("PRAGMA trusted_schema = OFF; PRAGMA temp_store = MEMORY")?;
     Ok(db)
 }
 

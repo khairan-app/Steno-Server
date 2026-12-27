@@ -1,0 +1,16 @@
+# The configuration of the server in compose.yaml. Every key: docs/khairan-server.example.toml.
+data_dir = "/var/lib/khairan-server"
+public_url = "https://meetings.orbis.example"
+name = "Orbis meetings"
+listen = "0.0.0.0:8080"
+
+[reverse_proxy]
+addresses = ["172.30.57.250"]
+
+[identity_provider]
+issuer = "https://login.orbis.example"
+client_id = "khairan-server"
+client_secret_file = "/etc/khairan-server/client-secret"
+
+[access]
+admin_group = "meetings-admins"

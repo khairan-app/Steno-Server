@@ -43,8 +43,9 @@ impl Data {
     }
 }
 
-/// Removes the copy made before an update once it is old, checks the audit log, and deletes what is older than the retention. A chain that does not
-/// verify is said, by the number of the first event that does not fit, and stops nothing.
+/// Removes the copy made before an update once it is old, checks the audit log, and deletes what is
+/// older than the retention. A chain that does not verify is said, by the number of the first event
+/// that does not fit, and stops nothing.
 pub async fn maintain(data: &Data, retention_days: u32, log: &Log) {
     let keep = Duration::from_secs(u64::from(retention_days) * 24 * 3600);
     match data.run(|store| store.drop_old_update_copy(SystemTime::now())).await {

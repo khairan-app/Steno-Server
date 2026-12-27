@@ -208,3 +208,22 @@ fn a_bootstrap_while_the_server_writes_leaves_the_chain_whole() {
     assert!(status.success());
     assert!(matches!(store.verify_audit().unwrap(), Verification::Intact { events } if events == written + 1), "{written}");
 }
+
+/// The health check of a container: it asks the running server, on the address it listens on.
+#[test]
+fn health_says_whether_the_server_answers() {
+    let folder = Folder::new();
+    let server = Server::start(&folder.site("127.0.0.1:0"));
+    // The port the system gave: `health` reads it from the configuration.
+    let config = folder.site(&format!("0.0.0.0:{}", server.address.port()));
+    let proxy = std::fs::read_to_string(&config).unwrap() + "[reverse_proxy]\naddresses = [\"127.0.0.1\"]\n";
+    std::fs::write(&config, proxy).unwrap();
+    let health = || command(&["health", "--config", &config]).output().unwrap();
+
+    let out = health();
+    assert_eq!((out.status.code(), String::from_utf8(out.stderr).unwrap().as_str()), (Some(0), ""));
+    server.stop();
+    let out = health();
+    let said = String::from_utf8(out.stderr).unwrap();
+    assert!(out.status.code() == Some(1) && said.starts_with("not healthy at 127.0.0.1:"), "{said}");
+}

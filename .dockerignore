@@ -1,0 +1,4 @@
+# The image takes the licence and the binary, nothing else of the working tree.
+*
+!LICENSE
+!target/image

@@ -742,7 +742,20 @@ is its design language and its building blocks, not its screens.
 | B. A container image built from that binary, with a Compose example | What most companies' infrastructure expects; same binary as A | An image registry to publish to; base image to maintain (or none: a scratch image) |
 | C. A Helm chart on top of B | Kubernetes shops | Needs several instances to be worth it, so PostgreSQL (Q7); more to maintain |
 
-Where the images are published is settled with the first release (#55).
+Where the images are published is settled with the first release (#55). CI builds the image for
+x86-64 and arm64, runs it as the Compose example does and publishes nothing.
+
+**The image** (`Dockerfile`) holds the binary, the licence and two empty directories that give their
+owner and mode to what is mounted on them: the data directory and `/backup`. It runs as user 65532,
+with a read-only root, no capability and no `/tmp` (SQLite keeps its temporary data in memory). Its
+health check is the binary's own `health` command, since there is no shell: it asks the listening port
+on the loopback address for `/healthz`. Under `[tls]` it only sees that TLS answers, so that the
+check needs no authority and turns no certificate check off.
+
+**Certificate authorities in the image** (Proposal): the host's bundle, mounted read-only where the
+server looks. The host's updates keep it current, and the server reads it at its next start. A bundle
+copied into the image would age with it, until an operator builds or pulls a new one, and no
+image is published; `ca_file` alone would leave the operator to collect the public authorities.
 
 The binary is called `khairan-server`.
 
@@ -785,8 +798,8 @@ interface is a web one, for browsers, with nothing to install).
 ### Configuration and HTTP service
 
 `khairan-server serve`, `check-config`, `admin list`, `admin bootstrap <person id>`, `audit verify`
-(exit code 1 when the chain does not hold), `audit export` (JSON lines), `backup`, `restore` and
-`check` (section 4), each with
+(exit code 1 when the chain does not hold), `audit export` (JSON lines), `backup`, `restore`,
+`check` (section 4) and `health` (section 12), each with
 `--config <file>`; run them as the server's user. `serve` opens the store before the port, and
 applies the audit log's retention at start and once a day. One TOML file, shown with
 its keys in [`khairan-server.example.toml`](khairan-server.example.toml). The client secret comes
