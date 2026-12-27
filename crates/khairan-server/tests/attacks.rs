@@ -142,6 +142,22 @@ async fn somebody_outside_a_project_cannot_tell_it_from_one_that_is_not_there() 
 }
 
 #[tokio::test]
+async fn an_application_makes_so_many_changes_a_minute() {
+    let doors = Doors::new().await;
+    let world = &doors.world;
+    let headers = [("Authorization", doors.bearer.as_str())];
+    // Refused one by one, as not theirs: counted all the same.
+    let target = doors.filled("/api/v1/subscriptions/{project_id}", &doors.project);
+    for n in 0..120 {
+        assert_eq!(world.send("PUT", &target, &headers, "").await.status, 404, "{n}");
+    }
+    let limited = world.send("PUT", &target, &headers, "").await;
+    assert_eq!((limited.status, limited.json()["error"]["code"].as_str()), (429, Some("rate_limited")), "{}", limited.body);
+    // Reading is not a change.
+    assert_eq!(world.get("/api/v1/me", &headers).await.status, 200);
+}
+
+#[tokio::test]
 async fn a_code_presented_twice_at_once_leaves_no_computer_that_is_not_answered_for() {
     let world = world().await;
     let (mut signed_in, mut given, mut revoked) = (0, 0, 0);
