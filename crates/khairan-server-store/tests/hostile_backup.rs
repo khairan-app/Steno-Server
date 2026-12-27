@@ -10,7 +10,7 @@ use std::sync::mpsc::channel;
 use std::time::Duration;
 
 use common::*;
-use khairan_server_store::{Damage, Error, Operator, check_backup, restore};
+use khairan_server_store::{Damage, Error, Id, Operator, check_backup, restore};
 
 #[test]
 fn a_pipe_or_a_link_in_place_of_a_database_file_is_refused_at_once() {
@@ -51,6 +51,31 @@ fn a_pipe_or_a_link_in_place_of_a_database_file_is_refused_at_once() {
                 std::fs::copy(&elsewhere, &path).unwrap();
             }
         }
+    }
+    assert_eq!(check_backup(&folder).unwrap(), []);
+}
+
+#[test]
+fn a_pipe_in_place_of_the_marker_the_key_or_a_meeting_does_not_hold_the_command() {
+    let orbis = Orbis::new();
+    orbis.share(&orbis.bob, Id::random().unwrap(), 10, "made-up minutes").unwrap();
+    let folder = orbis.tmp.0.join("backup");
+    Operator::open(&orbis.tmp.data()).unwrap().backup(at(100), &folder).unwrap();
+    let file = std::fs::read_dir(folder.join("files")).unwrap().next().unwrap().unwrap().path();
+
+    for path in [folder.join("complete"), folder.join("token.key"), file] {
+        let kept = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(Command::new("mkfifo").arg(&path).status().unwrap().success());
+        let (sent, answers) = channel();
+        let from = folder.clone();
+        std::thread::spawn(move || {
+            let _ = sent.send(matches!(check_backup(&from), Err(Error::NotABackup)) || check_backup(&from).is_ok_and(|d| !d.is_empty()));
+        });
+        let refused = answers.recv_timeout(Duration::from_secs(20)).unwrap_or_else(|_| panic!("{path:?}: held"));
+        assert!(refused, "{path:?}");
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(&path, kept).unwrap();
     }
     assert_eq!(check_backup(&folder).unwrap(), []);
 }
