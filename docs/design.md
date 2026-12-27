@@ -1214,7 +1214,7 @@ is its design language and its building blocks, not its screens.
   serves G9. The session cookie is `HttpOnly`: the page's code never holds a credential.
 - **Never to record**: the web application captures nothing and uploads no meeting. Sharing and updating stay
   in the app, on the user's action.
-- **Withdrawing what one shared** can be done from the pages too (**decided on 2026-12-27**, #69, to build), so
+- **Withdrawing what one shared** can be done from the pages too (**decided on 2026-12-27**, #69, built), so
   that a share can be stopped without the computer it came from. The rule is the app's (section 6).
 - **« My actions »** stays in the scope (**decided on 2026-12-27**, #67): the actions of the meetings a person may
   read that carry a name of theirs (section 4), across their projects. It comes with the reading of meetings.
