@@ -58,7 +58,7 @@ struct Api {
 /// The whole service: the public routes, these, those of `sign_in`, which ask for no token, and the
 /// bounds every request goes through.
 pub fn app(info: &Info, data: Data, sign_in: Router, clock: Clock, limits: &Limits, log: Log, metrics: Arc<Metrics>) -> Router {
-    let web = web::Web::new(info, data.clone(), clock);
+    let web = web::Web::new(info, data.clone(), clock, log.clone(), metrics.clone());
     let api = Arc::new(Api {
         everyone_creates_projects: info.everyone_creates_projects,
         data: data.clone(),

@@ -2,13 +2,13 @@
 //! the disk, so it never runs on a thread that serves requests: handlers are given [`Data`], never
 //! the store, and cannot forget.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use khairan_server_store::{Error, Store, Time, Verification};
 use tokio::sync::Semaphore;
 use tokio::task::spawn_blocking;
-use tokio::time::sleep;
+use tokio::time::{Instant, sleep};
 
 use crate::api::kind_of;
 use crate::http::{Line, Log};
@@ -22,11 +22,34 @@ const WAITING: usize = 64;
 pub struct Data {
     store: Arc<Store>,
     places: Arc<Semaphore>,
+    /// Held by the verification that runs, so that there is one at a time whoever asks.
+    verifying: Arc<tokio::sync::Mutex<()>>,
+    verified: Arc<Mutex<Option<(Instant, Checked)>>>,
+}
+
+/// What a verification of the audit log found, and when.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Checked {
+    pub(crate) at: Time,
+    pub(crate) found: Verification,
+}
+
+impl Checked {
+    /// Tells the metrics, and the log when the chain does not hold.
+    pub(crate) fn said(&self, log: &Log, metrics: &Metrics) {
+        match self.found {
+            Verification::Intact { .. } => metrics.audit_checked(true),
+            Verification::Broken { at } => {
+                metrics.audit_checked(false);
+                log(Line::error("audit_log_broken").number("seq", u64::try_from(at).unwrap_or_default()));
+            }
+        }
+    }
 }
 
 impl Data {
     pub fn new(store: Store) -> Self {
-        Self { store: Arc::new(store), places: Arc::new(Semaphore::new(WAITING)) }
+        Self { store: Arc::new(store), places: Arc::new(Semaphore::new(WAITING)), verifying: Arc::default(), verified: Arc::default() }
     }
 
     /// Runs `work` off the async threads. Once started it runs to its end, whether or not anyone
@@ -43,6 +66,29 @@ impl Data {
         // A panic was already reported by its place, by the panic hook.
         done.await.unwrap_or(Err(failed))
     }
+
+    pub(crate) fn last_verification(&self) -> Option<Checked> {
+        self.verified.lock().unwrap_or_else(PoisonError::into_inner).map(|(_, checked)| checked)
+    }
+
+    /// Walks the whole log. One at a time: who asks while one runs gets what that one finds.
+    pub(crate) async fn verify_audit(&self) -> Result<Checked, Error> {
+        let asked = Instant::now();
+        let turn = self.verifying.clone().lock_owned().await;
+        let last = *self.verified.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, checked)) = last.filter(|(ended, _)| *ended >= asked) {
+            return Ok(checked);
+        }
+        let verified = self.verified.clone();
+        // The turn goes with the work: a caller that leaves does not let a second one start.
+        self.run(move |store| {
+            let checked = Checked { found: store.verify_audit()?, at: Time::now() };
+            *verified.lock().unwrap_or_else(PoisonError::into_inner) = Some((Instant::now(), checked));
+            drop(turn);
+            Ok(checked)
+        })
+        .await
+    }
 }
 
 /// Removes the copy made before an update once it is old, checks the audit log, and deletes what is
@@ -55,24 +101,18 @@ pub async fn maintain(data: &Data, retention_days: u32, log: &Log, metrics: &Met
         Ok(false) => {}
         Err(e) => log(Line::error("update_copy_not_removed").said("fault", &kind_of(&e).0)),
     }
-    let checked = data
-        .run(move |store| {
-            let checked = store.verify_audit()?;
-            let pruned = store.prune_audit(Time::now(), keep);
+    let checked = data.verify_audit().await;
+    let pruned = data.run(move |store| store.prune_audit(Time::now(), keep)).await;
+    let fault = match checked {
+        Ok(checked) => {
+            checked.said(log, metrics);
             // Retention leaves a damaged part whole: then the damage is what there is to say.
-            if matches!(checked, Verification::Intact { .. }) {
-                pruned?;
-            }
-            Ok(checked)
-        })
-        .await;
-    match checked {
-        Ok(Verification::Intact { .. }) => metrics.audit_checked(true),
-        Ok(Verification::Broken { at }) => {
-            metrics.audit_checked(false);
-            log(Line::error("audit_log_broken").number("seq", u64::try_from(at).unwrap_or_default()));
+            pruned.err().filter(|_| matches!(checked.found, Verification::Intact { .. }))
         }
-        Err(e) => log(Line::error("audit_log_not_looked_after").said("fault", &kind_of(&e).0)),
+        Err(e) => Some(e),
+    };
+    if let Some(e) = fault {
+        log(Line::error("audit_log_not_looked_after").said("fault", &kind_of(&e).0));
     }
 }
 
@@ -108,6 +148,44 @@ mod tests {
         let call = data.run(move |_| Ok(receive.recv_timeout(Duration::from_secs(5)).is_ok()));
         let (answered, ()) = tokio::join!(call, async { send.send(()).unwrap() });
         assert!(answered.unwrap());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_verification_waits_for_no_write() {
+        let (data, dir) = data();
+        let (held, holding) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        let write = data.run(move |store| {
+            store.transaction(Time::now(), |_| {
+                held.send(()).unwrap();
+                Ok(released.recv_timeout(Duration::from_secs(5)).is_ok())
+            })
+        });
+        let (written, ()) = tokio::join!(write, async {
+            while holding.try_recv().is_err() {
+                sleep(Duration::from_millis(1)).await;
+            }
+            assert!(matches!(data.verify_audit().await.unwrap().found, Verification::Intact { .. }));
+            release.send(()).unwrap();
+        });
+        assert!(written.unwrap(), "the write ended before the verification");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn who_asks_while_one_verifies_gets_what_that_one_finds() {
+        let (data, dir) = data();
+        // As a verification that runs: it holds the turn, and then says what it found.
+        let turn = data.verifying.clone().lock_owned().await;
+        let found = Checked { at: Time::from_millis(7), found: Verification::Broken { at: 3 } };
+        let (waited, ()) = tokio::join!(data.verify_audit(), async {
+            *data.verified.lock().unwrap() = Some((Instant::now(), found));
+            drop(turn);
+        });
+        assert_eq!(waited.unwrap().at, found.at);
+        // Asked afterwards, it is done again.
+        assert!(matches!(data.verify_audit().await.unwrap().found, Verification::Intact { .. }));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

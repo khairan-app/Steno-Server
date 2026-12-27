@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use aws_lc_rs::digest::{SHA256, digest};
 use axum::Router;
-use axum::body::Bytes;
+use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::{Extension, Path, RawQuery, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
@@ -15,19 +15,26 @@ use axum::response::{AppendHeaders, IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use khairan_server_store::{Actor, Administration, Error, History, Id, Member, Named, Project, Proof, Right, Role, Time, Tx};
 use serde_json::{Value, json};
+use tokio::sync::Semaphore;
 
 use super::{Refusal, create, id, may_create_projects, ok, role};
-use crate::data::Data;
-use crate::http::{self, Info};
-use crate::metrics::Reached;
+use crate::data::{Checked, Data};
+use crate::http::{self, Info, Log};
+use crate::metrics::{Metrics, Reached};
 use crate::oauth::waiting::Rate;
 use crate::oauth::{Clock, Parameters, cookies};
 use crate::sign_in::same;
+
+mod journal;
 
 /// The session's cookie. `__Host-`: only this origin, over HTTPS, can set it.
 pub(crate) const SESSION_COOKIE: &str = "__Host-khairan-session";
 /// The header that carries the session's CSRF token.
 const CSRF_HEADER: &str = "x-csrf-token";
+/// The one change that a form makes rather than a script, so that the browser saves what it gets.
+const EXPORT: &str = "/web/api/admin/log/export";
+/// The most such a form holds: a token and two times.
+const FORM_BYTES: usize = 4096;
 
 /// Searches of the directory a person may make: enough to add people to a project, typing, and too
 /// few to copy a company's directory in an afternoon.
@@ -40,6 +47,9 @@ pub(super) struct Web {
     origin: String,
     everyone_creates_projects: bool,
     searches: Mutex<Searches>,
+    downloads: Arc<Semaphore>,
+    log: Log,
+    metrics: Arc<Metrics>,
 }
 
 struct Searches {
@@ -60,7 +70,7 @@ impl Searches {
 }
 
 impl Web {
-    pub(super) fn new(info: &Info, data: Data, clock: Clock) -> Arc<Self> {
+    pub(super) fn new(info: &Info, data: Data, clock: Clock, log: Log, metrics: Arc<Metrics>) -> Arc<Self> {
         let searches = Searches { minute: Rate::new(SEARCHES_A_MINUTE), day: Rate::per(Duration::from_secs(24 * 3600), SEARCHES_A_DAY) };
         Arc::new(Self {
             data,
@@ -68,12 +78,20 @@ impl Web {
             origin: info.public_url.clone(),
             everyone_creates_projects: info.everyone_creates_projects,
             searches: Mutex::new(searches),
+            downloads: journal::downloads(),
+            log,
+            metrics,
         })
     }
 
     fn now(&self) -> Time {
         let since = (self.clock)().duration_since(UNIX_EPOCH).unwrap_or_default();
         Time::from_millis(i64::try_from(since.as_millis()).unwrap_or(i64::MAX))
+    }
+
+    /// Says what a verification found, as the daily one does.
+    fn said(&self, checked: &Checked) {
+        checked.said(&self.log, &self.metrics);
     }
 
     /// Runs `work` in one transaction of the store.
@@ -96,6 +114,11 @@ pub(super) fn routes(web: Arc<Web>) -> Router {
         .route("/web/api/projects/{id}/reopen", post(reopen))
         .route("/web/api/projects/{id}/members/{person}", put(give_role).delete(remove_member))
         .route("/web/api/projects/{id}/history", get(history))
+        .route("/web/api/projects/{id}/log", get(journal::project_log))
+        .route("/web/api/admin/log", get(journal::log))
+        .route("/web/api/admin/log/person", post(journal::person))
+        .route("/web/api/admin/log/verification", get(journal::last_verification).post(journal::verify))
+        .route(EXPORT, post(journal::export))
         .route("/web/api/people", get(people))
         .route("/web/api/admin/people", get(all_people))
         .route("/web/api/admin/projects", get(all_projects))
@@ -140,13 +163,20 @@ pub(super) async fn session(State(web): State<Arc<Web>>, mut request: Request, n
         Ok(actor) => actor,
         Err(why) => return Denied(why).into_response(),
     };
-    let method = request.method();
+    let method = request.method().clone();
     if method != Method::GET && method != Method::HEAD {
-        if !from_our_own_page(request.headers(), &web.origin, &csrf) {
-            return http::refusal(StatusCode::FORBIDDEN, "csrf_refused", "not sent by a page of this server");
-        }
-        if method != Method::DELETE && !is_json(request.headers()) {
-            return http::refusal(StatusCode::UNSUPPORTED_MEDIA_TYPE, "invalid_request", "the body must be application/json");
+        if method == Method::POST && request.uri().path() == EXPORT {
+            request = match from_our_own_form(request, &web.origin, &csrf).await {
+                Ok(request) => request,
+                Err(refused) => return refused,
+            };
+        } else {
+            if !from_our_own_page(request.headers(), &web.origin, &csrf) {
+                return csrf_refused();
+            }
+            if method != Method::DELETE && !is_content(request.headers(), "application/json") {
+                return http::refusal(StatusCode::UNSUPPORTED_MEDIA_TYPE, "invalid_request", "the body must be application/json");
+            }
         }
     }
     request.extensions_mut().insert(actor);
@@ -154,26 +184,54 @@ pub(super) async fn session(State(web): State<Arc<Web>>, mut request: Request, n
     next.run(request).await
 }
 
+fn csrf_refused() -> Response {
+    http::refusal(StatusCode::FORBIDDEN, "csrf_refused", "not sent by a page of this server")
+}
+
+/// A header's one value: `Err` when it is there twice.
+fn only<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>, ()> {
+    let mut values = headers.get_all(name).iter();
+    let first = values.next();
+    match values.next() {
+        None => Ok(first.map(|value| value.to_str().unwrap_or_default())),
+        Some(_) => Err(()),
+    }
+}
+
 /// The CSRF token, and the browser's own word on where the request comes from: a current browser
 /// sends `Sec-Fetch-Site` or `Origin` with every change, and each that it sends must say us.
 fn from_our_own_page(headers: &HeaderMap, origin: &str, csrf: &Csrf) -> bool {
-    // `Err` when the header is there twice.
-    let only = |name: &str| {
-        let mut values = headers.get_all(name).iter();
-        let first = values.next();
-        match values.next() {
-            None => Ok(first.map(|value| value.to_str().unwrap_or_default())),
-            Some(_) => Err(()),
-        }
-    };
-    let token = matches!(only(CSRF_HEADER), Ok(Some(token)) if same(token, &csrf.0));
-    let (Ok(site), Ok(from)) = (only("sec-fetch-site"), only("origin")) else { return false };
+    let token = matches!(only(headers, CSRF_HEADER), Ok(Some(token)) if same(token, &csrf.0));
+    let (Ok(site), Ok(from)) = (only(headers, "sec-fetch-site"), only(headers, "origin")) else { return false };
     token && (site.is_some() || from.is_some()) && site.is_none_or(|site| site == "same-origin") && from.is_none_or(|from| from == origin)
 }
 
-fn is_json(headers: &HeaderMap) -> bool {
+/// The same for a form, whose token is its `csrf` field: a form sets no header. And since these
+/// pages send no referrer, a browser says `Origin: null` with their forms: `Sec-Fetch-Site` is then
+/// what says where it comes from. Gives the request back with its body.
+async fn from_our_own_form(request: Request, origin: &str, csrf: &Csrf) -> Result<Request, Response> {
+    let headers = request.headers();
+    let (Ok(site), Ok(from)) = (only(headers, "sec-fetch-site"), only(headers, "origin")) else { return Err(csrf_refused()) };
+    let ours = match site {
+        Some(site) => site == "same-origin" && from.is_none_or(|from| from == origin || from == "null"),
+        None => from == Some(origin),
+    };
+    if !ours || !is_content(headers, "application/x-www-form-urlencoded") {
+        return Err(csrf_refused());
+    }
+    let (parts, body) = request.into_parts();
+    // The guard read it already, within its bounds.
+    let body = to_bytes(body, FORM_BYTES).await.ok().ok_or_else(csrf_refused)?;
+    let form = std::str::from_utf8(&body).ok().and_then(Parameters::read);
+    if !form.as_ref().and_then(|form| form.one("csrf")).is_some_and(|token| same(token, &csrf.0)) {
+        return Err(csrf_refused());
+    }
+    Ok(Request::from_parts(parts, Body::from(body)))
+}
+
+fn is_content(headers: &HeaderMap, expected: &str) -> bool {
     let kind = headers.get(header::CONTENT_TYPE).and_then(|value| value.to_str().ok()?.split(';').next());
-    kind.is_some_and(|kind| kind.trim().eq_ignore_ascii_case("application/json"))
+    kind.is_some_and(|kind| kind.trim().eq_ignore_ascii_case(expected))
 }
 
 /// A refusal of this door: the app's, but with no word of a bearer token, and the last owner told

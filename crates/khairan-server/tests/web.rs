@@ -11,8 +11,11 @@ mod world;
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use khairan_server_store::{Actor, CheckedMeeting, Id, MeetingFacts, Right, Role, SignIn, Time};
 use provider::NOW;
 use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::{TcpSocket, TcpStream};
 use world::*;
 
 const SESSION: &str = "__Host-khairan-session";
@@ -832,4 +835,300 @@ async fn a_devices_name_is_cleaned_and_one_with_nothing_left_is_refused() {
     let browser = world.browser("7f3a", "Léa", &["staff"]).await;
     let listed = browser.get("/web/api/sessions").await.json();
     assert_eq!(listed["devices"][0]["name"], "Khairan (Linux)", "{listed}");
+}
+
+/// What Bob shares in the tests of the log: nothing of it is in the log, nor in what reads it.
+const SAID: &[u8] = b"made-up minutes about the made-up launch";
+
+impl World {
+    /// Who a browser is to the store.
+    async fn web_actor(&self, browser: &Browser<'_>) -> Actor {
+        let (now, token) = (self.now(), browser.cookie.split_once('=').unwrap().1.to_owned());
+        self.data.run(move |store| store.session(now, &token)).await.unwrap()
+    }
+
+    /// Shares a meeting into the project, as the app will: there is no upload route yet.
+    async fn shared(&self, by: &Browser<'_>, project: &str) -> String {
+        let (actor, now, project) = (self.web_actor(by).await, self.now(), Id::parse(project).unwrap());
+        let shared = self.data.run(move |store| {
+            store.transaction(now, |tx| {
+                let facts = MeetingFacts { share_id: Id::random()?, exported_at: now, transcript: false, started_at: None, ended_at: None };
+                tx.authorize(&actor, project, Right::Contribute)?.share(&CheckedMeeting::for_tests(facts, SAID.to_vec()))
+            })
+        });
+        shared.await.unwrap().id.to_string()
+    }
+
+    /// A long log: `events` changes of one member's role, in one transaction.
+    async fn long_log(&self, owner: &Browser<'_>, member: &Browser<'_>, project: &str, events: usize) {
+        let (owner, member) = (self.web_actor(owner).await, self.web_actor(member).await.person);
+        let (now, project) = (self.now(), Id::parse(project).unwrap());
+        let written = self.data.run(move |store| {
+            store.transaction(now, |tx| {
+                for n in 0..events {
+                    tx.authorize(&owner, project, Right::Manage)?
+                        .grant(member, if n % 2 == 0 { Role::Reader } else { Role::Contributor })?;
+                }
+                Ok(())
+            })
+        });
+        written.await.unwrap();
+    }
+}
+
+impl Browser<'_> {
+    /// What the form of the page sends to download the log.
+    async fn download(&self, fields: &str, headers: &[(&str, &str)]) -> Answer {
+        let mut all = vec![("Cookie", self.cookie.as_str()), ("Content-Type", "application/x-www-form-urlencoded")];
+        all.extend_from_slice(headers);
+        self.world.send("POST", "/web/api/admin/log/export", &all, fields).await
+    }
+
+    fn form(&self) -> String {
+        format!("csrf={}&from=&until=", self.csrf)
+    }
+
+    /// The actions of a page of the log.
+    async fn actions(&self, path: &str) -> Vec<String> {
+        let answer = self.get(path).await;
+        assert_eq!(answer.status, 200, "{path}: {}", answer.body);
+        answer.json()["events"].as_array().unwrap().iter().map(|e| e["action"].as_str().unwrap().to_owned()).collect()
+    }
+}
+
+/// As a browser says it of a form of these pages, which send no referrer.
+const OUR_FORM: [(&str, &str); 2] = [("Origin", "null"), ("Sec-Fetch-Site", "same-origin")];
+
+/// What a chunked body holds, and whether it came to its end.
+fn unchunked(mut body: &str) -> (String, bool) {
+    let mut whole = String::new();
+    while let Some((size, rest)) = body.split_once("\r\n") {
+        let Ok(size) = usize::from_str_radix(size, 16) else { break };
+        if size == 0 {
+            return (whole, true);
+        }
+        let Some(chunk) = rest.get(..size) else { break };
+        whole.push_str(chunk);
+        body = rest.get(size + 2..).unwrap_or_default();
+    }
+    (whole, false)
+}
+
+#[tokio::test]
+async fn the_log_is_for_administrators_and_for_an_owner_their_projects() {
+    let world = world().await;
+    let (ada, bob, cleo, dan, zoe, project) = people(&world).await;
+    let theirs = format!("/web/api/projects/{project}/log");
+
+    let owner = ada.get(&theirs).await;
+    assert_eq!(owner.status, 200, "{}", owner.body);
+    let first = &owner.json()["events"][0];
+    assert_eq!(
+        (first["action"].as_str(), first["by"]["name"].as_str(), first["person"]["name"].as_str()),
+        (Some("role_granted"), Some("Ada"), Some("Cleo"))
+    );
+    // An owner is told nothing of anybody's computers.
+    assert!(first.get("device").is_none() && first.get("target_device").is_none(), "{first}");
+    assert!(zoe.get(&theirs).await.json()["events"][0].get("device").is_some());
+
+    assert_eq!(code(&bob.get(&theirs).await), (403, "forbidden".to_owned()));
+    assert_eq!(code(&cleo.get(&theirs).await), (403, "forbidden".to_owned()));
+    assert_eq!(code(&dan.get(&theirs).await), (404, "not_found".to_owned()));
+
+    let person = json!({ "person": bob.id });
+    for who in [&ada, &bob, &dan] {
+        for path in ["/web/api/admin/log", "/web/api/admin/log/verification"] {
+            assert_eq!(code(&who.get(path).await), (403, "forbidden".to_owned()), "{path}");
+        }
+        assert_eq!(who.post("/web/api/admin/log/person", person.clone()).await.status, 403);
+        assert_eq!(who.post("/web/api/admin/log/verification", json!({})).await.status, 403);
+        assert_eq!(who.download(&who.form(), &OUR_FORM).await.status, 403);
+    }
+    // What was refused wrote nothing.
+    let of_the_log = zoe.actions("/web/api/admin/log?kind=log").await;
+    assert!(of_the_log.is_empty(), "{of_the_log:?}");
+    assert_eq!(world.get("/web/api/admin/log", &[]).await.status, 401);
+}
+
+#[tokio::test]
+async fn what_an_administrator_reads_in_the_log_opens_nothing() {
+    let world = world().await;
+    let (_, bob, _, _, zoe, project) = people(&world).await;
+    let entry = world.shared(&bob, &project).await;
+
+    let shared = zoe.get("/web/api/admin/log?kind=sharing").await;
+    let meeting = &shared.json()["events"][0]["meeting"];
+    assert_eq!((meeting["id"].as_str(), meeting["shared_by"]["name"].as_str()), (Some(entry.as_str()), Some("Bob")));
+    assert!(!shared.body.contains("launch"), "{}", shared.body);
+    assert_eq!(zoe.actions(&format!("/web/api/admin/log?meeting={entry}")).await, ["meeting_shared"]);
+
+    // The app's door, with a token of the same administrator. Its layer reads the real time, not the
+    // world's: the token is made at it.
+    let issuer = world.fake.issuer.clone();
+    let signed_in = world.data.run(move |store| {
+        let who = SignIn {
+            issuer: &issuer,
+            subject: "s-zoe",
+            name: "Zoe",
+            email: None,
+            device_name: "Khairan (Linux)",
+            administrator_by_group: None,
+            project_creator: false,
+        };
+        store.sign_in(Time::now(), &who, std::time::Duration::from_secs(3600))
+    });
+    let token = signed_in.await.unwrap().1.access_token;
+    assert!(zoe.get("/web/api/me").await.body.contains("\"admin\""));
+    let actor = world.data.run({
+        let token = token.clone();
+        move |store| store.authenticate(Time::now(), &token)
+    });
+    assert_eq!(actor.await.unwrap().person.to_string(), zoe.id);
+    let bearer = format!("Bearer {token}");
+    for (method, path) in [
+        ("GET", format!("/api/v1/meetings/{entry}/file")),
+        ("HEAD", format!("/api/v1/meetings/{entry}/file")),
+        ("DELETE", format!("/api/v1/meetings/{entry}")),
+    ] {
+        let answer = world.send(method, &path, &[("Authorization", &bearer)], "").await;
+        assert_eq!(answer.status, 404, "{method} {path}");
+    }
+    // The browser's door has no way to a file or to a meeting.
+    for path in
+        [format!("/web/api/meetings/{entry}"), format!("/web/api/meetings/{entry}/file"), format!("/web/api/admin/meetings/{entry}/file")]
+    {
+        assert_eq!(zoe.get(&path).await.status, 404, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn the_words_of_a_request_of_the_log_are_checked() {
+    let world = world().await;
+    let (ada, bob, _, _, zoe, project) = people(&world).await;
+    for query in
+        ["kind=everything", "from=-1", "until=2026-12-27", "before=1", "before=1.x", "project=1", "meeting=..", "kind=log&kind=log"]
+    {
+        let answer = zoe.get(&format!("/web/api/admin/log?{query}")).await;
+        assert!(matches!(answer.status, 400 | 404), "{query}: {}", answer.status);
+    }
+    for body in [json!({}), json!({ "person": 1 }), json!([bob.id]), json!({ "person": bob.id, "from": 5 })] {
+        assert_eq!(zoe.post("/web/api/admin/log/person", body).await.status, 400);
+    }
+    let nobody = json!({ "person": "6b1f0c9e-2f4a-4c55-9a51-0a9d7e3b4c21" });
+    assert_eq!(zoe.post("/web/api/admin/log/person", nobody).await.status, 404);
+
+    // Fifty at a time, and the rest after.
+    world.long_log(&ada, &bob, &project, 60).await;
+    let path = format!("/web/api/admin/log?project={project}&kind=projects");
+    let first = zoe.get(&path).await.json();
+    assert_eq!(first["events"].as_array().unwrap().len(), 50);
+    let rest = zoe.actions(&format!("{path}&before={}", first["next"].as_str().unwrap())).await;
+    assert_eq!(rest.len(), 60 + 3 - 50);
+
+    // One person's: every page of it asked is written.
+    for _ in 0..2 {
+        let found = zoe.post("/web/api/admin/log/person", json!({ "person": bob.id, "kind": "sign_ins" })).await;
+        assert_eq!(found.status, 200, "{}", found.body);
+        assert_eq!(found.json()["events"][0]["action"].as_str(), Some("signed_in"));
+    }
+    assert_eq!(zoe.actions("/web/api/admin/log?kind=log").await, ["person_looked_up", "person_looked_up"]);
+}
+
+#[tokio::test]
+async fn only_a_form_of_these_pages_starts_a_download() {
+    let world = world().await;
+    let (_, _, _, _, zoe, _) = people(&world).await;
+    let form = zoe.form();
+    // A link cannot: it is a GET.
+    assert_eq!(zoe.get("/web/api/admin/log/export").await.status, 405);
+    let token = |token: &str| format!("csrf={token}");
+    for (fields, headers) in [
+        (token(""), &OUR_FORM[..]),
+        (token(&"0".repeat(64)), &OUR_FORM[..]),
+        (String::new(), &OUR_FORM[..]),
+        // Another site's form, even with the token.
+        (form.clone(), &[("Sec-Fetch-Site", "cross-site"), ("Origin", ORIGIN)][..]),
+        (form.clone(), &[("Sec-Fetch-Site", "same-site")][..]),
+        (form.clone(), &[("Origin", "null")][..]),
+        (form.clone(), &[("Origin", "https://elsewhere.example")][..]),
+        (form.clone(), &[("Sec-Fetch-Site", "same-origin"), ("Origin", "https://elsewhere.example")][..]),
+        (form.clone(), &[][..]),
+    ] {
+        assert_eq!(code(&zoe.download(&fields, headers).await), (403, "csrf_refused".to_owned()), "{headers:?}");
+    }
+    // The token in a form's field opens no other change.
+    let other = world
+        .send(
+            "POST",
+            "/web/api/projects",
+            &[("Cookie", &zoe.cookie), ("Content-Type", "application/x-www-form-urlencoded"), ("Sec-Fetch-Site", "same-origin")],
+            &form,
+        )
+        .await;
+    assert_eq!(code(&other), (403, "csrf_refused".to_owned()));
+    assert_eq!(zoe.download(&format!("{form}x"), &OUR_FORM).await.status, 400);
+    assert!(zoe.actions("/web/api/admin/log?kind=log").await.is_empty());
+
+    for headers in [&OUR_FORM[..], &[("Origin", ORIGIN)][..]] {
+        let answer = zoe.download(&form, headers).await;
+        assert_eq!(answer.status, 200, "{}", answer.body);
+        assert_eq!(answer.header("content-type"), Some("application/x-ndjson"));
+        assert_eq!(answer.header("content-disposition"), Some("attachment; filename=\"khairan-audit.jsonl\""));
+        assert_eq!(answer.header("cache-control"), Some("no-store"));
+        let (lines, whole) = unchunked(&answer.body);
+        assert!(whole && lines.lines().last().unwrap().contains("\"audit_exported\""), "{lines}");
+        assert!(!lines.contains("Ada"), "{lines}");
+    }
+    assert_eq!(zoe.actions("/web/api/admin/log?kind=log").await, ["audit_exported", "audit_exported"]);
+}
+
+/// A download whose client takes nothing: the request is sent and nothing is read.
+async fn unread_download(world: &World, admin: &Browser<'_>) -> TcpStream {
+    let socket = TcpSocket::new_v4().unwrap();
+    socket.set_recv_buffer_size(4096).unwrap();
+    let mut stream = socket.connect(world.address).await.unwrap();
+    let form = admin.form();
+    let request = format!(
+        "POST /web/api/admin/log/export HTTP/1.1\r\nHost: khairan.orbis.example\r\nConnection: close\r\nCookie: {}\r\n\
+         Content-Type: application/x-www-form-urlencoded\r\nSec-Fetch-Site: same-origin\r\nContent-Length: {}\r\n\r\n{form}",
+        admin.cookie,
+        form.len()
+    );
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut first = [0; 15];
+    stream.read_exact(&mut first).await.unwrap();
+    assert_eq!(&first, b"HTTP/1.1 200 OK");
+    stream
+}
+
+#[tokio::test]
+async fn a_download_that_waits_holds_up_nobody_and_one_that_is_cut_shows_it() {
+    let world = world().await;
+    let (ada, bob, _, _, zoe, project) = people(&world).await;
+    // More than the buffers between the two hold, so that the server has not read it all.
+    world.long_log(&ada, &bob, &project, 12_000).await;
+    let mut slow = unread_download(&world, &zoe).await;
+    let _other = unread_download(&world, &zoe).await;
+
+    let started = std::time::Instant::now();
+    assert_eq!(zoe.get("/web/api/me").await.status, 200);
+    ada.project("Comité produit").await;
+    assert_eq!(zoe.post("/web/api/admin/log/verification", json!({})).await.status, 200);
+    assert!(started.elapsed().as_secs() < 5);
+    // Somebody without the role is told so, not that downloads are running.
+    assert_eq!(code(&ada.download(&ada.form(), &OUR_FORM).await), (403, "forbidden".to_owned()));
+    // No third one, and it leaves no trace of a download.
+    assert_eq!(code(&zoe.download(&zoe.form(), &OUR_FORM).await), (429, "rate_limited".to_owned()));
+    assert_eq!(zoe.actions("/web/api/admin/log?kind=log").await, ["audit_exported", "audit_exported"]);
+
+    // Retention passes what was not sent yet: the download ends, and not as a whole one does.
+    let later = Time::from_millis(world.now().millis() + 500 * 24 * 3600 * 1000);
+    world.data.run(move |store| store.prune_audit(later, std::time::Duration::from_secs(24 * 3600))).await.unwrap();
+    let mut rest = Vec::new();
+    let _ = slow.read_to_end(&mut rest).await;
+    let rest = String::from_utf8_lossy(&rest);
+    let (_, body) = rest.split_once("\r\n\r\n").unwrap();
+    let (lines, whole) = unchunked(body);
+    assert!(!whole, "a cut download ended as a whole one");
+    assert!(!lines.lines().last().unwrap().contains("\"audit_exported\""));
 }

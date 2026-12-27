@@ -170,7 +170,10 @@ Do not settle these in code, in a pull request or in documentation. Write them u
   archived project takes nothing new (a move into a project too, when it is written).
 - **A new table that belongs to a project** is deleted in `delete_project` (`lifecycle.rs`).
 - **A page's query of the audit log** goes through an index, never along the log, which grows with
-  every file fetched. A new action of a project's history goes in `history_actions!` (`db.rs`).
+  every file fetched. Each index of the pages is `(x, action, at)` and a page asks action by action
+  (`journal.rs`): a kind of which there is little then costs nothing. A new action goes in
+  `actions!` (`audit.rs`), with its kind; one of a project's history in `history_actions!` (`db.rs`)
+  too.
 - **The measures** (`crates/khairan-server-store/src/measure.rs`) are run by hand after a change to
   the store's lock, its transactions or the audit log; their figures are in the design, section 4.
 - **Security first**: the server is a network service with authentication. A threat model and
@@ -185,6 +188,8 @@ Do not settle these in code, in a pull request or in documentation. Write them u
   `api::app` sees to it (`/api/v1/server` is the one exception). A handler takes the `Actor` the
   layer leaves; it never reads `Authorization` or a cookie itself. A new page route goes in
   `api::web::routes`; never make one door accept the other's credential.
+- One change is made by a form and not by a script, the download of the audit log: its CSRF token is
+  a field, checked by the same layer. Add no other.
 - A `GET` under `/web/api` changes nothing: the layer asks for the CSRF token on the other methods
   only. Errors become a status and a code in one place (`api::Refusal`, wrapped by `api::web`).
 - A router that asks for neither goes into `api::app` as its `sign_in` argument, under both layers:

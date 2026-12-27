@@ -13,6 +13,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::*;
+use crate::audit::{Action, Record};
 
 const PEOPLE: usize = 50;
 /// The most one project holds.
@@ -236,4 +237,121 @@ fn how_long_a_project_of_two_thousand_meetings_takes_to_delete() {
     let took = start.elapsed();
     println!("deleting {MEETINGS} files of 50 kB: {took:?} on the connection, {committed:?} of it before the commit");
     assert_eq!(fs::read_dir(world.root.0.join("data").join("files")).unwrap().count(), 0);
+}
+
+/// The events of a log at the size the pages have to hold up to.
+const EVENTS: usize = 1_000_000;
+
+/// A log of [`EVENTS`] events over a year: readings by [`PEOPLE`] people of the meetings of one
+/// project, and, among the very first, a handful of what the filters look for: another project,
+/// its one meeting, one person. Gives back how long writing took.
+fn long_log(world: &World, without_indexes: bool) -> (Duration, Actor, Id, Id) {
+    if without_indexes {
+        let drop = "DROP INDEX audit_event_action; DROP INDEX audit_event_project;
+                    DROP INDEX audit_event_entry; DROP INDEX audit_event_actor;";
+        world.store.db.lock().unwrap().execute_batch(drop).unwrap();
+    }
+    let rare = world.people[1];
+    let rare_entry = Id::random().unwrap();
+    let start = Instant::now();
+    let rare_project = world.store.transaction(Time::now(), |tx| Ok(tx.create_project(&rare, "Comité produit")?.project())).unwrap();
+    for batch in 0..EVENTS / 1000 {
+        let now = Time::from_millis(1_800_000_000_000 + i64::try_from(batch).unwrap() * 31_536_000);
+        world
+            .store
+            .transaction(now, |tx| {
+                for n in 0..1000 {
+                    let old = batch == 0 && n < 5;
+                    let who = if old { rare } else { world.people[2 + n % (PEOPLE - 2)] };
+                    let (project, entry) = if old { (rare_project, rare_entry) } else { (world.project, world.entries[n]) };
+                    let action = if old { Action::MeetingShared } else { Action::FileFetched };
+                    tx.record(&Record { project: Some(project), entry: Some(entry), ..Record::by(action, &who) })?;
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+    (start.elapsed(), rare, rare_project, rare_entry)
+}
+
+#[test]
+#[ignore = "a measure, run by hand in a release build"]
+fn how_long_a_page_of_a_log_of_a_million_events_takes() {
+    let size = |world: &World| {
+        let db = world.store.db.lock().unwrap();
+        db.query_row("SELECT page_count * page_size FROM pragma_page_count, pragma_page_size", [], |r| r.get::<_, i64>(0)).unwrap()
+    };
+    for without_indexes in [true, false] {
+        let world = world(10);
+        let (wrote, ..) = long_log(&world, without_indexes);
+        let which = if without_indexes { "without the four indexes" } else { "with them" };
+        println!("writing {EVENTS} events {which}: {wrote:?}, database {} MB", size(&world) / 1_000_000);
+    }
+
+    let world = world(10);
+    let (_, rare, rare_project, rare_entry) = long_log(&world, false);
+    world.store.transaction(Time::now(), |tx| Ok(tx.db.execute("UPDATE person SET server_role = 'admin'", [])?)).unwrap();
+    let admin = world.owner;
+    // The first hours of the year of the log.
+    let old = Period { from: Time::from_millis(1_800_000_000_000), until: Time::from_millis(1_800_000_100_000) };
+    let kind = |kind| Wanted { kind: Some(kind), ..Wanted::default() };
+    let pages: [(&str, Option<Id>, Option<Id>, Wanted); 11] = [
+        ("everything", None, None, Wanted::default()),
+        ("a kind that is most of the log", None, None, kind(Kind::Reading)),
+        ("a rare kind", None, None, kind(Kind::Sharing)),
+        ("a kind of which there is nothing", None, None, kind(Kind::Administration)),
+        ("an old period", None, None, Wanted { period: old, ..Wanted::default() }),
+        ("an old period and a kind", None, None, Wanted { period: old, ..kind(Kind::Sharing) }),
+        ("the large project", Some(world.project), None, Wanted::default()),
+        ("a rare project", Some(rare_project), None, Wanted::default()),
+        ("the large project, a rare kind", Some(world.project), None, kind(Kind::Projects)),
+        ("a meeting that is read a lot", None, Some(world.entries[0]), Wanted::default()),
+        ("a rare meeting", None, Some(rare_entry), Wanted::default()),
+    ];
+    let time = |label: &str, page: &dyn Fn(&Tx<'_>) -> Result<Log, Error>| {
+        let mut taken: Vec<(Duration, usize)> = (0..20)
+            .map(|_| {
+                let start = Instant::now();
+                let found = world.store.transaction(Time::now(), |tx| Ok(page(tx)?.events.len())).unwrap();
+                (start.elapsed(), found)
+            })
+            .collect();
+        taken.sort_unstable();
+        println!("{label}: {} events, median {:?}, longest {:?}", taken[0].1, taken[10].0, taken[19].0);
+    };
+    for (label, project, meeting, wanted) in pages {
+        time(label, &|tx| tx.administrator(&admin)?.log(project, meeting, &wanted));
+    }
+    time("a rare person, their request written", &|tx| tx.administrator(&admin)?.look_up(rare.person, &Wanted::default()));
+    let busy = world.people[2].person;
+    time("a person who read much, their request written", &|tx| tx.administrator(&admin)?.look_up(busy, &Wanted::default()));
+    time("a person, a kind they have little of", &|tx| tx.administrator(&admin)?.look_up(busy, &kind(Kind::SignIns)));
+
+    // Verifying and downloading it, while a meeting is read over and over.
+    for what in ["verifying", "downloading"] {
+        let stop = AtomicBool::new(false);
+        let (took, latencies) = thread::scope(|scope| {
+            let reader = scope.spawn(|| {
+                let mut latencies = Vec::new();
+                while !stop.load(Ordering::Relaxed) {
+                    latencies.push(read(&world, &world.people[0], world.entries[0]).0);
+                }
+                latencies.sort_unstable();
+                latencies
+            });
+            let start = Instant::now();
+            if what == "verifying" {
+                assert!(matches!(world.store.verify_audit().unwrap(), Verification::Intact { .. }));
+            } else {
+                let export = |tx: &Tx<'_>| tx.administrator(&admin)?.export(Period::default());
+                let mut export = world.store.transaction(Time::now(), export).unwrap();
+                while world.store.export_piece(&mut export).unwrap().is_some() {}
+            }
+            let took = start.elapsed();
+            stop.store(true, Ordering::Relaxed);
+            (took, reader.join().unwrap())
+        });
+        let (median, p99, longest) = (at(&latencies, 50), at(&latencies, 99), at(&latencies, 100));
+        println!("{what}: {took:?}, {} reads meanwhile: median {median:?}, p99 {p99:?}, longest {longest:?}", latencies.len());
+    }
 }

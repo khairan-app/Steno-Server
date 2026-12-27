@@ -6,6 +6,7 @@ mod backup;
 mod db;
 mod error;
 mod files;
+mod journal;
 mod lifecycle;
 #[cfg(test)]
 mod measure;
@@ -31,9 +32,10 @@ use std::time::SystemTime;
 
 use rusqlite::{Connection, TransactionBehavior};
 
-pub use audit::{DEFAULT_RETENTION, Interface, Verification};
+pub use audit::{DEFAULT_RETENTION, Export, Interface, Kind, Verification};
 pub use backup::{Damage, check_backup, restore};
 pub use error::Error;
+pub use journal::{Cursor, Entry, LOG_PAGE, Log, LogEvent, Period, Wanted};
 pub use meetings::{CheckedMeeting, MANIFEST_ENTRIES, MANIFEST_PROJECTS, Meeting, MeetingFacts, Project, Shared, Status};
 pub use members::{AdminPerson, AdminProject, Event, Found, HISTORY_PAGE, History, Member, Named};
 pub use operator::{Operator, Person};
@@ -128,6 +130,12 @@ impl Store {
     fn read<T>(&self, work: impl FnOnce(&Connection) -> Result<T, Error>) -> Result<T, Error> {
         let _turn = self.queue.wait();
         work(&self.db.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// The next piece of a download of the log, `None` at its end. It takes neither the lock nor
+    /// the connection the server writes with.
+    pub fn export_piece(&self, export: &mut Export) -> Result<Option<String>, Error> {
+        audit::export_piece(&self.database, export)
     }
 
     /// Where the database was copied before this opening updated its schema, if it did.
