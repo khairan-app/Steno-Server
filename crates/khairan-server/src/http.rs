@@ -32,6 +32,7 @@ use tokio::time::{Sleep, sleep, timeout};
 use tokio_rustls::TlsAcceptor;
 
 use crate::config::Policy;
+use crate::limits::Reached;
 use crate::pages::Page;
 
 /// Nothing of a browser's powers is used: this application never records.
@@ -183,6 +184,13 @@ async fn guarded(State(guard): State<Guard>, request: Request, next: Next) -> Re
         line = line.said("fault", what);
     }
     guard.metrics.request(route.as_ref(), &response, started.elapsed());
+    if let Some(&Reached { limit, first: true, by }) = response.extensions().get() {
+        let said = Line::warn("limit_reached").word("limit", limit);
+        (guard.log)(match by {
+            Some((who, id)) => said.id(who, id),
+            None => said,
+        });
+    }
     (guard.log)(line);
     response
 }

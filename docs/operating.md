@@ -287,6 +287,7 @@ title or a token. The server keeps no log file: keeping and rotating them is you
 | `request` | One per request: `method`, `route` (the pattern, `null` for none), `status`, `duration_ms`. `error` when the status is 5xx, and `fault` says what the server could not do |
 | `sign_in_not_started`, `sign_in_not_completed` | `why`: the provider could not be read or reached, refused, or what it sent did not pass. Check the registration (section 1), the authorities (section 3), and `identity_provider.other_hosts` |
 | `sign_in_refused` | Somebody came back from the provider to a sign-in their browser did not start, or too late |
+| `limit_reached` | Somebody, or a script, went past `limit` (one line a window): `person` or `device` says who. One person often: look at their computers. `sign_in_starts` from a whole company: the proxy is not declared |
 | `forwarded_address_ignored` | A proxy that is not in `reverse_proxy.addresses` sent `X-Forwarded-For`. Put its address there; until then everybody behind it shares one sign-in limit |
 | `database_updated` | An update changed the schema (section 6) |
 | `update_copy_removed` | 30 days passed since an update |

@@ -17,13 +17,10 @@ use axum::routing::get;
 use khairan_server_store::{Time, Usage};
 
 use crate::data::Data;
+use crate::limits::Reached;
 
 /// The upper bounds of the duration's buckets, in seconds.
 const BUCKETS: [f64; 4] = [0.005, 0.05, 0.5, 5.0];
-
-/// Set on an answer that a limit refused: which one.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Reached(pub(crate) &'static str);
 
 /// Set on the answer to a sign-in that did not let the person in.
 #[derive(Debug, Clone, Copy)]
@@ -70,7 +67,7 @@ impl Metrics {
         for (within, bound) in durations.within.iter_mut().zip(BUCKETS) {
             *within += u64::from(seconds <= bound);
         }
-        if let Some(Reached(limit)) = response.extensions().get() {
+        if let Some(Reached { limit, .. }) = response.extensions().get() {
             *seen.limits.entry(limit).or_default() += 1;
         }
         if response.extensions().get::<SignInRefused>().is_some() {

@@ -31,6 +31,8 @@ jobs:
           toolchain: "1.100.1" # exact version, raised on purpose, with rust-version in Cargo.toml
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo test --locked --workspace
+      # 2,000 people at nine (#48): too slow for every run by hand.
+      - run: cargo test --locked --package khairan-server --test company -- --ignored
 
   lint:
     name: Format, lints, documentation, dependencies

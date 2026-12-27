@@ -345,7 +345,7 @@ async fn a_provider_that_is_down_is_told_to_the_app() {
 async fn starting_sign_ins_is_limited_for_each_client_address() {
     let world = world().await;
     let from = |address: &'static str| [("X-Forwarded-For", address)];
-    for _ in 0..300 {
+    for _ in 0..3_000 {
         assert_eq!(world.authorize(&from("2001:db8::1")).await.status, 303);
     }
     // The same /64 is the same client.
@@ -531,4 +531,32 @@ async fn the_log_holds_no_secret_and_nothing_of_a_person() {
     for secret in secrets {
         assert!(!lines.contains(secret), "{secret} in {lines}");
     }
+}
+
+/// The lines that say a limit was reached, for that limit.
+fn told(world: &World, limit: &str) -> Vec<String> {
+    let said = format!(r#""event":"limit_reached","limit":"{limit}""#);
+    world.lines.lock().unwrap().iter().filter(|line| line.contains(&said)).cloned().collect()
+}
+
+/// A device that asks for new tokens again and again writes each time: it is held to ten a minute.
+#[tokio::test]
+async fn a_device_refreshes_ten_times_a_minute() {
+    let world = world().await;
+    let (_, mut refresh) = world.sign_in().await;
+    for _ in 0..10 {
+        refresh = pair(&world.refresh(&refresh, &[]).await).1;
+    }
+    for _ in 0..3 {
+        let limited = world.refresh(&refresh, &[]).await;
+        limited.assert_oauth(429, "temporarily_unavailable");
+        assert!(limited.header("retry-after").unwrap().parse::<u64>().unwrap() >= 1);
+    }
+    let said = told(&world, "token_refresh");
+    assert!(said.len() == 1 && said[0].contains(r#""device":""#) && said[0].contains(r#""level":"warn""#), "{said:?}");
+    // Somebody else's device is not held back, and this one is let through a minute later.
+    let (_, other) = world.sign_in().await;
+    assert_eq!(world.refresh(&other, &[]).await.status, 200);
+    world.pass(60);
+    assert_eq!(world.refresh(&refresh, &[]).await.status, 200);
 }

@@ -218,6 +218,36 @@ fn not_found() -> (u16, String) {
     (404, "not_found".to_owned())
 }
 
+/// Each file read is an event written: a device that loops over them is held back.
+#[tokio::test]
+async fn a_device_asks_for_files_so_many_times_in_ten_minutes() {
+    let world = World::new().await;
+    let headers = bearer(world.bob.token());
+    for n in 0..5_000 {
+        assert_eq!(world.send("HEAD", &world.file(), &headers, "").await.status, 200, "{n}");
+    }
+    let limited = world.send("GET", &world.file(), &headers, "").await;
+    assert_eq!(limited.refusal(), (429, "rate_limited".to_owned()));
+    assert!(limited.header("retry-after").unwrap().parse::<u64>().unwrap() <= 600);
+    assert_eq!(world.logged("file_fetched"), 0);
+    // Another person's device reads on.
+    assert_eq!(world.send("GET", &world.file(), &bearer(world.ada.token()), "").await.status, 200);
+}
+
+/// The same allowance through the app as in the browser: 50 projects a day.
+#[tokio::test]
+async fn an_application_creates_so_many_projects_a_day() {
+    let world = World::new().await;
+    let dan = bearer(world.dan.token());
+    for n in 0..50 {
+        let body = format!(r#"{{ "name": "Projet {n}" }}"#);
+        assert_eq!(world.send("POST", "/api/v1/projects", &dan, &body).await.status, 201, "{n}");
+    }
+    let limited = world.send("POST", "/api/v1/projects", &dan, r#"{ "name": "Encore" }"#).await;
+    assert_eq!(limited.refusal(), (429, "rate_limited".to_owned()));
+    assert!(limited.header("retry-after").unwrap().parse::<u64>().unwrap() > 3600);
+}
+
 /// Every route there is, and some that are not: nothing under `/api/v1` answers without a token.
 #[tokio::test]
 async fn nothing_but_the_server_answer_is_given_without_a_token() {

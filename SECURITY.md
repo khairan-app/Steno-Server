@@ -84,6 +84,13 @@ and this section completed, before any first release. In short:
   deletes the copies it fetched at the next sync. **This does not undo an export or a copy made
   before the removal**: once someone has read a meeting, the server cannot take it back.
 
+### Abuse
+
+Sizes and times are bounded before anything is read, and what a person or a device may ask is counted
+(`docs/design.md`, section 12). Only the sign-in counts client addresses, so that a company behind
+one is not stopped. The server does not bound the connections of one machine: a proxy or a firewall
+does, if that matters.
+
 ### What leaves the server, and to whom
 
 - **Never to the Khairan project.** The server makes no call to the project: no telemetry, no update

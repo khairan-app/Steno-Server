@@ -200,6 +200,10 @@ impl std::fmt::Debug for Account {
     }
 }
 
+/// The most browsers, and the most computers, one person stays signed in on. A sign-in past it is
+/// not refused: the one that has not been seen for the longest is signed out.
+pub const MOST_SIGNED_IN: u32 = 20;
+
 /// Text shown to people: one clean line, cut at the 200 characters the app shows.
 fn one_line(text: &str) -> String {
     cleaned(text, 200)
@@ -223,7 +227,9 @@ impl Store {
                     params![device, person, one_line(who.device_name), now],
                 )?;
                 tx.record(&Record::by(Action::SignedIn, &Actor::app(person, device)))?;
-                Ok((person, tx.new_tokens(device, now.plus(lifetime))?))
+                let tokens = tx.new_tokens(device, now.plus(lifetime))?;
+                tx.make_room_for_device(person, device)?;
+                Ok((person, tokens))
             })
         })
     }
@@ -273,6 +279,12 @@ impl Store {
                 }
             })
         })
+    }
+
+    /// The device a refresh token names, when this server signed it: nothing is read to know it,
+    /// and nothing says the token still opens anything.
+    pub fn signed_device(&self, refresh_token: &str) -> Option<Id> {
+        self.key.signed_device(refresh_token)
     }
 
     fn is_signed_in(&self, device: Id) -> Result<bool, Error> {
@@ -450,6 +462,26 @@ impl Tx<'_> {
     }
 
     /// Whether this call is the one that revoked the device.
+    /// Signs out the computers past [`MOST_SIGNED_IN`], `new` being one that stays. Run inside a
+    /// change.
+    fn make_room_for_device(&self, person: Id, new: Id) -> Result<(), Error> {
+        let sql = "SELECT id FROM device d
+                   WHERE person_id = ?1 AND id <> ?2 AND revoked_at IS NULL
+                     AND EXISTS (SELECT 1 FROM token t WHERE t.device_id = d.id AND t.kind = 'refresh' AND t.expires_at > ?3)
+                   ORDER BY last_seen_at DESC, rowid DESC LIMIT -1 OFFSET ?4";
+        let past = self
+            .db
+            .prepare(sql)?
+            .query_map(params![person, new, self.now, MOST_SIGNED_IN - 1], |r| r.get(0))?
+            .collect::<Result<Vec<Id>, _>>()?;
+        for device in past {
+            self.revoke(device)?;
+            let by = Record::by(Action::DeviceRevoked, &Actor::app(person, new));
+            self.record(&Record { person: Some(person), target_device: Some(device), ..by })?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn revoke(&self, device: Id) -> Result<bool, Error> {
         let revoked =
             self.db.execute("UPDATE device SET revoked_at = ?2 WHERE id = ?1 AND revoked_at IS NULL", params![device, self.now])?;
