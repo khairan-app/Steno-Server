@@ -1,6 +1,7 @@
 //! Shared meetings, their files and subscriptions. Everything here asks for a [`Proof`].
 
 use std::collections::HashSet;
+use std::fs::File;
 
 use rusqlite::{OptionalExtension, Row, params};
 
@@ -129,9 +130,9 @@ struct Entry {
 }
 
 impl Store {
-    /// The bytes of a shared file, for a member of its project. **The only way to them**, and it
-    /// writes the audit event: the bytes are returned once the event is on disk, or not at all.
-    pub fn read_meeting_file(&self, now: Time, actor: &Actor, entry: Id) -> Result<(FileHash, Vec<u8>), Error> {
+    /// A shared file, open, for a member of its project. **The only way to its bytes**, and it
+    /// writes the audit event: the file is returned once the event is on disk, or not at all.
+    pub fn read_meeting_file(&self, now: Time, actor: &Actor, entry: Id) -> Result<(FileHash, File), Error> {
         self.transaction(now, |tx| tx.authorize_entry(actor, entry, Right::Read)?.fetch(entry))
     }
 
@@ -206,12 +207,12 @@ impl Proof<'_> {
         self.tx.find_entry("id = ?1 AND project_id = ?2", [entry, self.project])?.ok_or(Error::NotFound)
     }
 
-    /// Only [`Store::read_meeting_file`] calls this, so that the bytes leave after the commit.
-    fn fetch(&self, entry: Id) -> Result<(FileHash, Vec<u8>), Error> {
+    /// Only [`Store::read_meeting_file`] calls this, so that the file leaves after the commit.
+    fn fetch(&self, entry: Id) -> Result<(FileHash, File), Error> {
         let found = self.entry(entry)?;
-        let bytes = self.tx.store.files.read(found.file)?;
+        let file = self.tx.store.files.open_read(found.file)?;
         self.tx.record(&Record { entry: Some(entry), share_id: Some(found.share_id), ..self.record(Action::FileFetched) })?;
-        Ok((found.file, bytes))
+        Ok((found.file, file))
     }
 
     /// Creates or replaces the person's own entry of this share id. Someone else's entry of the

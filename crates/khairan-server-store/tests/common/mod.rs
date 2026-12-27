@@ -109,7 +109,8 @@ impl Orbis {
     }
 
     pub(crate) fn read(&self, who: &Actor, entry: Id) -> Result<Vec<u8>, Error> {
-        self.store.read_meeting_file(at(4), who, entry).map(|(_, bytes)| bytes)
+        let (_, file) = self.store.read_meeting_file(at(4), who, entry)?;
+        Ok(std::io::read_to_string(file).unwrap().into_bytes())
     }
 
     pub(crate) fn withdraw(&self, who: &Actor, entry: Id) -> Result<(), Error> {

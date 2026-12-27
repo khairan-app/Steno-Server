@@ -10,12 +10,14 @@ use std::sync::Arc;
 use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::{Extension, Path, Request, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, put};
-use khairan_server_store::{Actor, Error, Id, Project, Right, Role, Time};
+use futures_util::stream;
+use khairan_server_store::{Actor, Error, FileHash, Id, Meeting, Project, Right, Role, Time};
 use serde_json::{Value, json};
+use tokio::io::AsyncReadExt as _;
 
 use crate::data::Data;
 use crate::http::{self, Fault, Info, Limits, Log, guard, routes};
@@ -23,6 +25,9 @@ use crate::http::{self, Fault, Info, Limits, Log, guard, routes};
 /// Who may create a project is the company's choice (#9), and the configuration has no key for it
 /// yet: everyone signed in may, and `can_create_projects` says so from this same place.
 const EVERYONE_CREATES_PROJECTS: bool = true;
+
+/// How much of a file is in memory at once, per download.
+const CHUNK: usize = 64 * 1024;
 
 struct Api {
     data: Data,
@@ -36,6 +41,7 @@ pub fn app(info: &Info, data: Data, limits: &Limits, log: Log) -> Router {
         .route("/api/v1/projects", get(projects).post(create_project))
         .route("/api/v1/subscriptions/{project_id}", put(subscribe).delete(unsubscribe))
         .route("/api/v1/meetings/{entry}", delete(withdraw))
+        .route("/api/v1/meetings/{entry}/file", get(meeting_file))
         .with_state(api);
     let router = routes(info).merge(signed_in).layer(from_fn_with_state(data, authenticate));
     guard(router, info, limits, log)
@@ -204,4 +210,60 @@ async fn withdraw(
     let entry = id(&entry)?;
     api.data.run(move |store| store.transaction(Time::now(), |tx| tx.authorize_entry(&actor, entry, Right::Read)?.withdraw(entry))).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+fn etag(hash: FileHash) -> String {
+    format!("\"sha256:{hash}\"")
+}
+
+/// Whether the client says it holds this version. A weak form of the tag counts, as the standard
+/// says for `If-None-Match`.
+fn holds(headers: &HeaderMap, etag: &str) -> bool {
+    let mut tags = headers.get_all(header::IF_NONE_MATCH).iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(','));
+    tags.any(|tag| {
+        let tag = tag.trim();
+        tag.strip_prefix("W/").unwrap_or(tag) == etag
+    })
+}
+
+async fn meeting_file(
+    State(api): State<Arc<Api>>,
+    Extension(actor): Extension<Actor>,
+    Path(entry): Path<String>,
+    method: Method,
+    headers: HeaderMap,
+) -> Result<Response, Refusal> {
+    let entry = id(&entry)?;
+    // What the entry is, without its content: enough for a `304` or a `HEAD`, which read nothing
+    // and so are no event of the log.
+    let meeting: Meeting = api
+        .data
+        .run(move |store| store.transaction(Time::now(), |tx| tx.authorize_entry(&actor, entry, Right::Read)?.meeting(entry)))
+        .await?;
+    let tag = etag(meeting.file);
+    if holds(&headers, &tag) {
+        return Ok((StatusCode::NOT_MODIFIED, [(header::ETAG, tag)]).into_response());
+    }
+    let kind = (header::CONTENT_TYPE, "application/x-khairan".to_owned());
+    if method == Method::HEAD {
+        return Ok((StatusCode::OK, [kind, (header::ETAG, tag)]).into_response());
+    }
+    // Asks again, writes the event, and gives the file only once the event is on disk.
+    let (hash, file, length) = api
+        .data
+        .run(move |store| {
+            let (hash, file) = store.read_meeting_file(Time::now(), &actor, entry)?;
+            let length = file.metadata()?.len();
+            Ok((hash, file, length))
+        })
+        .await?;
+    // A piece at a time: many slow downloads cannot fill the memory.
+    let pieces = stream::try_unfold(tokio::fs::File::from_std(file), |mut file| async move {
+        let mut piece = vec![0; CHUNK];
+        let read = file.read(&mut piece).await?;
+        piece.truncate(read);
+        Ok::<_, std::io::Error>((read > 0).then(|| (Bytes::from(piece), file)))
+    });
+    Ok((StatusCode::OK, [kind, (header::ETAG, etag(hash)), (header::CONTENT_LENGTH, length.to_string())], Body::from_stream(pieces))
+        .into_response())
 }

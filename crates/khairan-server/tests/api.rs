@@ -282,6 +282,73 @@ async fn subscribing_and_leaving_can_be_said_twice() {
 }
 
 #[tokio::test]
+async fn a_project_one_may_not_read_answers_as_one_that_does_not_exist() {
+    let world = World::new().await;
+    let other = Id::random().unwrap();
+    for (method, real, missing) in [
+        ("PUT", format!("/api/v1/subscriptions/{}", world.project), format!("/api/v1/subscriptions/{other}")),
+        ("DELETE", format!("/api/v1/subscriptions/{}", world.project), format!("/api/v1/subscriptions/{other}")),
+        ("GET", world.file(), format!("/api/v1/meetings/{other}/file")),
+        ("DELETE", format!("/api/v1/meetings/{}", world.entry), format!("/api/v1/meetings/{other}")),
+    ] {
+        let real = world.call(&world.dan, method, &real).await;
+        let missing = world.call(&world.dan, method, &missing).await;
+        assert_eq!((real.status, &real.body), (missing.status, &missing.body), "{method}");
+        assert_eq!(real.refusal(), not_found());
+    }
+}
+
+#[tokio::test]
+async fn a_malformed_id_is_not_found() {
+    let world = World::new().await;
+    let upper = world.entry.to_string().to_uppercase();
+    for id in ["1", "..", "%2e%2e%2f", upper.as_str(), "%00", "6b1f0c9e-2f4a-4c55-9a51-0a9d7e3b4c2"] {
+        for path in [format!("/api/v1/meetings/{id}/file"), format!("/api/v1/meetings/{id}"), format!("/api/v1/subscriptions/{id}")] {
+            let method = if path.ends_with("/file") { "GET" } else { "DELETE" };
+            let answer = world.call(&world.ada, method, &path).await;
+            assert!(matches!(answer.status, 400 | 404), "{path}: {}", answer.status);
+        }
+    }
+}
+
+/// Guarantee G7.
+#[tokio::test]
+async fn every_read_is_audited_api() {
+    let world = World::new().await;
+    let answer = world.call(&world.cleo, "GET", &world.file()).await;
+    assert_eq!((answer.status, answer.body.as_bytes()), (200, MINUTES));
+    assert_eq!(answer.header("etag"), Some(world.etag.as_str()));
+    assert_eq!(answer.header("content-type"), Some("application/x-khairan"));
+    assert_eq!(answer.header("content-length"), Some(MINUTES.len().to_string().as_str()));
+    assert_eq!(world.logged("file_fetched"), 1);
+
+    // What the app already holds, and what only asks about the file, read nothing.
+    for held in [world.etag.clone(), format!("\"other\", W/{}", world.etag)] {
+        let headers = format!("{}If-None-Match: {held}\r\n", bearer(world.cleo.token()));
+        let answer = world.send("GET", &world.file(), &headers, "").await;
+        assert_eq!((answer.status, answer.body.as_str()), (304, ""));
+        assert_eq!(answer.header("etag"), Some(world.etag.as_str()));
+    }
+    let head = world.call(&world.cleo, "HEAD", &world.file()).await;
+    assert_eq!((head.status, head.body.as_str()), (200, ""));
+    assert_eq!(world.logged("file_fetched"), 1);
+
+    let headers = format!("{}If-None-Match: \"sha256:00\"\r\n", bearer(world.cleo.token()));
+    assert_eq!(world.send("GET", &world.file(), &headers, "").await.status, 200);
+    assert_eq!(world.logged("file_fetched"), 2);
+}
+
+/// Guarantee G8.
+#[tokio::test]
+async fn removed_member_refused_at_once() {
+    let world = World::new().await;
+    world.subscribe(&world.cleo).await;
+    assert_eq!(world.call(&world.cleo, "GET", &world.file()).await.status, 200);
+    world.remove(&world.cleo).await;
+    assert_eq!(world.call(&world.cleo, "GET", &world.file()).await.refusal(), not_found());
+}
+
+#[tokio::test]
 async fn a_meeting_is_withdrawn_by_who_shared_it() {
     let world = World::new().await;
     let path = format!("/api/v1/meetings/{}", world.entry);
@@ -294,4 +361,24 @@ async fn a_meeting_is_withdrawn_by_who_shared_it() {
     assert_eq!(std::fs::read_dir(world.folder.0.join("data").join("files")).unwrap().count(), 0);
     assert_eq!(world.call(&world.bob, "DELETE", &path).await.refusal(), not_found());
     assert_eq!(world.logged("meeting_withdrawn"), 1);
+}
+
+#[tokio::test]
+async fn a_server_fault_says_nothing_to_the_client_and_one_line_to_the_log() {
+    let world = World::new().await;
+    std::fs::remove_dir_all(world.folder.0.join("data").join("files")).unwrap();
+    let answer = world.call(&world.cleo, "GET", &world.file()).await;
+    assert_eq!(answer.refusal(), (500, "server_error".to_owned()));
+    assert_eq!(answer.json()["error"]["message"], "the server failed");
+    let lines = world.lines.lock().unwrap().clone();
+    let last = lines.last().unwrap();
+    assert!(last.starts_with("request method=GET route=/api/v1/meetings/{entry}/file status=500 "), "{last}");
+    assert!(last.ends_with(" fault=\"storage: entity not found\""), "{last}");
+    for line in &lines {
+        for secret in [world.cleo.token(), "Tamarin", "Orbis", "files/", &world.entry.to_string()] {
+            assert!(!line.contains(secret), "{secret} in {line}");
+        }
+    }
+    assert!(matches!(world.data.run(|store| store.verify_audit()).await.unwrap(), Verification::Intact { .. }));
+    assert_eq!(world.logged("file_fetched"), 0);
 }
