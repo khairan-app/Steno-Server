@@ -16,6 +16,9 @@ const usual: ServerRules = {
   sign_in_days: 7,
   audit_retention_days: 365,
   max_file_bytes: 33_554_432,
+  max_project_bytes: null,
+  max_person_bytes: null,
+  max_server_bytes: null,
   old_after_days: null,
   team_settings: null,
 };
@@ -44,6 +47,9 @@ describe('the rules of the server, said', () => {
       ['allowed_groups', ['everyone', 'some_groups']],
       ['admin_group', ['none', 'one_group']],
       ['old_after_days', [null, 90]],
+      ['max_project_bytes', [null, 33_554_432]],
+      ['max_person_bytes', [null, 33_554_432]],
+      ['max_server_bytes', [null, 33_554_432]],
       ['team_settings', [null, { text: '', left_out: [] }]],
     ] as const) {
       const sentences = values.map((value) => said(name, { [name]: value }));
@@ -59,5 +65,8 @@ describe('the rules of the server, said', () => {
     expect(said('max_file_bytes')).toContain('32 Mo');
     expect(said('max_file_bytes', { max_file_bytes: 1000 })).toContain('1000 octets');
     expect(said('sign_in_days', { sign_in_days: 1 })).toContain('1 jour au plus');
+    for (const name of ['max_project_bytes', 'max_person_bytes', 'max_server_bytes']) {
+      expect(said(name, { [name]: 2_147_483_648 }), name).toMatch(/2\sGo au plus/);
+    }
   });
 });

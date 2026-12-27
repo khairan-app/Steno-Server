@@ -1,6 +1,7 @@
 // The rules the server runs with, in sentences, each with the key of the configuration that sets it.
 
 import { t, tn } from '../from-app/i18n.svelte';
+import { size as readable } from './size';
 
 export interface ServerRules {
   transcripts_allowed: boolean;
@@ -11,6 +12,9 @@ export interface ServerRules {
   sign_in_days: number;
   audit_retention_days: number;
   max_file_bytes: number;
+  max_project_bytes: number | null;
+  max_person_bytes: number | null;
+  max_server_bytes: number | null;
   old_after_days: number | null;
   team_settings: { text: string; left_out: string[] } | null;
 }
@@ -23,6 +27,9 @@ export const RULES: { name: keyof ServerRules; key: string }[] = [
   { name: 'transcripts_allowed', key: 'policy.transcripts_allowed' },
   { name: 'min_sync_interval_s', key: 'policy.min_sync_interval_s' },
   { name: 'max_file_bytes', key: 'policy.max_file_bytes' },
+  { name: 'max_project_bytes', key: 'policy.max_project_mb' },
+  { name: 'max_person_bytes', key: 'policy.max_person_mb' },
+  { name: 'max_server_bytes', key: 'policy.max_server_mb' },
   { name: 'audit_retention_days', key: 'audit_log.retention_days' },
   { name: 'old_after_days', key: 'version.old_after_days' },
   { name: 'team_settings', key: 'policy.team_settings_file' },
@@ -34,6 +41,7 @@ function every(seconds: number): string {
   return tn(seconds, '{n} seconde', '{n} secondes');
 }
 
+// Exact: a file's largest size is said in the unit that says it whole.
 const size = (bytes: number) =>
   bytes % 1_048_576 === 0 ? t('{n} Mo', { n: bytes / 1_048_576 }) : tn(bytes, '{n} octet', '{n} octets');
 
@@ -66,6 +74,18 @@ export function ruleSentence(name: string, rules: ServerRules): string | null {
       });
     case 'max_file_bytes':
       return t('Une réunion partagée pèse {size} au plus.', { size: size(rules.max_file_bytes) });
+    case 'max_project_bytes':
+      return rules.max_project_bytes === null
+        ? t('Aucune limite ne borne ce qu’un projet contient.')
+        : t('Les réunions partagées d’un projet occupent {size} au plus.', { size: readable(rules.max_project_bytes) });
+    case 'max_person_bytes':
+      return rules.max_person_bytes === null
+        ? t('Aucune limite ne borne ce qu’une personne partage.')
+        : t('Les réunions qu’une personne partage, tous projets confondus, occupent {size} au plus.', { size: readable(rules.max_person_bytes) });
+    case 'max_server_bytes':
+      return rules.max_server_bytes === null
+        ? t('Aucune limite ne borne ce que le serveur garde : seule la place libre sur son disque compte.')
+        : t('Toutes les réunions partagées sur ce serveur occupent {size} au plus.', { size: readable(rules.max_server_bytes) });
     case 'audit_retention_days':
       return tn(rules.audit_retention_days, 'Le journal est gardé {n} jour, puis ses événements plus anciens sont supprimés.', 'Le journal est gardé {n} jours, puis ses événements plus anciens sont supprimés.');
     case 'old_after_days':

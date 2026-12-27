@@ -36,6 +36,40 @@ of its team. The machine was a 14-core Apple laptop with an SSD, running macOS a
 - Add, for each backup you keep on the host, as much again; for an update, the database once more for
   30 days (section 6); and 1 GiB the server keeps free, under which it takes no new meeting.
 
+#### Storage limits
+
+The server can also stop before the disk is short: how much **a project**, **a person** and **the whole
+server** hold, in megabytes (1,048,576 bytes), under `[policy]`. None is set by default.
+
+```toml
+[policy]
+max_project_mb = 2048
+max_person_mb = 1024
+max_server_mb = 20480
+```
+
+Where to start, for files of 100 kB a meeting and about a year ahead. Each is several times what the table
+above expects, so that nobody meets it in ordinary use and a script does:
+
+| People | `max_project_mb` | `max_person_mb` | `max_server_mb` |
+|---|---|---|---|
+| 50 | 512 | 256 | 5120 |
+| 500 | 1024 | 512 | 40960 |
+| 5,000 | 2048 | 1024 | 409600 |
+
+- Give `max_server_mb` less than the disk: the database, the backups kept on the host and the reserve of
+  1 GiB need their room too.
+- A limit counts the shared files, not the database. Two meetings of the same bytes count twice.
+- A limit that could not take one file of the largest size (`max_file_bytes`) is refused at the start.
+- **What a person meets**: a share or an update that would pass a limit is refused, nothing is stored, and the
+  app is told which limit (`storage_full`, with `project`, `person` or `server`). Reading, syncing,
+  withdrawing and the log go on. They make room by withdrawing a meeting; an owner of a full project can
+  remove meetings there; a full server is yours to raise, or to empty of old projects.
+- Lowering a limit deletes nothing: it only stops what is new. An update no larger than what it replaces is
+  always taken.
+- Each person sees what they hold on « Mon compte », who may share in a project what it holds, and the
+  administrators what each project holds. Nobody sees what another person holds.
+
 ### Memory and processor
 
 | People | Memory at rest | Memory, 16 requests at once | What there is, asked by every computer at once | Meetings received a second |
@@ -496,6 +530,7 @@ title or a token. The server keeps no log file: keeping and rotating them is you
 | `directory_not_asked` | `why`: the provider did not renew a sign-in (unreachable, refused, or a token that did not pass). One person: they left or lost access. Everybody: check the provider, its keys and the client secret, within the day |
 | `sign_in_ended` | The provider's refusal, or its silence for a day, ended a device or a browser's session |
 | `sign_in_refused` | Somebody came back from the provider to a sign-in their browser did not start, or too late; or pressed on a page already answered, left more than five minutes, or that was not this server's |
+| `request` with a `fault` about room or a storage limit | A share was refused (`409`): the fault says which limit, or that the disk is short |
 | `limit_reached` | Somebody, or a script, went past `limit` (one line a window): `person` or `device` says who. One person often: look at their computers. `sign_in_starts` from a whole company: the proxy is not declared. `sign_ins`: one person signed in more than 10 times in a minute or 100 in a day, which a script does |
 | `connection_refused` | With `reverse_proxy.addresses`, something that is not listed connected (`family`: `ipv4` or `ipv6`). If nobody can reach the server, it is your proxy: list its address, in that family (section 3). One line a minute at most |
 | `forwarded_address_ignored` | A proxy that is not in `reverse_proxy.addresses` sent `X-Forwarded-For`. Put its address there; until then everybody behind it shares one sign-in limit |
@@ -508,8 +543,8 @@ title or a token. The server keeps no log file: keeping and rotating them is you
 
 A change to a rule of the configuration is in the audit log, not only here: when the server starts
 with another value than the last time for `transcripts_allowed`, `min_sync_interval_s`,
-`project_creators`, `allowed_groups`, `admin_group`, `retention_days`, `sign_in_days` or
-`max_file_bytes`, or when the team settings handed out are added, removed or changed, it writes one event for
+`project_creators`, `allowed_groups`, `admin_group`, `retention_days`, `sign_in_days`,
+`max_file_bytes` or one of the three storage limits, or when the team settings handed out are added, removed or changed, it writes one event for
 each. Lowering `retention_days` is written before the older events are deleted.
 
 ## 9. Health and metrics
@@ -539,6 +574,8 @@ one of the internal network, never a published port). The counts start again wit
 | `khairan_limits_reached_total{limit}` | See which limit people or a script run into |
 | `khairan_database_bytes`, `khairan_files_bytes` | Plan the disk and the backups |
 | `khairan_free_bytes` | Alert before the reserve of 1 GiB is reached |
+| `khairan_stored_bytes` | What the storage limits count: the shared files, each meeting's own |
+| `khairan_stored_limit_bytes` | Alert before the limit of the server is reached; absent when none is set |
 | `khairan_last_backup_timestamp_seconds` | Alert when backups stopped; absent until one was made |
 | `khairan_audit_chain_intact` | Alert on `0`: the audit log did not verify |
 | `khairan_audit_chain_checked_timestamp_seconds` | Know how old that answer is (checked at start and daily) |

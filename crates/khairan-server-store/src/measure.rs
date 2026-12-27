@@ -83,8 +83,8 @@ fn world(size: usize) -> World {
         .transaction(Time::now(), |tx| {
             for (id, hash) in &entries {
                 tx.db.execute(
-                    "INSERT INTO shared_meeting (id, share_id, shared_by, project_id, file_hash, exported_at, uploaded_at, transcript)
-                     VALUES (?1, ?1, ?2, ?3, ?4, 0, 0, 0)",
+                    "INSERT INTO shared_meeting (id, share_id, shared_by, project_id, file_hash, exported_at, uploaded_at, transcript, size)
+                     VALUES (?1, ?1, ?2, ?3, ?4, 0, 0, 0, 0)",
                     rusqlite::params![id, owner.person, project, hash],
                 )?;
             }
@@ -517,8 +517,8 @@ fn a_year_of_a_company_to_measure_the_server_on() {
                 }
                 for (id, hash) in &entries {
                     tx.db.execute(
-                        "INSERT INTO shared_meeting (id, share_id, shared_by, project_id, file_hash, exported_at, uploaded_at, transcript)
-                         VALUES (?1, ?1, ?2, ?3, ?4, 0, 0, 0)",
+                        "INSERT INTO shared_meeting (id, share_id, shared_by, project_id, file_hash, exported_at, uploaded_at, transcript, size)
+                         VALUES (?1, ?1, ?2, ?3, ?4, 0, 0, 0, 0)",
                         rusqlite::params![id, team[0].person, project, hash],
                     )?;
                 }
@@ -566,8 +566,8 @@ fn how_long_an_export_of_a_hundred_thousand_meetings_takes() {
                 fs::write(data.join("files").join(hash.to_string()), bytes)?;
                 let id = Id::random()?;
                 tx.db.execute(
-                    "INSERT INTO shared_meeting (id, share_id, shared_by, project_id, file_hash, exported_at, uploaded_at, transcript)
-                     VALUES (?1, ?1, ?2, ?3, ?4, 0, 0, 0)",
+                    "INSERT INTO shared_meeting (id, share_id, shared_by, project_id, file_hash, exported_at, uploaded_at, transcript, size)
+                     VALUES (?1, ?1, ?2, ?3, ?4, 0, 0, 0, 0)",
                     rusqlite::params![id, world.owner.person, project, hash],
                 )?;
             }
@@ -615,8 +615,8 @@ fn how_long_the_others_wait_while_ten_thousand_meetings_are_withdrawn() {
                 fs::write(data.join("files").join(hash.to_string()), bytes)?;
                 let id = Id::random()?;
                 tx.db.execute(
-                    "INSERT INTO shared_meeting (id, share_id, shared_by, project_id, file_hash, exported_at, uploaded_at, transcript)
-                     VALUES (?1, ?1, ?2, ?3, ?4, 0, 0, 0)",
+                    "INSERT INTO shared_meeting (id, share_id, shared_by, project_id, file_hash, exported_at, uploaded_at, transcript, size)
+                     VALUES (?1, ?1, ?2, ?3, ?4, 0, 0, 0, 0)",
                     rusqlite::params![id, leaver, project, hash],
                 )?;
             }
@@ -665,6 +665,89 @@ fn how_long_the_others_wait_while_ten_thousand_meetings_are_withdrawn() {
             at(&waits, 100)
         );
     }
+}
+
+/// A share where the three limits are set, on a server of nearly 100,000 meetings in 50 projects,
+/// by somebody who has 10,000 of them: each share adds up its project, its sharer and the whole
+/// server while it holds the connection.
+#[test]
+#[ignore = "a measure, run by hand in a release build"]
+fn how_long_a_share_takes_under_the_three_limits() {
+    const PROJECTS: usize = 50;
+    const SHARED: usize = 100;
+    let World { root: _root, mut store, owner, project, .. } = world(1);
+    let other = {
+        let who = SignIn {
+            issuer: "https://id.orbis.example",
+            subject: "other",
+            name: "other",
+            email: None,
+            device_name: "Khairan",
+            administrator_by_group: None,
+            project_creator: false,
+            groups: &[],
+        };
+        let (_, tokens) = store.sign_in(Time::now(), &who, Duration::from_secs(3600)).unwrap();
+        store.authenticate(Time::now(), &tokens.access_token).unwrap().person
+    };
+    let mine = store
+        .transaction(Time::now(), |tx| {
+            let mut all = vec![project];
+            for n in 1..PROJECTS {
+                all.push(tx.create_project(&owner, &format!("Made-up {n}"))?.project());
+            }
+            let mine = all[PROJECTS - 1];
+            // The first has its meetings already; the last keeps room for what is measured.
+            let insert =
+                "INSERT INTO shared_meeting (id, share_id, shared_by, project_id, file_hash, exported_at, uploaded_at, transcript, size)
+                          VALUES (?1, ?1, ?2, ?3, ?4, 0, 0, 0, 50000)";
+            let mut insert = tx.db.prepare(insert)?;
+            let mut theirs = 10_000 - MEETINGS;
+            for (number, &into) in all.iter().enumerate().skip(1) {
+                let meetings = if number == PROJECTS - 1 { MEETINGS - SHARED } else { MEETINGS };
+                for _ in 0..meetings {
+                    let id = Id::random()?;
+                    let sharer = if theirs > 0 { owner.person } else { other };
+                    theirs = theirs.saturating_sub(1);
+                    insert.execute(rusqlite::params![id, sharer, into, FileHash::of(id.to_string().as_bytes())])?;
+                }
+            }
+            Ok(mine)
+        })
+        .unwrap();
+    let count = |sql: &str| store.read(|db| Ok(db.query_row(sql, [owner.person], |r| r.get::<_, i64>(0))?)).unwrap();
+    let all = count("SELECT count(*) FROM shared_meeting WHERE ?1 IS NOT NULL");
+    let own = count("SELECT count(*) FROM shared_meeting WHERE shared_by = ?1");
+
+    let none = StorageLimits::default();
+    let far = Some(u64::MAX / 2);
+    let each = StorageLimits { project: far, person: far, server: far };
+    let mut took = [Vec::new(), Vec::new()];
+    // Turn about, so that whatever else the machine does weighs on both alike.
+    for n in 0..SHARED {
+        let set = n % 2;
+        store.limit_storage([none, each][set]);
+        let facts =
+            MeetingFacts { share_id: Id::random().unwrap(), exported_at: Time::now(), transcript: false, started_at: None, ended_at: None };
+        let file = CheckedMeeting::for_tests(facts, format!("shared under limits {n}").into_bytes());
+        let started = Instant::now();
+        store.transaction(Time::now(), |tx| tx.authorize(&owner, mine, Right::Contribute)?.share(&file)).unwrap();
+        took[set].push(started.elapsed());
+    }
+    let mut sums = Vec::new();
+    for _ in 0..50 {
+        let started = Instant::now();
+        store.stored_bytes().unwrap();
+        sums.push(started.elapsed());
+    }
+    let [mut without, mut with] = took;
+    for sorted in [&mut without, &mut with, &mut sums] {
+        sorted.sort_unstable();
+    }
+    println!("{all} meetings in {PROJECTS} projects, {own} of them by who shares");
+    println!("a share, no limit set: median {:?}, 90th {:?}", at(&without, 50), at(&without, 90));
+    println!("a share, three limits: median {:?}, 90th {:?}", at(&with, 50), at(&with, 90));
+    println!("adding up the whole server alone: median {:?}, 90th {:?}", at(&sums, 50), at(&sums, 90));
 }
 
 /// What a year of one backup an hour leaves in the database: the events, their indexes and nothing

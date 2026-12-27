@@ -208,6 +208,7 @@ async fn listening(server_id: String, data: Data, lines: Arc<Mutex<Vec<String>>>
             audit_retention_days: 365,
             sign_in_days: 7,
             max_file_bytes: 33_554_432,
+            storage: Default::default(),
             allowed_groups: None,
             admin_group: None,
             team_settings: None,
@@ -793,7 +794,7 @@ async fn a_manifest_past_the_contract_limits_is_an_error_and_never_a_part() {
          INSERT INTO subscription SELECT '{ada}', id FROM project WHERE name = 'Made-up';
          WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 50000)
          INSERT INTO shared_meeting SELECT printf('10000000-0000-4000-8000-%012d', i), printf('20000000-0000-4000-8000-%012d', i), '{ada}',
-                printf('00000000-0000-4000-8000-%012d', i % 26 + 1), '{zeroes}', 0, 0, 0, NULL, NULL FROM n;
+                printf('00000000-0000-4000-8000-%012d', i % 26 + 1), '{zeroes}', 0, 0, 0, 0, NULL, NULL FROM n;
          COMMIT;",
         zeroes = "0".repeat(64),
     ))

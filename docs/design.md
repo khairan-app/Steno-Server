@@ -346,12 +346,32 @@ audit log go on. It is a constant, not a key: a file is at most 32 MB and an eve
 leaves a large company reading for weeks while the operator makes room. **If an audit event cannot be
 written, nothing is read** (G7), and a failed write leaves no temporary file and no half entry.
 
-**Storage limits** (**decided on 2026-12-27**, #108, to build): the operator may set how much a project, a
-person and the whole server hold. The three are optional and **none is set by default**: the 1 GiB above
-protects every server already. A limit counts the size of the shared files, those of a project or those a
-person shared, and refuses a share that would pass it, storing nothing and saying which limit it was. It
-deletes nothing: lowering one below what is stored only stops what is new, and an update no larger than the file it
-replaces is taken. Reading, withdrawing and the audit log never depend on them.
+**Storage limits** (**decided on 2026-12-27**, #108): the operator may set how much a project, a person and
+the whole server hold, with `max_project_mb`, `max_person_mb` and `max_server_mb` under `[policy]`, in
+megabytes of 1,048,576 bytes. The three are optional and **none is set by default**: the 1 GiB above protects
+every server already. A value that could not take one file of the largest size is refused at the start.
+
+- **What counts** is the size of the shared files as stored: those of the project, or those the person shared
+  in every project, archived ones included. Two entries of the same bytes count twice, so that what one person
+  reads of a limit does not depend on the others.
+- **A share or an update that would pass a limit is refused**, stores nothing, and says which limit it was:
+  `409 storage_full` with `"limit": "project"`, `"person"` or `"server"`. The reserve above answers the same,
+  with `"server"`: who shares reads that the server is full, not that it is broken, and the operator's log and
+  metrics tell the two apart.
+- **It deletes nothing.** Lowering a limit below what is stored only stops what is new. An update no larger
+  than the file it replaces is taken, and so is an unchanged file. An owner who updates what somebody who left
+  had shared is held to the project's and the server's limits, not to their own.
+- **Reading, withdrawing, the sync and the audit log never depend on a limit.**
+- **Who is told what is held**: each person their own, on « Mon compte »; who may share in a project, what it
+  holds, and the administrators in their list of projects. Nobody is told what another person holds, the
+  administrators neither, and nothing is shown of a limit that is not set.
+
+The size of each file is in the database, and what counts is added up from an index, in the transaction that
+stores, so that two shares at once cannot pass together. With no limit set, nothing is added up for a share.
+**Measured** (`measure.rs`, same machine as below, busy with other work, load above 40): on a server of 99,900
+meetings in 50 projects, 10,000 of them by the person who shares, a share takes 18 to 25 ms at the median
+without a limit and 24 to 27 ms with the three, 2 to 5 ms more; adding up the whole server alone, the largest
+of the three, takes 2 to 3 ms.
 
 ### Audit writes under load
 
@@ -1650,7 +1670,7 @@ has reviewed the server. That changes the day somebody does: `SECURITY.md` then 
 | Somebody removed from the directory, or out of its groups | Goes on reading | The provider is asked again every 15 minutes of use, and its last word holds a day at most (section 5). Residual: that day, when the provider cannot be reached or gives nothing to ask with. Signing out of the server does not sign out of the provider | `a_refusal_of_the_provider_ends_the_sign_in_of_the_app_and_of_the_browser`, `who_left_the_allowed_groups_or_became_someone_else_is_signed_out`, `silence_keeps_the_last_word_for_one_day`, `a_word_holds_for_a_day_at_most_and_the_app_is_refused_then`, `a_clock_put_back_does_not_make_a_word_last` |
 | A compromised device | Uses its tokens | The person or an administrator revokes the device; a sign-in has a maximum lifetime that rotation does not extend | `a_device_is_revoked_by_its_person_only`, `a_person_sees_their_browsers_and_computers_and_ends_each`, `rotation_does_not_extend_the_maximum_lifetime`, `a_sign_in_lasts_what_the_configuration_says` |
 | An identity provider that is broken or hostile in what it answers | Holds the server, fills its memory, or sends it elsewhere | Only the listed hosts, over TLS with the certificate checked, no redirect followed; answers bounded in size and time; a provider that fails is not asked by every request | `no_outbound_host_but_configured`, `a_redirect_is_not_followed`, `an_answer_above_the_limit_is_refused`, `an_answer_that_never_ends_is_given_up_on`, `a_discovery_document_that_points_to_another_host_is_refused_with_the_key_to_add`, `a_provider_that_hangs_is_left_alone_after_it_was_given_up_on`, `no_insecure_tls_option` |
-| Anyone | Floods the server | Size and time limits before a body is read; a bound on connections; rates for a person, a device and, at sign-in only, an address (section 12). Residual: connections held from one machine, and reads with a credential that opens nothing | `a_declared_body_above_the_limit_is_refused_before_it_is_read`, `a_body_that_grows_above_the_limit_is_refused`, `a_slow_body_is_given_up_on`, `headers_sent_one_byte_at_a_time_are_cut_off`, `headers_above_the_limit_are_refused`, `connections_above_the_limit_wait_their_turn`, `a_client_that_never_reads_is_dropped`, `what_is_wrong_is_limited_and_what_is_right_never_is`, `a_forged_forwarded_address_changes_nothing`, `past_the_bound_nothing_more_is_queued_for_the_store`, `an_application_makes_so_many_changes_a_minute`, `a_person_signs_in_ten_times_a_minute`, `a_person_signs_in_a_hundred_times_a_day`, `only_a_sign_in_that_is_accepted_for_the_person_counts` |
+| Anyone | Floods the server | Size and time limits before a body is read; a bound on connections; rates for a person, a device and, at sign-in only, an address (section 12); a reserve of free space, and the storage limits the operator sets (section 4), so that a disk is not filled with valid files. Residual: connections held from one machine, reads with a credential that opens nothing, and, with no storage limit set, a contributor who fills the disk down to the reserve | `a_declared_body_above_the_limit_is_refused_before_it_is_read`, `a_body_that_grows_above_the_limit_is_refused`, `a_slow_body_is_given_up_on`, `headers_sent_one_byte_at_a_time_are_cut_off`, `headers_above_the_limit_are_refused`, `connections_above_the_limit_wait_their_turn`, `a_client_that_never_reads_is_dropped`, `what_is_wrong_is_limited_and_what_is_right_never_is`, `a_forged_forwarded_address_changes_nothing`, `past_the_bound_nothing_more_is_queued_for_the_store`, `an_application_makes_so_many_changes_a_minute`, `a_person_signs_in_ten_times_a_minute`, `a_person_signs_in_a_hundred_times_a_day`, `only_a_sign_in_that_is_accepted_for_the_person_counts`, `a_share_up_to_the_limit_is_taken_and_one_byte_more_is_refused_and_leaves_nothing`, `two_shares_at_once_do_not_pass_together`, `under_a_lowered_limit_what_is_no_larger_is_still_taken_and_nothing_is_deleted`, `a_file_there_is_no_room_for_is_storage_full_and_says_which_limit`, `short_of_space_sharing_is_refused_and_reading_goes_on` |
 | The Khairan project, or anyone pretending to be it | Receives data, pushes code or configuration | The server never calls any project host (G9): no update check, no telemetry, no remote configuration. Updates are installed by the operator | `no_project_host_in_sources`, `only_the_outbound_crate_opens_connections`, `only_the_outbound_crate_depends_on_an_http_client`, `no_outbound_host_but_configured` |
 | The supply chain | A dependency or base image is compromised | Few dependencies, each justified (`AGENTS.md`); lock files; advisory checks in CI; npm packages used at build time only, installed without install scripts; no base image (`FROM scratch`); a reproducible build and signed releases (`RELEASING.md`) | CI: `cargo deny`, `npm audit`, `.github/image-test.sh`, `scripts/tests/release.sh` |
 | A misconfigured identity provider | Anyone in a large directory can sign in | Optional allowed groups; the administrator view shows who signed in | `a_sign_in_the_provider_or_the_configuration_refuses_goes_back_to_the_app` |

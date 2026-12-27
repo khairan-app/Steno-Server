@@ -10,7 +10,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use khairan_server_store::{Creators, Rules, is_read_only, is_unclean};
+use khairan_server_store::{Creators, Rules, StorageLimits, is_read_only, is_unclean};
 use tokio_rustls::rustls::pki_types::pem::PemObject as _;
 use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use tokio_rustls::rustls::{self, ServerConfig};
@@ -45,6 +45,8 @@ pub struct Config {
     /// everyone, an empty list only the administrators.
     pub project_creators: Option<Vec<String>>,
     pub policy: Policy,
+    /// How much a project, a person and the server may hold (`[policy] max_…_mb`); none by default.
+    pub storage: StorageLimits,
     /// Read by `serve` and `check-config` only, so that a broken file stops no other command.
     pub team_settings_file: Option<PathBuf>,
     pub audit_retention_days: u32,
@@ -70,6 +72,7 @@ impl Config {
             audit_retention_days: self.audit_retention_days,
             sign_in_days: self.sign_in_days,
             max_file_bytes: self.policy.max_file_bytes,
+            storage: self.storage,
             allowed_groups: self.allowed_groups.clone(),
             admin_group: self.admin_group.clone(),
             team_settings: team_settings.map(TeamSettings::digest),
@@ -240,6 +243,12 @@ fn read_config(table: Table, secret_variable: Option<OsString>) -> Result<Config
     let transcripts_allowed = policy.boolean(p, "transcripts_allowed").unwrap_or(true);
     let min_sync_interval_s = policy.number(p, "min_sync_interval_s", 1800, 86_400).unwrap_or(1800);
     let max_file_bytes = policy.number(p, "max_file_bytes", 1, LARGEST_FILE).unwrap_or(LARGEST_FILE);
+    let largest = max_file_bytes;
+    let storage = StorageLimits {
+        project: storage_limit(p, &mut policy, "max_project_mb", largest),
+        person: storage_limit(p, &mut policy, "max_person_mb", largest),
+        server: storage_limit(p, &mut policy, "max_server_mb", largest),
+    };
     let team_settings_file = policy.string(p, "team_settings_file").map(PathBuf::from);
     policy.finish(p);
 
@@ -291,12 +300,32 @@ fn read_config(table: Table, secret_variable: Option<OsString>) -> Result<Config
         allowed_groups,
         project_creators,
         policy: Policy { transcripts_allowed, min_sync_interval_s, max_file_bytes },
+        storage,
         team_settings_file,
         audit_retention_days,
         sign_in_days,
         metrics,
         old_after_days,
     })
+}
+
+/// The unit of the storage limits, the one of "32 MB".
+const MEGABYTE: u64 = 1024 * 1024;
+
+/// A limit written in megabytes, in bytes. One that could not take the largest file the server
+/// accepts is a mistake, of unit as often as not.
+fn storage_limit(p: &mut Vec<String>, policy: &mut Section, key: &str, largest_file: u64) -> Option<u64> {
+    // Up to a petabyte: far past any disk, and far from what a number can hold.
+    let bytes = policy.number(p, key, 0, 1_000_000_000)?.saturating_mul(MEGABYTE);
+    let enough = match bytes < largest_file {
+        true => Err(format!(
+            "cannot hold one file of the largest size the server takes ({} MB): give at least {}, or remove the key for no limit",
+            largest_file.div_ceil(MEGABYTE),
+            largest_file.div_ceil(MEGABYTE)
+        )),
+        false => Ok(bytes),
+    };
+    policy.check(p, key, enough)
 }
 
 fn read_tls(p: &mut Vec<String>, mut table: Section) -> Option<Arc<ServerConfig>> {

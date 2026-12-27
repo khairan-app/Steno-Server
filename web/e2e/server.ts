@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process';
 import { test as base, expect, type BrowserContext, type Page } from '@playwright/test';
 import { proxy as startProxy } from './proxy';
 
-export type Seed = 'orbis' | 'large' | 'crowd';
+export type Seed = 'orbis' | 'large' | 'crowd' | 'limits';
 export type Person = 'lea' | 'bruno' | 'chloe' | 'hugo' | 'markup' | 'emma' | 'nadia';
 
 async function start(seed: Seed): Promise<{ url: string; stop: () => void }> {

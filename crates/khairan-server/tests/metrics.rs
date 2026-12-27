@@ -13,8 +13,8 @@ use std::time::Duration;
 
 use khairan_server::data::maintain;
 use khairan_server::http::Log;
-use khairan_server_store::{Operator, SignIn, Time};
-use world::world;
+use khairan_server_store::{CheckedMeeting, Id, MeetingFacts, Operator, Right, SignIn, Time};
+use world::{Setup, USUAL, world, world_with};
 
 /// The value of the one sample whose name and labels are `sample`.
 fn value<'a>(text: &'a str, sample: &str) -> Option<&'a str> {
@@ -120,4 +120,46 @@ async fn a_backup_writes_its_note_through_no_link() {
     Operator::open(&data).unwrap().backup(Time::now(), &world.folder().join("backup")).unwrap();
     assert_eq!(std::fs::read_to_string(&other).unwrap(), "untouched");
     assert!(value(&world.scrape("/metrics").await, "khairan_last_backup_timestamp_seconds").is_some());
+}
+
+/// What the storage limits count, and the server's own limit when there is one: nothing per person
+/// or per project.
+#[tokio::test]
+async fn what_is_stored_is_said_and_the_limit_of_the_server_only_when_set() {
+    let without = world().await;
+    let text = without.scrape("/metrics").await;
+    assert_eq!(value(&text, "khairan_stored_bytes"), Some("0"), "{text}");
+    assert!(!text.contains("khairan_stored_limit_bytes"), "{text}");
+
+    let access = "admin_group = \"khairan-admins\"\n[policy]\nmax_server_mb = 100\nmax_project_mb = 50";
+    let world = world_with(Setup { access, ..USUAL }).await;
+    world
+        .data
+        .run(|store| {
+            let who = SignIn {
+                issuer: "https://login.orbis.example",
+                subject: "noe",
+                name: "Noé",
+                email: None,
+                device_name: "Khairan",
+                administrator_by_group: None,
+                project_creator: false,
+                groups: &[],
+            };
+            let (_, tokens) = store.sign_in(Time::now(), &who, Duration::from_secs(3600))?;
+            let noe = store.authenticate(Time::now(), &tokens.access_token)?;
+            let facts =
+                MeetingFacts { share_id: Id::random()?, exported_at: Time::now(), transcript: false, started_at: None, ended_at: None };
+            let file = CheckedMeeting::for_tests(facts, b"made-up minutes of Orbis".to_vec());
+            store.transaction(Time::now(), |tx| {
+                let project = tx.create_project(&noe, "Tamarin API")?.project();
+                tx.authorize(&noe, project, Right::Contribute)?.share(&file)
+            })
+        })
+        .await
+        .unwrap();
+    let text = world.scrape("/metrics").await;
+    assert_eq!(value(&text, "khairan_stored_bytes"), Some("24"), "{text}");
+    assert_eq!(value(&text, "khairan_stored_limit_bytes"), Some("104857600"), "{text}");
+    assert!(!text.contains("Tamarin") && !text.contains("Noé"), "{text}");
 }

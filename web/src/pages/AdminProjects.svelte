@@ -7,6 +7,8 @@
   import { matches } from '../lib/filter';
   import { Remote } from '../lib/remote.svelte';
   import { session } from '../lib/session.svelte';
+  import { size } from '../lib/size';
+  import type { Storage } from '../lib/projects';
 
   interface Counted {
     id: string;
@@ -15,6 +17,7 @@
     owners: number;
     meetings: number;
     archived: boolean;
+    storage: Storage | null;
   }
 
   const list = new Remote<{ projects: Counted[] }>('/web/api/admin/projects');
@@ -56,6 +59,7 @@
               <span class="meta">
                 {tn(project.members, '{n} membre', '{n} membres')} · {tn(project.owners, '{n} propriétaire', '{n} propriétaires')} ·
                 {tn(project.meetings, '{n} réunion', '{n} réunions')}
+                {#if project.storage}· {t('{held} sur {limit}', { held: size(project.storage.bytes), limit: size(project.storage.limit) })}{/if}
               </span>
             </span>
             <Icon name="chevron" />

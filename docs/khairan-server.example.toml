@@ -67,13 +67,19 @@ admin_group = "khairan-admins"
 # (docs/operating.md).
 #sign_in_days = 7
 
-# What the server announces to the app.
+# The rules of sharing: what the server announces to the app, and how much it keeps.
 [policy]
 #transcripts_allowed = true
 # Seconds between two periodic fetches, 1800 at least.
 #min_sync_interval_s = 1800
 # Largest shared file, in bytes, 33554432 (32 MB) at most.
 #max_file_bytes = 33554432
+# How much the shared files of one project, of one person (every project) and of the whole server may
+# take, in megabytes of 1048576 bytes. None by default. A share that would pass one is refused and
+# nothing is deleted (docs/operating.md). Each must take at least one file of the largest size.
+#max_project_mb = 2048
+#max_person_mb = 1024
+#max_server_mb = 20480
 # Team settings handed to every connected app, a file made with the app itself (docs/operating.md).
 #team_settings_file = "/etc/khairan-server/team-settings.toml"
 

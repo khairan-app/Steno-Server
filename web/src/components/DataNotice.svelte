@@ -27,6 +27,7 @@
     {t('L’assistant IA que chaque membre a choisi peut le lire aussi, comme il lit ses propres réunions.')}
     {t('Les administrateurs voient les projets que vous lisez, par quel rôle ou quel groupe, et quand l’annuaire a dit vos groupes pour la dernière fois.')}
     {t('Les personnes qui s’occupent de la machine du serveur peuvent accéder aux fichiers.')}
+    {t('La taille de chaque réunion partagée est gardée : si une limite de place est fixée, ce que vous occupez n’est montré qu’à vous, et ce qu’un projet occupe à ses contributeurs, à ses propriétaires et aux administrateurs.')}
   </p>
   <p>
     {t('Chaque réunion reçue par une application est notée dans un journal, avec les connexions et les changements de droits : les administrateurs le lisent, et les propriétaires d’un projet ce qui concerne le leur.')}

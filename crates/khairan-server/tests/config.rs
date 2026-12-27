@@ -560,3 +560,29 @@ fn the_metrics_are_off_until_their_table_is_there() {
     Site::new().with("[access]", "[metrics]\nlisten = \"everywhere\"\n[access]").refused(&["metrics.listen"]);
     Site::new().with("[access]", "[metrics]\npath = \"/m\"\n[access]").refused(&["metrics.path"]);
 }
+
+#[test]
+fn no_storage_limit_is_set_unless_the_operator_sets_one_in_megabytes() {
+    let none = Site::new().load().unwrap().storage;
+    assert_eq!((none.project, none.person, none.server), (None, None, None));
+    let site = Site::new().with("[access]", "[policy]\nmax_project_mb = 2048\nmax_person_mb = 32\nmax_server_mb = 100000\n\n[access]");
+    let set = site.load().unwrap().storage;
+    assert_eq!((set.project, set.person, set.server), (Some(2_147_483_648), Some(33_554_432), Some(104_857_600_000)));
+}
+
+#[test]
+fn a_storage_limit_that_cannot_hold_one_file_of_the_largest_size_is_refused_and_says_why() {
+    for key in ["max_project_mb", "max_person_mb", "max_server_mb"] {
+        for value in ["31", "0", "-1", "\"1 GB\""] {
+            let site = Site::new().with("[access]", &format!("[policy]\n{key} = {value}\n\n[access]"));
+            let problems = site.refused(&[&format!("policy.{key}")]);
+            assert!(problems.iter().any(|p| p.contains("32 MB") || p.contains("whole number")), "{problems:#?}");
+        }
+        let site = Site::new().with("[access]", &format!("[policy]\n{key} = 31\n\n[access]"));
+        let problems = site.refused(&[&format!("policy.{key}")]);
+        assert!(problems.iter().any(|p| p.contains("cannot hold one file of the largest size")), "{problems:#?}");
+        // The largest size is the operator's: under a smaller one, less is enough.
+        let site = Site::new().with("[access]", &format!("[policy]\nmax_file_bytes = 1048576\n{key} = 1\n\n[access]"));
+        site.load().unwrap();
+    }
+}
