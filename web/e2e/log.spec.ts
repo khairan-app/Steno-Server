@@ -155,7 +155,7 @@ test('the administration says which version runs, and when it is older than the 
   );
   await page.getByRole('link', { name: 'Journal' }).click();
   await expect(page.getByText('Cette version a été construite le 3 mars 2026. Vérifiez s’il en existe une plus récente.')).toBeVisible();
-  await expect(page.getByRole('link', { name: 'les versions publiées' })).toHaveAttribute('href', 'https://github.com/khairan-app/khairan-server/releases');
+  await expect(page.getByText(/Où regarder : les versions publiées/)).toBeVisible();
   await expect(page.getByText(/Ce serveur n’a rien demandé à internet/)).toBeVisible();
   for (const width of [1280, 390]) {
     await page.setViewportSize({ width, height: 844 });

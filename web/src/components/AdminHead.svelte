@@ -22,10 +22,7 @@
     <div class="note warn">
       <p>
         <strong>{t('Cette version a été construite le {date}. Vérifiez s’il en existe une plus récente.', { date: day(built_at) })}</strong>
-        {t('Où regarder :')}
-        <a class="out" href="https://github.com/khairan-app/khairan-server/releases" target="_blank" rel="noreferrer">{t('les versions publiées')}</a>
-        {t('et')}
-        <a class="out" href="https://github.com/khairan-app/khairan-server/security/advisories" target="_blank" rel="noreferrer">{t('les avis de sécurité')}</a>.
+        {t('Où regarder : les versions publiées de khairan-server et ses avis de sécurité, dont le guide d’exploitation donne les adresses (section 6).')}
         {t('Ce serveur n’a rien demandé à internet : il compare seulement cette date à la durée réglée par votre entreprise.')}
       </p>
     </div>
@@ -49,7 +46,7 @@
     margin-top: 20px;
     border-bottom: 1px solid var(--line-strong);
   }
-  nav a {
+  a {
     padding: 8px 12px;
     text-decoration: none;
     font-size: var(--fs-body);
@@ -58,7 +55,7 @@
     border-bottom: 2px solid transparent;
     margin-bottom: -1px;
   }
-  nav a[aria-current='page'] {
+  a[aria-current='page'] {
     color: var(--accent-text);
     border-bottom-color: var(--accent);
     font-weight: 600;

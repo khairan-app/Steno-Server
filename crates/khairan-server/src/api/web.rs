@@ -155,7 +155,7 @@ pub(super) async fn session(State(web): State<Arc<Web>>, request: Request, next:
     if form && answer.status().is_client_error() { back_to_the_log(answer) } else { answer }
 }
 
-/// To the log page, with why among three or four words of ours: nothing of the request is in the
+/// To the log page, with why among four words of ours: nothing of the request is in the
 /// address. The log and the metrics still learn which limit refused.
 fn back_to_the_log(mut refused: Response) -> Response {
     let why = match (refused.status(), refused.extensions().get::<Reached>()) {

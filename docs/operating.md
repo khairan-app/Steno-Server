@@ -274,7 +274,10 @@ docker tag khairan-server:previous khairan-server
 ### Knowing that there is one
 
 The server calls nobody, so it cannot tell you, and the project cannot either. Watch this
-repository's releases and security advisories (`SECURITY.md` says how). `khairan-server version`
+repository's [releases](https://github.com/khairan-app/khairan-server/releases)
+([feed](https://github.com/khairan-app/khairan-server/releases.atom)) and
+[security advisories](https://github.com/khairan-app/khairan-server/security/advisories)
+(`SECURITY.md` says how). `khairan-server version`
 gives the date of the sources it was built from, and the administration pages show the version and
 that date. To have those pages tell the administrators when the date is far back, add:
 
