@@ -1,0 +1,102 @@
+<script lang="ts">
+  // Events of the audit log, fifty at a time. What to read is fixed for one list: another choice
+  // makes another list.
+  import { onMount, tick } from 'svelte';
+  import { t } from '../from-app/i18n.svelte';
+  import type { Answer } from '../lib/api';
+  import { moment } from '../lib/dates';
+  import type { Failure } from '../lib/failure';
+  import { called, sentence, short, type LogEvent, type LogPage } from '../lib/log';
+  import type { Named } from '../lib/projects';
+  import Problem from './Problem.svelte';
+
+  let {
+    read,
+    onmeeting,
+    onproject,
+    onperson,
+  }: {
+    read: (before: string | null) => Promise<Answer<LogPage>>;
+    onmeeting: (id: string) => void;
+    /** Given where events are of several projects: they are then named. */
+    onproject?: (project: Named) => void;
+    /** Given to an administrator only. */
+    onperson?: (person: Named) => void;
+  } = $props();
+
+  let events = $state.raw<LogEvent[] | null>(null);
+  let next = $state<string | null>(null);
+  let failure = $state<Failure | null>(null);
+  let busy = $state(false);
+  let list = $state<HTMLOListElement>();
+
+  async function more(before: string | null = null) {
+    busy = true;
+    const answer = await read(before);
+    busy = false;
+    if (!answer.ok) return void (failure = answer.failure);
+    failure = null;
+    events = before ? [...(events ?? []), ...answer.data.events] : answer.data.events;
+    next = answer.data.next;
+  }
+
+  /** The button that brought older events may be gone with the last of them: the focus follows them. */
+  async function older() {
+    const first = events?.length ?? 0;
+    await more(next);
+    await tick();
+    (list?.children[first] as HTMLElement | undefined)?.focus();
+  }
+
+  onMount(() => void more());
+</script>
+
+{#if events === null}
+  {#if !failure}<p class="quiet" role="status">{t('Chargement…')}</p>{/if}
+{:else if events.length === 0}
+  <p class="empty">{t('Rien à montrer pour ce choix.')}</p>
+{:else}
+  <ol class="rows" bind:this={list}>
+    {#each events as event, i (i)}
+      <li tabindex="-1">
+        <div class="what">
+          <bdi>{sentence(event)}</bdi>
+          <div class="meta">
+            <time datetime={event.at}>{moment(event.at)}</time>
+            {#if event.by_administrator}<span>{t('en tant qu’administrateur')}</span>{/if}
+            {#if onproject && event.project}
+              {@const project = event.project}
+              <button type="button" class="link" onclick={() => onproject(project)}>{t('Projet : {name}', { name: called(project) })}</button>
+            {/if}
+            {#if event.meeting}
+              {@const meeting = event.meeting}
+              <button type="button" class="link" onclick={() => onmeeting(meeting.id)}>{t('Réunion {id}', { id: short(meeting.id) })}</button>
+              {#if meeting.shared_by}<span>{t('partagée par {name}', { name: called(meeting.shared_by) })}</span>{/if}
+            {/if}
+            {#if onperson && event.by}
+              {@const by = event.by}
+              <button type="button" class="link" aria-label={t('Ses actions : {name}', { name: called(by) })} onclick={() => onperson(by)}>{t('Ses actions')}</button>
+            {/if}
+          </div>
+        </div>
+      </li>
+    {/each}
+  </ol>
+  {#if next !== null}
+    <button type="button" class="btn more" disabled={busy} onclick={older}>{t('Voir plus ancien')}</button>
+  {/if}
+{/if}
+{#if failure && failure.kind !== 'signed-out'}<Problem {failure} retry={() => more(events ? next : null)} />{/if}
+
+<style>
+  .what {
+    overflow-wrap: anywhere;
+    font-size: var(--fs-body);
+  }
+  .meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    column-gap: 12px;
+  }
+</style>

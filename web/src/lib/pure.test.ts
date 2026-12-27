@@ -13,6 +13,7 @@ describe('an address', () => {
     expect(routeOf('/account')).toEqual({ page: 'account' });
     expect(routeOf('/admin')).toEqual({ page: 'admin-people' });
     expect(routeOf('/admin/projects')).toEqual({ page: 'admin-projects' });
+    expect(routeOf('/admin/log')).toEqual({ page: 'admin-log' });
   });
 
   it('gives a project id to the API only when it is one', () => {

@@ -2,7 +2,7 @@
   import { t } from '../from-app/i18n.svelte';
   import { arrival } from '../lib/router.svelte';
 
-  let { title, here }: { title: string; here: 'people' | 'projects' } = $props();
+  let { title, here }: { title: string; here: 'people' | 'projects' | 'log' } = $props();
 </script>
 
 <p class="eyebrow">{t('Administration')}</p>
@@ -11,6 +11,7 @@
 <nav aria-label={t('Administration')}>
   <a href="/admin/people" aria-current={here === 'people' ? 'page' : undefined}>{t('Personnes')}</a>
   <a href="/admin/projects" aria-current={here === 'projects' ? 'page' : undefined}>{t('Projets')}</a>
+  <a href="/admin/log" aria-current={here === 'log' ? 'page' : undefined}>{t('Journal')}</a>
 </nav>
 
 <style>

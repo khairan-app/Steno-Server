@@ -6,8 +6,10 @@
   import { change } from '../lib/api';
   import type { Failure } from '../lib/failure';
   import { matches } from '../lib/filter';
+  import { lookup } from '../lib/lookup.svelte';
   import { announce } from '../lib/notice.svelte';
   import { Remote } from '../lib/remote.svelte';
+  import { navigate } from '../lib/router.svelte';
   import { session } from '../lib/session.svelte';
 
   interface Person {
@@ -42,6 +44,12 @@
     asked = null;
   }
 
+  /** The log's page asks before it shows them. */
+  function actionsOf({ id, name }: Person) {
+    lookup.person = { id, name };
+    navigate('/admin/log');
+  }
+
   function ask(what: What, person: Person) {
     [asked, failure] = [{ what, person }, null];
   }
@@ -74,16 +82,15 @@
             </span>
             <div class="meta">{person.email || t('Sans adresse')}</div>
           </div>
-          {#if person.closed}
-            <div class="does">
+          <div class="does">
+            <button type="button" class="btn sm" aria-label={t('Ses actions : {name}', { name: person.name })} onclick={() => actionsOf(person)}>{t('Ses actions')}</button>
+            {#if person.closed}
               <button type="button" class="btn sm" aria-label={t('Rouvrir le compte de {name}', { name: person.name })} onclick={() => ask('reopen', person)}>{t('Rouvrir le compte')}</button>
-            </div>
-          {:else if person.id !== session.me?.id}
-            <div class="does">
+            {:else if person.id !== session.me?.id}
               <button type="button" class="btn sm" aria-label={t('Déconnecter les appareils de {name}', { name: person.name })} onclick={() => ask('revoke-devices', person)}>{t('Déconnecter les appareils')}</button>
               <button type="button" class="btn sm danger" aria-label={t('Fermer le compte de {name}', { name: person.name })} onclick={() => ask('close', person)}>{t('Fermer le compte')}</button>
-            </div>
-          {/if}
+            {/if}
+          </div>
         </li>
       {/each}
     </ul>

@@ -107,6 +107,12 @@ fn orbis(seed: &Seed<'_>) {
     change(Contributor).unwrap();
     change(Reader).unwrap();
 
+    // Meetings received, for the log to say who read what.
+    let meetings = seed.store.transaction(Time::now(), |tx| tx.authorize(actor("lea"), site, Right::Read)?.meetings()).unwrap();
+    for (who, meeting) in [("chloe", 0), ("bruno", 0), ("chloe", 1)] {
+        seed.store.read_meeting_file(Time::now(), actor(who), meetings[meeting].id).unwrap();
+    }
+
     // What an account page lists: another browser and an application.
     seed.person("lea", "Léa Martin", "lea.martin@orbis.example");
     let app = SignIn {

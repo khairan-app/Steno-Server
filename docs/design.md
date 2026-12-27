@@ -845,6 +845,14 @@ routes).
   **Its last line is always its own `audit_exported` event**, whatever the period, so that a file
   can be seen to be whole even behind a proxy that hides how the answer ended. A download already
   started is sent to its end, though the person stops being an administrator meanwhile.
+- **Where the pages show it**: an administrator has a « Journal » tab (the events, the verification,
+  the download). An owner has « Lectures » on the project's page, beside the history: who received
+  which meeting, and, from a meeting, everything the log says about it. What one person did is asked
+  from an event or the person's line, after a sentence that says what it is for and that the request
+  is written.
+- Times are shown in the browser's time zone, and a period chosen by days is one of that zone, 23 or
+  25 hours long on the days the clock changes. A new action of the server has its sentence in
+  `web/src/lib/log.ts`, or a test of the pages fails.
 
 ### The server's own log and metrics
 
