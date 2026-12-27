@@ -78,7 +78,7 @@ pub struct Store {
     /// [`RESERVE`], unless a test sets another.
     reserve: u64,
     update_copy: Option<PathBuf>,
-    _lock: File,
+    _lock: Taken,
 }
 
 impl Store {
@@ -237,14 +237,26 @@ impl Tx<'_> {
     }
 }
 
-/// Takes the data directory for this process, for as long as the file is kept.
-fn lock(dir: &Path) -> Result<File, Error> {
+/// The data directory, for this process alone until it is dropped.
+#[derive(Debug)]
+struct Taken(File);
+
+impl Drop for Taken {
+    /// Closing the file is not enough: a program that another thread is starting has a copy of it
+    /// until it runs, and the directory would stay taken for that instant.
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+/// Takes the data directory for this process, for as long as the answer is kept.
+fn lock(dir: &Path) -> Result<Taken, Error> {
     let lock = private_file(&dir.join("lock"))?;
     lock.try_lock().map_err(|e| match e {
         fs::TryLockError::WouldBlock => Error::InUse,
         fs::TryLockError::Error(e) => e.into(),
     })?;
-    Ok(lock)
+    Ok(Taken(lock))
 }
 
 fn refuse_half_restored(dir: &Path) -> Result<(), Error> {
