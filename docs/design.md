@@ -1,7 +1,8 @@
 # Steno-Server design
 
-**Status: only the configuration file and the frame of the HTTP service are implemented**
-(section 12, Configuration and HTTP service). What the maintainer decided (decision D-009 of the app
+**Status: only the configuration file, the frame of the HTTP service and what the server keeps are
+implemented** (section 12, Configuration and HTTP service; `crates/khairan-server-store`: sections 4,
+6, 7 for tokens, and 9); the two are not wired yet. What the maintainer decided (decision D-009 of the app
 repository, the design validated on 2026-12-12, the answers of 2026-12-26 and 2026-12-27) is marked
 **Decided** or **answered**; everything else is a **Proposal** and may change. The questions that came
 before any code were answered on 2026-12-27, so the first slice (section 14) can be built. The
@@ -142,10 +143,12 @@ the company's reverse proxy or by the server itself.
 - **A derived index** for search and for the MCP and AI features: the parsed text of each meeting
   (title, summary, decisions, actions, and the transcript when shared), rebuilt from the files at
   any time. It is never the source of truth.
-- **Database engine** (**decided**, Q7): SQLite (WAL mode) in a single data directory, next to the files. Writes are
-  rare (a share is a button press, a sync is a read every 30 minutes per person), so one SQLite
-  file serves thousands of people, and a small company backs up one directory. Access goes through
-  a storage interface, so that PostgreSQL could be added if a company needed several server instances.
+- **Database engine** (**decided**, Q7): SQLite (WAL mode) in a single data directory, next to the files. A share
+  is a button press, a sync is a read every 30 minutes per person, so one SQLite
+  file serves thousands of people, and a small company backs up one directory. Every content read
+  writes its audit event, so writes are small and short rather than rare. All access to the data goes
+  through one crate, which is where PostgreSQL would be added if a company needed several server
+  instances.
   High availability is not a goal of the first version: one server, no automatic standby.
 - **Encryption at rest** is the operator's (disk or volume encryption). The server does not add its
   own layer in the first versions: the key would sit on the same host.
@@ -154,6 +157,27 @@ the company's reverse proxy or by the server itself.
   account keeps its id and those of its devices (section 7; open question Q26).
 - **Backups**: a restored backup keeps the `server_id`. What was shared after the backup is no longer
   listed, so the apps delete their copies of it; the operator documentation says so.
+
+### The data directory
+
+Mode 700, and refused when others than its owner can reach it; its files are 600. One server process
+holds it at a time, through a lock on `lock`.
+
+- `server.db`: SQLite in WAL mode with `synchronous = FULL`, so that a removal that was answered
+  survives a power cut. Migrations are numbered and applied in one transaction; a database written
+  by a newer version is refused and left as it is. Ids are random UUIDs, times are milliseconds
+  since 1970 in UTC.
+- `token.key`: signs the refresh tokens (section 7). **It is backed up with the database**: the server
+  refuses a database that lost it, and a new key would stop closed accounts from being told apart.
+- `files/`: the shared files, each named by its SHA-256. A file is written beside, flushed and
+  renamed before the database names it, and removed after the database stopped naming it, so a crash
+  can only leave an unused file. Those are removed at start. Files without any database are refused,
+  never removed.
+
+Version 1 of the schema holds what the first slice needs: the server, people, devices, tokens,
+projects, grants to people, shared meetings, subscriptions and the audit log. Groups, links between
+recordings, policies, team settings and the search index, with the titles it needs, each come in a
+later migration.
 
 ### Data model (Proposal)
 
@@ -239,9 +263,17 @@ Project roles (a person's role is the highest of their own grant and their group
 | grant and remove roles, rename the project | | | ✓ | ✓ |
 | change the project's team settings | | | ✓ | ✓ |
 
-- **One authorization function** answers "may this person read this project now?", from the
-  database, on every request. The administrator role is not one of its inputs, so no code path can
-  turn it into read access. Rights are never cached in tokens.
+- **One authorization function** answers "may this person read, contribute to or manage this
+  project now?", from the database, on every request. The administrator role is not one of its
+  inputs, so no code path can turn it into read access. Rights are never cached in tokens. When the
+  answer is yes, it returns a **proof**, a value only it can build, bound to the database transaction
+  that answered: what gives content or changes a project is a method of that proof, so an interface
+  cannot forget to ask (it would not compile). The bytes of a meeting have one way out, which asks,
+  writes the audit event and returns them once the event is on disk.
+- **The administrator role has its own proof**, which manages memberships, accounts and devices and
+  gives no content.
+- **A project keeps an owner whose account is open**, unless an administrator says explicitly that
+  it may be left without one. Closing an account is never held back by this.
 - **An administrator who wants to read a project must add themselves as a member.** That is a
   logged grant, visible to the project's owners in its member list and history. No approval is asked
   (**decided**, Q9).
@@ -285,6 +317,10 @@ server (Q19): a meeting is never shared with named people only.
   its device, so its person, whatever became of it; the stored hash only says whether it may still be
   used. A `device` is then kept as long as its person. This answer is the only refusal that makes the
   app delete, so nothing else may produce it, a token that was not signed here least of all.
+  The signature is HMAC-SHA-256. Only the hash of the one refresh token a device may use now is
+  kept, so a signed token with another hash was used before, and revokes the device. The maximum
+  lifetime runs **from the sign-in**: rotating does not extend it, or a person removed from the
+  directory could stay signed in for ever. An access token is random and looked up by its hash.
 
 **Sync**
 
@@ -377,6 +413,14 @@ the table it reserves, `[company_ai]`; its own policies (transcripts allowed, sy
   later tampering visible.
 - **Decided** (Q15): readable by administrators, and by project owners for their project; **no IP
   address** in it; kept **one year** by default, a length the operator can change.
+- **The chain.** Events are numbered. Each hash covers the previous one and every field of the event,
+  each with its place, type and length. The server keeps the number and hash of the last event, and
+  of the last one retention deleted, where the chain now starts; deleting writes an event that says up
+  to which number. Verification names the first event that does not fit, and retention deletes
+  nothing from a chain that does not hold.
+- **What the chain cannot show**: someone with root on the host, or with write access to the database,
+  can recompute every hash and the kept ends, or put an older copy of the database back. Only a copy
+  of the log held elsewhere shows that.
 - **A role that comes from a group leaves a trace in the project it opens** (#90). When a sign-in or
   provisioning adds a person to a group that holds a role, each project concerned gets an event: the
   person, the role, the group and where the change came from. Its owners see it as they see a

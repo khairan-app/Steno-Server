@@ -18,8 +18,8 @@ wish.
 
 ## Supported versions
 
-None: there is no release yet. This section will say which versions receive security fixes once a
-first version is published.
+None: there is no release yet, and no server to run. This section will say which versions receive
+security fixes once a first version is published.
 
 ## Knowing that a fix exists
 
@@ -53,7 +53,9 @@ and this section completed, before any first release. In short:
 - A person reads a project only as one of its members (reader, contributor or owner). Being an
   administrator of the server gives **no access to content**.
 - Every read and every share is written to an audit log (who, what, when, through which
-  interface).
+  interface), with ids only and no IP address. Its events are chained by hashes, which shows a
+  change, a removal or a cut end, but not a log rewritten whole by someone with access to the host:
+  export it to your own log system if that matters.
 - When a person is removed from a project, the server stops serving it to them at once, and the app
   deletes the copies it fetched at the next sync. **This does not undo an export or a copy made
   before the removal**: once someone has read a meeting, the server cannot take it back.
@@ -70,7 +72,8 @@ and this section completed, before any first release. In short:
 
 The company that hosts the server is responsible for the host, its disk encryption and backups,
 TLS in front of the server or its certificate, the identity provider's configuration, who can write
-the configuration file, and applying updates. Anyone
+the configuration file, and applying updates. A backup holds the whole data directory, the token key
+included. Anyone
 with administrative access to the host or its database can read the stored meetings: the
 "administrators have no access to content" guarantee is about the server's administrator role, not
 about the people who run the machine.

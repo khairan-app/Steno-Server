@@ -1,0 +1,316 @@
+//! Who may read, contribute to and manage a project (guarantee G6).
+//!
+//! [`Tx::authorize`] is the one function that answers, from the database, on every call: nothing is
+//! cached. **The administrator role is not one of its inputs**, so that no code path can turn that
+//! role into access to content. An administrator who wants to read a project takes a role in it,
+//! through [`Administration`], which gives no content either, and the log says so.
+//!
+//! What it gives back is a [`Proof`], and what gives content or changes a project is a method of it.
+//! An interface cannot forget to ask: there is nothing to call without one.
+
+use rusqlite::{OptionalExtension, params};
+
+use crate::audit::{Action, Record};
+use crate::{Actor, Error, Id, Interface, Tx};
+
+/// A person's role in a project.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Role {
+    Reader,
+    Contributor,
+    Owner,
+}
+
+impl Role {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Reader => "reader",
+            Self::Contributor => "contributor",
+            Self::Owner => "owner",
+        }
+    }
+
+    fn named(name: &str) -> Result<Self, Error> {
+        match name {
+            "reader" => Ok(Self::Reader),
+            "contributor" => Ok(Self::Contributor),
+            "owner" => Ok(Self::Owner),
+            _ => Err(Error::Corrupt("role")),
+        }
+    }
+}
+
+/// What is asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Right {
+    Read,
+    Contribute,
+    Manage,
+}
+
+impl Right {
+    fn needs(self) -> Role {
+        match self {
+            Self::Read => Role::Reader,
+            Self::Contribute => Role::Contributor,
+            Self::Manage => Role::Owner,
+        }
+    }
+}
+
+/// The answer yes: this person has this right on this project, now. Only [`Tx::authorize`] makes
+/// one, and it cannot outlive the transaction that answered.
+#[derive(Debug)]
+pub struct Proof<'t> {
+    pub(crate) tx: &'t Tx<'t>,
+    pub(crate) actor: Actor,
+    pub(crate) project: Id,
+    pub(crate) role: Role,
+    right: Right,
+}
+
+/// The administrator role, checked. It manages people and memberships: it has nothing that gives a
+/// meeting, a title or a text.
+#[derive(Debug)]
+pub struct Administration<'t> {
+    tx: &'t Tx<'t>,
+    actor: Actor,
+}
+
+impl<'t> Tx<'t> {
+    /// Refuses a closed account, an unknown person, and a device that is revoked or someone else's.
+    pub(crate) fn check_actor(&self, actor: &Actor) -> Result<(), Error> {
+        let known: bool = self.db.query_row(
+            "SELECT EXISTS (SELECT 1 FROM person WHERE id = ?1 AND closed_at IS NULL)
+             AND (?2 IS NULL OR EXISTS (SELECT 1 FROM device WHERE id = ?2 AND person_id = ?1 AND revoked_at IS NULL))",
+            params![actor.person, actor.device],
+            |r| r.get(0),
+        )?;
+        if known { Ok(()) } else { Err(Error::Unauthorized) }
+    }
+
+    fn role(&self, person: Id, project: Id) -> Result<Option<Role>, Error> {
+        let name: Option<String> = self
+            .db
+            .query_row("SELECT role FROM project_grant WHERE project_id = ?1 AND person_id = ?2", [project, person], |r| r.get(0))
+            .optional()?;
+        name.map(|n| Role::named(&n)).transpose()
+    }
+
+    /// May this person read, contribute to, or manage this project now? A project they may not
+    /// read and one that does not exist give the same answer, [`Error::NotFound`].
+    pub fn authorize(&'t self, actor: &Actor, project: Id, right: Right) -> Result<Proof<'t>, Error> {
+        self.check_actor(actor)?;
+        let role = self.role(actor.person, project)?.ok_or(Error::NotFound)?;
+        if role < right.needs() {
+            return Err(Error::Forbidden);
+        }
+        Ok(Proof { tx: self, actor: *actor, project, role, right })
+    }
+
+    fn projects(&'t self, actor: &Actor, sql: &str) -> Result<Vec<Proof<'t>>, Error> {
+        // Checked first: for a refused device, an empty list would tell the app to delete.
+        self.check_actor(actor)?;
+        let ids = self.db.prepare(sql)?.query_map([actor.person], |r| r.get(0))?.collect::<Result<Vec<Id>, _>>()?;
+        ids.into_iter().map(|id| self.authorize(actor, id, Right::Read)).collect()
+    }
+
+    /// The projects the person is a member of, at most the 500 the app accepts.
+    pub fn member_projects(&'t self, actor: &Actor) -> Result<Vec<Proof<'t>>, Error> {
+        self.projects(actor, "SELECT project_id FROM project_grant WHERE person_id = ?1 ORDER BY project_id LIMIT 500")
+    }
+
+    /// The projects the person subscribed to and may read now: what the sync lists.
+    pub fn subscribed_projects(&'t self, actor: &Actor) -> Result<Vec<Proof<'t>>, Error> {
+        self.projects(
+            actor,
+            "SELECT s.project_id FROM subscription s JOIN project_grant g USING (person_id, project_id)
+             WHERE s.person_id = ?1 ORDER BY s.project_id",
+        )
+    }
+
+    /// Creates a project, owned by its creator. Who may create one is the company's choice: the
+    /// caller checks it.
+    pub fn create_project(&'t self, actor: &Actor, name: &str) -> Result<Proof<'t>, Error> {
+        self.check_actor(actor)?;
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > 120 || name.chars().any(char::is_control) {
+            return Err(Error::InvalidInput("a project name is one line of 1 to 120 characters"));
+        }
+        let project = Id::random()?;
+        self.change(|| {
+            self.db.execute(
+                "INSERT INTO project (id, name, created_by, created_at) VALUES (?1, ?2, ?3, ?4)",
+                params![project, name, actor.person, self.now],
+            )?;
+            self.write_grant(project, actor.person, Role::Owner, actor.person)?;
+            self.record(&Record { project: Some(project), role: Some(Role::Owner), ..Record::by(Action::ProjectCreated, actor) })
+        })?;
+        self.authorize(actor, project, Right::Manage)
+    }
+
+    fn write_grant(&self, project: Id, person: Id, role: Role, by: Id) -> Result<(), Error> {
+        self.db.execute(
+            "INSERT OR REPLACE INTO project_grant (project_id, person_id, role, granted_by, granted_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![project, person, role.name(), by, self.now],
+        )?;
+        Ok(())
+    }
+
+    /// Whether this person is the only owner whose account is open.
+    fn is_last_owner(&self, project: Id, person: Id) -> Result<bool, Error> {
+        let (theirs, others): (i64, i64) = self.db.query_row(
+            "SELECT count(*) FILTER (WHERE g.person_id = ?2), count(*) FILTER (WHERE g.person_id <> ?2)
+             FROM project_grant g JOIN person p ON p.id = g.person_id
+             WHERE g.project_id = ?1 AND g.role = 'owner' AND p.closed_at IS NULL",
+            [project, person],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        Ok(theirs == 1 && others == 0)
+    }
+
+    /// Gives or changes a role (`Some`), or removes it (`None`). Every refusal comes before the
+    /// first change.
+    fn set_role(&self, event: Record, by: Id, project: Id, person: Id, role: Option<Role>, may_be_ownerless: bool) -> Result<(), Error> {
+        let open: bool =
+            self.db.query_row("SELECT EXISTS (SELECT 1 FROM person WHERE id = ?1 AND closed_at IS NULL)", [person], |r| r.get(0))?;
+        let before = self.role(person, project)?;
+        // A closed account is given nothing; it can still be removed.
+        if role.is_some() && !open || role.is_none() && before.is_none() {
+            return Err(Error::NotFound);
+        }
+        if role == before {
+            return Ok(());
+        }
+        if !may_be_ownerless && role != Some(Role::Owner) && self.is_last_owner(project, person)? {
+            return Err(Error::LastOwner);
+        }
+        let action = match (before, role) {
+            (None, _) => Action::RoleGranted,
+            (Some(_), Some(_)) => Action::RoleChanged,
+            (Some(_), None) => Action::RoleRemoved,
+        };
+        self.change(|| {
+            match role {
+                Some(role) => self.write_grant(project, person, role, by)?,
+                None => {
+                    // The subscription goes with the membership.
+                    self.db.execute("DELETE FROM subscription WHERE project_id = ?1 AND person_id = ?2", [project, person])?;
+                    self.db.execute("DELETE FROM project_grant WHERE project_id = ?1 AND person_id = ?2", [project, person])?;
+                }
+            }
+            self.record(&Record { action, project: Some(project), person: Some(person), role: role.or(before), ..event })
+        })
+    }
+
+    /// Checks the administrator role. It gives no right on any project.
+    pub fn administrator(&'t self, actor: &Actor) -> Result<Administration<'t>, Error> {
+        self.check_actor(actor)?;
+        let admin: bool = self.db.query_row("SELECT server_role = 'admin' FROM person WHERE id = ?1", [actor.person], |r| r.get(0))?;
+        if admin { Ok(Administration { tx: self, actor: *actor }) } else { Err(Error::Forbidden) }
+    }
+
+    /// Makes the first administrator, from the operator's command line. Refused once there is one
+    /// whose account is open.
+    pub fn bootstrap_administrator(&self, person: Id) -> Result<(), Error> {
+        let exists: bool =
+            self.db
+                .query_row("SELECT EXISTS (SELECT 1 FROM person WHERE server_role = 'admin' AND closed_at IS NULL)", [], |r| r.get(0))?;
+        if exists {
+            return Err(Error::Conflict);
+        }
+        self.change(|| {
+            if self.db.execute("UPDATE person SET server_role = 'admin' WHERE id = ?1 AND closed_at IS NULL", [person])? == 0 {
+                return Err(Error::NotFound);
+            }
+            self.record(&Record { person: Some(person), ..Record::new(Action::AdministratorBootstrapped, Interface::Admin) })
+        })
+    }
+}
+
+impl Proof<'_> {
+    /// The project the answer is about.
+    pub fn project(&self) -> Id {
+        self.project
+    }
+
+    pub(crate) fn need(&self, right: Right) -> Result<(), Error> {
+        // A proof of a right holds for the lesser ones.
+        if right.needs() <= self.right.needs() { Ok(()) } else { Err(Error::Forbidden) }
+    }
+
+    pub(crate) fn record(&self, action: Action) -> Record {
+        Record { project: Some(self.project), ..Record::by(action, &self.actor) }
+    }
+
+    /// Gives or changes a role. The proof is used up: the change may be to one's own role.
+    pub fn grant(self, person: Id, role: Role) -> Result<(), Error> {
+        self.need(Right::Manage)?;
+        self.tx.set_role(Record::by(Action::RoleGranted, &self.actor), self.actor.person, self.project, person, Some(role), false)
+    }
+
+    /// Removes a person and their subscription. The proof is used up.
+    pub fn remove(self, person: Id) -> Result<(), Error> {
+        self.need(Right::Manage)?;
+        self.tx.set_role(Record::by(Action::RoleRemoved, &self.actor), self.actor.person, self.project, person, None, false)
+    }
+}
+
+impl Administration<'_> {
+    fn record(&self, action: Action) -> Record {
+        Record { as_administrator: true, ..Record::by(action, &self.actor) }
+    }
+
+    fn set_role(&self, project: Id, person: Id, role: Option<Role>, may_be_ownerless: bool) -> Result<(), Error> {
+        let exists: bool = self.tx.db.query_row("SELECT EXISTS (SELECT 1 FROM project WHERE id = ?1)", [project], |r| r.get(0))?;
+        if !exists {
+            return Err(Error::NotFound);
+        }
+        self.tx.set_role(self.record(Action::RoleGranted), self.actor.person, project, person, role, may_be_ownerless)
+    }
+
+    /// Gives or changes a role, one's own included. `may_be_ownerless` says explicitly that the
+    /// project may be left without an owner.
+    pub fn grant(&self, project: Id, person: Id, role: Role, may_be_ownerless: bool) -> Result<(), Error> {
+        self.set_role(project, person, Some(role), may_be_ownerless)
+    }
+
+    pub fn remove(&self, project: Id, person: Id, may_be_ownerless: bool) -> Result<(), Error> {
+        self.set_role(project, person, None, may_be_ownerless)
+    }
+
+    /// Closes an account: every token and session stops working at once, and the app is told at
+    /// its next refresh. What the person shared stays.
+    pub fn close_account(&self, person: Id) -> Result<(), Error> {
+        self.tx.change(|| {
+            let db = &self.tx.db;
+            let closed: Option<bool> =
+                db.query_row("SELECT closed_at IS NOT NULL FROM person WHERE id = ?1", [person], |r| r.get(0)).optional()?;
+            match closed {
+                None => Err(Error::NotFound),
+                Some(true) => Ok(()),
+                Some(false) => {
+                    db.execute("UPDATE person SET closed_at = ?2 WHERE id = ?1", params![person, self.tx.now])?;
+                    self.tx.record(&Record { person: Some(person), ..self.record(Action::AccountClosed) })
+                }
+            }
+        })
+    }
+
+    /// Signs a person out of all their devices.
+    pub fn revoke_devices(&self, person: Id) -> Result<(), Error> {
+        self.tx.change(|| {
+            let devices = self
+                .tx
+                .db
+                .prepare("SELECT id FROM device WHERE person_id = ?1 AND revoked_at IS NULL")?
+                .query_map([person], |r| r.get(0))?
+                .collect::<Result<Vec<Id>, _>>()?;
+            for device in devices {
+                self.tx.revoke(device)?;
+                self.tx.record(&Record { person: Some(person), target_device: Some(device), ..self.record(Action::DeviceRevoked) })?;
+            }
+            Ok(())
+        })
+    }
+}

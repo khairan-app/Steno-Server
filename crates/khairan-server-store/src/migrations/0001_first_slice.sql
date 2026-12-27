@@ -93,6 +93,7 @@ CREATE TABLE audit_event (
     share_id TEXT,
     person TEXT,
     target_device TEXT,
+    role TEXT,
     deleted_up_to INTEGER,
     prev BLOB NOT NULL,
     hash BLOB NOT NULL

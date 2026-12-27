@@ -23,6 +23,10 @@ impl Files {
         }
     }
 
+    pub(crate) fn is_empty(&self) -> Result<bool, Error> {
+        Ok(fs::read_dir(&self.0)?.next().is_none())
+    }
+
     /// Writes beside, flushes, then renames: a name that exists holds all its bytes. Writing bytes
     /// that are there already replaces them with themselves.
     pub(crate) fn write(&self, bytes: &[u8]) -> Result<FileHash, Error> {

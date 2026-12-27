@@ -82,3 +82,16 @@ fn a_database_without_its_key_is_refused() {
     std::fs::write(tmp.data().join("token.key"), "short").unwrap();
     assert!(matches!(Store::open(&tmp.data()), Err(Error::MissingKey)));
 }
+
+#[test]
+fn files_without_their_database_are_not_swept_away() {
+    let tmp = TempDir::new();
+    drop(Store::open(&tmp.data()).unwrap());
+    let kept = tmp.data().join("files").join("0".repeat(64));
+    std::fs::write(&kept, "a shared file").unwrap();
+    std::fs::remove_file(tmp.data().join("server.db")).unwrap();
+    for _ in 0..2 {
+        assert!(matches!(Store::open(&tmp.data()), Err(Error::Corrupt(_))));
+        assert!(kept.exists());
+    }
+}

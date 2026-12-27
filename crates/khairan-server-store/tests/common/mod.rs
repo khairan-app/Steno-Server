@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use khairan_server_store::{Id, SignIn, Store, Time, Tokens};
+use khairan_server_store::{Actor, CheckedMeeting, Error, Id, MeetingFacts, Right, Role, Shared, SignIn, Store, Time, Tokens};
 use rusqlite::Connection;
 
 /// A folder of the test's own, removed when the test ends.
@@ -66,4 +66,68 @@ pub(crate) fn assert_audited(store: &Store, pairs: &[(&str, &str)]) {
     for (key, value) in pairs {
         assert!(last.contains(&format!("\"{key}\":\"{value}\"")), "no {key}={value} in {last}");
     }
+}
+
+/// Ada owns a project of the made-up company; Bob, Cleo and Dan are a contributor, a reader and
+/// nobody. Zoe administers the server and belongs to no project.
+pub(crate) struct Orbis {
+    pub(crate) tmp: TempDir,
+    pub(crate) store: Store,
+    pub(crate) project: Id,
+    pub(crate) ada: Actor,
+    pub(crate) bob: Actor,
+    pub(crate) cleo: Actor,
+    pub(crate) dan: Actor,
+    pub(crate) zoe: Actor,
+}
+
+impl Orbis {
+    pub(crate) fn new() -> Self {
+        let tmp = TempDir::new();
+        let store = Store::open(&tmp.data()).unwrap();
+        let person = |name: &str| store.authenticate(at(0), &sign_in(&store, name).1.access_token).unwrap();
+        let [ada, bob, cleo, dan, zoe] = ["ada", "bob", "cleo", "dan", "zoe"].map(person);
+        let project = store
+            .transaction(at(1), |tx| {
+                tx.bootstrap_administrator(zoe.person)?;
+                let project = tx.create_project(&ada, "Tamarin API")?.project();
+                for (who, role) in [(bob, Role::Contributor), (cleo, Role::Reader)] {
+                    tx.authorize(&ada, project, Right::Manage)?.grant(who.person, role)?;
+                }
+                Ok(project)
+            })
+            .unwrap();
+        Self { tmp, store, project, ada, bob, cleo, dan, zoe }
+    }
+
+    pub(crate) fn may(&self, who: &Actor, right: Right) -> Result<(), Error> {
+        self.store.transaction(at(2), |tx| tx.authorize(who, self.project, right).map(|_| ()))
+    }
+
+    pub(crate) fn share(&self, who: &Actor, share_id: Id, exported_at: i64, text: &str) -> Result<Shared, Error> {
+        self.store.transaction(at(3), |tx| tx.authorize(who, self.project, Right::Contribute)?.share(&file(share_id, exported_at, text)))
+    }
+
+    pub(crate) fn read(&self, who: &Actor, entry: Id) -> Result<Vec<u8>, Error> {
+        self.store.read_meeting_file(at(4), who, entry).map(|(_, bytes)| bytes)
+    }
+
+    pub(crate) fn withdraw(&self, who: &Actor, entry: Id) -> Result<(), Error> {
+        self.store.transaction(at(5), |tx| tx.authorize_entry(who, entry, Right::Contribute)?.withdraw(entry))
+    }
+
+    pub(crate) fn close_account(&self, who: &Actor) {
+        self.store.transaction(at(6), |tx| tx.administrator(&self.zoe)?.close_account(who.person)).unwrap();
+    }
+
+    /// The names of the files the server holds.
+    pub(crate) fn files(&self) -> Vec<String> {
+        let dir = std::fs::read_dir(self.tmp.data().join("files")).unwrap();
+        dir.map(|e| e.unwrap().file_name().into_string().unwrap()).collect()
+    }
+}
+
+pub(crate) fn file(share_id: Id, exported_at: i64, text: &str) -> CheckedMeeting {
+    let facts = MeetingFacts { share_id, exported_at: at(exported_at), transcript: false, started_at: None, ended_at: None };
+    CheckedMeeting::for_tests(facts, text.as_bytes().to_vec())
 }

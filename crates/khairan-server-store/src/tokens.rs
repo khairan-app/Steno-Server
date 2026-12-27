@@ -95,13 +95,20 @@ pub struct Actor {
 }
 
 /// What the identity provider said at a sign-in, and the name the app gave its device.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct SignIn<'a> {
     pub issuer: &'a str,
     pub subject: &'a str,
     pub name: &'a str,
     pub email: Option<&'a str>,
     pub device_name: &'a str,
+}
+
+/// Names stay out: what is printed may end up in a log.
+impl std::fmt::Debug for SignIn<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SignIn").finish_non_exhaustive()
+    }
 }
 
 /// A pair just made. The only time the server holds the tokens themselves.
@@ -128,6 +135,27 @@ pub enum Refresh {
         server_id: Id,
         person_id: Id,
     },
+}
+
+/// One of a person's signed-in computers.
+pub struct Device {
+    pub id: Id,
+    pub name: String,
+    pub created_at: Time,
+    pub last_seen_at: Time,
+    pub current: bool,
+}
+
+/// Names stay out: what is printed may end up in a log.
+impl std::fmt::Debug for Device {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Device")
+            .field("id", &self.id)
+            .field("created_at", &self.created_at)
+            .field("last_seen_at", &self.last_seen_at)
+            .field("current", &self.current)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Text shown to people: one line, cut at the 200 characters the app shows.
@@ -274,8 +302,42 @@ impl Tx<'_> {
         Ok(tokens)
     }
 
+    /// The person's devices that are still signed in, the newest first, at most the 100 the app
+    /// accepts.
+    pub fn devices(&self, actor: &Actor) -> Result<Vec<Device>, Error> {
+        self.check_actor(actor)?;
+        Ok(self
+            .db
+            .prepare(
+                "SELECT id, name, created_at, last_seen_at FROM device
+                 WHERE person_id = ?1 AND revoked_at IS NULL ORDER BY created_at DESC, id LIMIT 100",
+            )?
+            .query_map([actor.person], |r| {
+                let id: Id = r.get(0)?;
+                Ok(Device { id, name: r.get(1)?, created_at: r.get(2)?, last_seen_at: r.get(3)?, current: Some(id) == actor.device })
+            })?
+            .collect::<Result<_, _>>()?)
+    }
+
+    /// Signs one of one's own devices out.
+    pub fn revoke_device(&self, actor: &Actor, device: Id) -> Result<(), Error> {
+        self.check_actor(actor)?;
+        let own: bool =
+            self.db
+                .query_row("SELECT EXISTS (SELECT 1 FROM device WHERE id = ?1 AND person_id = ?2)", [device, actor.person], |r| r.get(0))?;
+        if !own {
+            return Err(Error::NotFound);
+        }
+        self.change(|| {
+            if self.revoke(device)? {
+                self.record(&Record { target_device: Some(device), ..Record::by(Action::DeviceRevoked, actor) })?;
+            }
+            Ok(())
+        })
+    }
+
     /// Whether this call is the one that revoked the device.
-    fn revoke(&self, device: Id) -> Result<bool, Error> {
+    pub(crate) fn revoke(&self, device: Id) -> Result<bool, Error> {
         let revoked =
             self.db.execute("UPDATE device SET revoked_at = ?2 WHERE id = ?1 AND revoked_at IS NULL", params![device, self.now])?;
         self.db.execute("DELETE FROM token WHERE device_id = ?1", [device])?;

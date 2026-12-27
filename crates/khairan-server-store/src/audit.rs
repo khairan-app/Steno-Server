@@ -13,7 +13,7 @@ use rusqlite::{Connection, OpenFlags, params, params_from_iter};
 use sha2::{Digest, Sha256};
 
 use crate::value::{Time, hex};
-use crate::{Actor, Error, Id, Store, Tx};
+use crate::{Actor, Error, Id, Role, Store, Tx};
 
 /// The length the maintainer decided, when the operator sets none.
 pub const DEFAULT_RETENTION: Duration = Duration::from_secs(365 * 24 * 3600);
@@ -50,6 +50,19 @@ pub(crate) enum Action {
     SignedOut,
     /// A rotated refresh token came back: its device was revoked.
     TokenReused,
+    DeviceRevoked,
+    AccountClosed,
+    AdministratorBootstrapped,
+    ProjectCreated,
+    RoleGranted,
+    RoleChanged,
+    RoleRemoved,
+    MeetingShared,
+    MeetingUpdated,
+    /// The same bytes shared again.
+    MeetingUnchanged,
+    MeetingWithdrawn,
+    FileFetched,
     EventsDeleted,
 }
 
@@ -59,6 +72,18 @@ impl Action {
             Self::SignedIn => "signed_in",
             Self::SignedOut => "signed_out",
             Self::TokenReused => "token_reused",
+            Self::DeviceRevoked => "device_revoked",
+            Self::AccountClosed => "account_closed",
+            Self::AdministratorBootstrapped => "administrator_bootstrapped",
+            Self::ProjectCreated => "project_created",
+            Self::RoleGranted => "role_granted",
+            Self::RoleChanged => "role_changed",
+            Self::RoleRemoved => "role_removed",
+            Self::MeetingShared => "meeting_shared",
+            Self::MeetingUpdated => "meeting_updated",
+            Self::MeetingUnchanged => "meeting_unchanged",
+            Self::MeetingWithdrawn => "meeting_withdrawn",
+            Self::FileFetched => "file_fetched",
             Self::EventsDeleted => "events_deleted",
         }
     }
@@ -80,6 +105,7 @@ pub(crate) struct Record {
     /// The person acted on.
     pub(crate) person: Option<Id>,
     pub(crate) target_device: Option<Id>,
+    pub(crate) role: Option<Role>,
     pub(crate) deleted_up_to: Option<i64>,
 }
 
@@ -96,6 +122,7 @@ impl Record {
             share_id: None,
             person: None,
             target_device: None,
+            role: None,
             deleted_up_to: None,
         }
     }
@@ -106,7 +133,7 @@ impl Record {
 }
 
 /// The columns that are hashed, in the order of the table. A new one goes at the end.
-const COLUMNS: [&str; 13] = [
+const COLUMNS: [&str; 14] = [
     "seq",
     "at",
     "actor",
@@ -119,6 +146,7 @@ const COLUMNS: [&str; 13] = [
     "share_id",
     "person",
     "target_device",
+    "role",
     "deleted_up_to",
 ];
 
@@ -173,6 +201,7 @@ pub(crate) fn append(db: &Connection, now: Time, record: &Record) -> Result<(), 
         id(record.share_id),
         id(record.person),
         id(record.target_device),
+        record.role.map_or(Value::Null, |role| Value::Text(role.name().into())),
         record.deleted_up_to.map_or(Value::Null, Value::Integer),
     ];
     let hash = chain(&prev, &values);
@@ -240,7 +269,7 @@ impl Store {
     pub fn export_audit(&self, out: &mut impl Write) -> Result<u64, Error> {
         let db = self.reader()?;
         let mut statement = db.prepare(&select(""))?;
-        let names: Vec<String> = statement.column_names().into_iter().map(|n| if n == "at" { "at_ms".into() } else { n.into() }).collect();
+        let names: Vec<String> = statement.column_names().map(|n| if n == "at" { "at_ms".into() } else { n.into() }).collect();
         let mut rows = statement.query([])?;
         let mut events = 0;
         while let Some(row) = rows.next()? {

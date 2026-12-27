@@ -5,11 +5,12 @@ mod audit;
 mod db;
 mod error;
 mod files;
+mod meetings;
+mod rights;
 mod tokens;
 mod value;
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
@@ -20,7 +21,9 @@ use rusqlite::{Connection, TransactionBehavior};
 
 pub use audit::{DEFAULT_RETENTION, Interface, Verification};
 pub use error::Error;
-pub use tokens::{ACCESS_LIFETIME, Actor, Refresh, SignIn, Tokens};
+pub use meetings::{CheckedMeeting, Meeting, MeetingFacts, Project, Shared, Status};
+pub use rights::{Administration, Proof, Right, Role};
+pub use tokens::{ACCESS_LIFETIME, Actor, Device, Refresh, SignIn, Tokens};
 pub use value::{FileHash, Id, Time};
 
 use files::Files;
@@ -59,15 +62,17 @@ impl Store {
         private_file(&path)?;
         let mut db = db::connect(&path)?;
         let version = db::version(&db)?;
+        let files = Files::open(dir.join("files"))?;
+        // A new database named no file yet: these belong to one that is gone. They are not swept.
+        if version == 0 && !files.is_empty()? {
+            return Err(Error::Corrupt("there are shared files and no database"));
+        }
         let key = tokens::Key::open(&dir.join("token.key"), version == 0)?;
         db::configure(&db)?;
         db::migrate(&mut db)?;
         let server_id = db.query_row("SELECT server_id FROM server", [], |row| row.get(0))?;
 
-        let files = Files::open(dir.join("files"))?;
-        let used =
-            db.prepare("SELECT file_hash FROM shared_meeting")?.query_map([], |row| row.get(0))?.collect::<Result<HashSet<_>, _>>()?;
-        files.sweep(&used)?;
+        files.sweep(&Self::used_files(&db)?)?;
         File::open(dir)?.sync_all()?;
         Ok(Self { db: Mutex::new(db), database: path, files, key, server_id, _lock: lock })
     }
@@ -78,7 +83,8 @@ impl Store {
     }
 
     /// Runs `work` in one transaction: all of it is kept, or none. What `work` returns reaches the
-    /// caller only once the commit is on disk.
+    /// caller only once the commit is on disk. `work` must not call back into the store: there is
+    /// one connection, and it would wait for itself.
     pub fn transaction<T>(&self, now: Time, work: impl FnOnce(&Tx<'_>) -> Result<T, Error>) -> Result<T, Error> {
         // A panic while the lock was held rolled its transaction back: the connection is sound.
         let mut db = self.db.lock().unwrap_or_else(PoisonError::into_inner);
@@ -87,9 +93,10 @@ impl Store {
         let result = work(&tx);
         let (result, files) = tx.end(result);
         // Committed or rolled back: a file that was written or let go, and that nothing names, goes.
+        // The outcome is decided: a failure here only leaves a file for the next start.
         for hash in files {
-            let used: bool = db.query_row("SELECT EXISTS (SELECT 1 FROM shared_meeting WHERE file_hash = ?1)", [hash], |r| r.get(0))?;
-            if !used {
+            let used = db.query_row("SELECT EXISTS (SELECT 1 FROM shared_meeting WHERE file_hash = ?1)", [hash], |r| r.get(0));
+            if matches!(used, Ok(false)) {
                 self.files.remove(hash);
             }
         }
