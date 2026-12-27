@@ -564,6 +564,7 @@ Project roles (a person's role is the highest of their own grant and their group
 | update, withdraw or move what a person who left had shared | ✗ | ✗ | ✓ | ✗ |
 | remove someone else's meeting otherwise (Q12) | ✗ | ✗ | ✓ | ✗ |
 | update or move someone else's meeting otherwise | ✗ | ✗ | ✗ | ✗ |
+| set or replace the project's template (#105) | ✗ | ✗ | ✓ | ✗ |
 | grant and remove roles, rename the project | | | ✓ | ✓ |
 | archive and reopen the project | | | ✓ | ✗ |
 | delete the project | | | ✓ | only when no owner with an open account is left |
@@ -779,8 +780,12 @@ once in the log, without the address: behind an undeclared proxy, everyone is co
 - Once a person's account is closed, a project owner may update, withdraw and move what they shared;
   `shared_by` does not change.
 - The template of a project (`GET /api/v1/projects/{id}/file`) is a project file with no meeting: the
-  server writes it from the last project file shared, so it writes `.khairan` files too, not only reads
+  server writes it from the last project file an owner shared, so it writes `.khairan` files too, not only reads
   them (section 12).
+- **The template is the owners'** (#105). It holds the project's base context, which the app gives to the AI of
+  everybody who subscribes: instructions, unlike the text of a meeting. A contributor's project file shares its
+  meetings and leaves the template as it is, and the answer says so. A template set or replaced is an event of the
+  project. Test: `contributor_cannot_replace_template`.
 - The team settings are sent in a format no higher than the app asks for (section 8).
 
 ### Upload checks
@@ -807,10 +812,11 @@ A refused file is not stored, not even in part, and the error says which rule re
 
 ### Same meeting recorded by several people
 
-- When a meeting is shared, the server looks in the same project for shared meetings by other
-  people whose span overlaps it, with the app's merge-candidate rule (start to end, overlap
-  measured in whole seconds). When they overlap by **at least half of the shorter one** they are linked
-  (**decided on 2026-12-27**, Q11); below it they are only suggested to those who shared them.
+- When a meeting is shared, the server looks in the same project for the other shared meetings, those of
+  the same person included (two computers may have recorded it, #111), whose span overlaps it, with the
+  app's merge-candidate rule (start to end, overlap measured in whole seconds). When they overlap by **at
+  least half of the shorter one** they are linked (**decided on 2026-12-27**, Q11); below it they are only
+  suggested to those who shared them.
 - Two entries of one project with the **same share id** are the same file, or two versions of it: they
   are always linked, and that link cannot be undone.
 - A link never changes either file. The sync lists the links (`same_as`); what the app does with them
@@ -1367,6 +1373,7 @@ Before any first release this section is reviewed again with the implemented cod
 | A reader | Shares a fetched copy into another project | The app does not send fetched copies, nor what was merged from them. Residual: a forged client, or an export opened elsewhere; the entry and the audit log name who shared it |
 | A reader | Has their own AI agent, a cloud service included, read what colleagues shared | Allowed (#104), and said to whoever shares. Residual: what is shared leaves the company through the agents its members chose, until a setting forbids it |
 | A contributor | Fakes the name of who shared | `shared_by` comes from the authenticated person, never from the file's free-text `sender` |
+| A contributor | Writes instructions for other people's AI, in the project's base context | Only an owner sets the template; the change is an event; the app shows the context before its first use (contract). Residual: an owner can |
 | Meeting text | Prompt injection into the company's AI or an MCP client | Meeting text passed as data with clear boundaries; the AI has no tools and no write access; answers are text only; retrieval limited to the asker's rights, so an injected instruction cannot widen what the AI sees |
 | The web interface | Cross-site scripting from meeting text | Rendering escapes text; Markdown rendered with an allowlist sanitizer; strict Content Security Policy; no third-party scripts |
 | Whoever copies the database alone | Uses the provider's refresh tokens | Encrypted with a key that is not in it, and worth nothing without the client secret. Without the key they are noise |
