@@ -1,0 +1,118 @@
+# Personal data on a khairan-server
+
+For whoever answers for personal data in the company that hosts the server. Orbis and
+`orbis.example` are made up.
+
+**This page informs. It is not legal advice.** Orbis hosts the server and decides what it is used
+for: what the law asks of it is for Orbis to find out. The Khairan project hosts nothing, receives
+nothing and cannot see what the server holds.
+
+It describes what the server does **today**. There is no release yet, and **the app cannot send a
+meeting to the server, or remove one, yet**: what is said of shared meetings is how the server keeps,
+serves and removes one.
+
+## What is stored
+
+Everything is in the server's data directory, on a disk Orbis runs. **Anybody with root on that
+host, or with a backup, can read all of it**, meetings included: encrypting the disk is Orbis's job.
+
+| Data | What exactly | Who sees it through the server | How long | How it goes |
+|---|---|---|---|---|
+| People | For each person who signed in once: the name and e-mail address the identity provider gave, updated at each sign-in; the provider's address and the person's id there; whether they administer or may create projects; when their account was closed | Administrators see the name, address, role and projects of everybody. Members of a project see each other's names. An owner or administrator adding somebody to a project finds them by name or address | **For ever**: nothing deletes a person | Not built |
+| Devices and browser sign-ins | Per computer: « Khairan (macOS) » or « Khairan (Linux) », never the computer's name, when it first and last connected, when it was signed out. Per browser: when it signed in and was last used. Only hashes of the keys that open them | The person, in « Mon compte ». Administrators can sign somebody's devices out, without a list of them | A browser's sign-in ends after 2 hours unused and 12 hours at most, and is removed at a later sign-in. A computer's record is kept as long as its person | Signing out, or closing the account. A computer's record stays |
+| Projects and roles | A project's name, who created it and when; who has which role, given by whom and when; who subscribed to it | Its members; administrators | Until removed | Removing the person from the project; deleting the project |
+| Shared meetings | The file the app sent: summary, decisions, actions, and the transcript only when its sender ticked it. So the names and words of the people in the meeting, **members or not, of Orbis or not**. Beside it: who shared it, into which project, when the meeting started and ended | The members of the project. **An administrator who is not a member does not** | Until removed: nothing deletes one by itself | The person who shared it, or an owner of the project, removes it in the app; or the project is deleted |
+| Audit log | See [below](#the-audit-log) | Administrators; a project's owners for their project | One year unless Orbis sets otherwise | With age only |
+| The server's own log lines | Ids, route names, counts, durations, statuses. No name, address of a person, title or token. A visitor's IP address is held in memory to limit sign-in attempts and is not written | Whoever reads the host's logs | As the host keeps them: the server keeps no file | By the host's log rotation |
+| Backups | A copy of the database and the shared files at a date, without sign-ins | Whoever can read the backup | Until Orbis deletes it | Delete the folder |
+| Copy made before an update | The database as it was, without sign-ins | Whoever can read the data directory | 30 days | By itself |
+
+What a reverse proxy in front of the server logs, IP addresses often included, is the proxy's and
+Orbis's, not the server's.
+
+## Never stored
+
+- **Sound.** Recording and transcription stay on each computer; the server takes text only.
+- **Confidential meetings and projects**: the app does not send them.
+- **Passwords**: people sign in at the identity provider, whose tokens the server does not keep.
+- **The titles of meetings, outside the shared file itself**: neither the database nor the log holds
+  one, so the log of who read what says no title.
+- **IP addresses in the audit log.**
+
+## The audit log
+
+It holds who did what and when: sign-ins and sign-outs, devices signed out, projects and roles,
+meetings shared, updated or removed, **each meeting received by somebody's app**, accounts closed
+and reopened, the administrator role given or taken, restores, downloads of the log. It holds ids
+only: the names are looked up when a page is read.
+
+- It is kept **one year**, unless `[audit] retention_days` in the configuration says otherwise (one
+  day at least). Older events are deleted every day.
+- **Administrators** read and download all of it. **A project's owners** read what concerns their
+  project: who received which meeting, among it.
+- **Nothing counts, ranks or compares people.** It is there for security and to answer who read a
+  meeting. A downloaded file can be turned into anything outside the server: that is Orbis's
+  responsibility.
+- An administrator can ask for everything one person did, for an account thought compromised.
+  **That request is itself written in the log**, with who asked and about whom.
+- Events cannot be edited or removed one by one: each is chained to the one before.
+
+**In many countries an employer must declare a log like this, limit how long it is kept, and tell
+employees about it**, sometimes their representatives too. Find out before opening the server to
+people. The pages show each person a short notice of what is logged at their first sign-in, and
+under « Mon compte »; it does not replace what Orbis has to tell them.
+
+## A request for access
+
+| To find | Where |
+|---|---|
+| The person's record | The « Personnes » page of the administration, or `khairan-server admin list` |
+| Their projects and roles | Each project's page |
+| What they did | The « Journal » page, « Ses actions » on their line. The request is logged |
+| Every event that names them, done by them or about them | `khairan-server audit export`, or the download on the « Journal » page: search the file for their id |
+| Their devices and browsers | Only they see the list, under « Mon compte » |
+
+**Not there**: a single export of everything about one person, and a search for their name **inside
+meetings**. A person named in a meeting somebody else shared can only be found by a member of that
+project reading it.
+
+## A request for erasure
+
+| What can be done | How |
+|---|---|
+| Stop all access | Close the account, on the « Personnes » page. It also ends their sign-ins |
+| Take them out of a project | The project's page |
+| Remove a meeting they shared, or that names them | The person who shared it or an owner of its project, from the app. **No page does it, and an administrator cannot remove one meeting** |
+| Remove a whole project | An owner; an administrator only once no owner is left |
+| Correct a name or address | At the identity provider: the server takes it at the next sign-in |
+
+**What cannot be done**:
+
+- **Erase or anonymise a person's record.** There is no command and no page. The name and address
+  stay, on a closed account too.
+- **Erase somebody from the audit log.** Events leave with age. Lowering `retention_days` removes
+  old events of everybody, at the next daily pass.
+- **Change a shared meeting on the server**, to take one sentence or name out. Its sender shares a
+  corrected version, or it is removed whole.
+
+Editing the database by hand is not supported: it can break the log's chain and the server.
+
+## After a person leaves
+
+Removing somebody at the identity provider stops new sign-ins, **not the app already signed in**,
+which reads until its sign-in ends (`access.sign_in_days`, 7 days by default): **close their
+account**. A closed account keeps its name, address, roles and devices' records, so that it can be
+reopened and the log still says who it was. The meetings they shared stay in their projects, for the
+members, with their name, until an owner removes them.
+
+## What removing does not reach
+
+- **The copies on computers.** The app deletes its copy of a removed meeting, or of a project the
+  person was taken out of, at its next sync. A computer that no longer reaches the server, or that
+  signed out before, keeps it. An export made before is not undone.
+- **Backups**, made before: they still hold what was removed. The server deletes none. Decide how
+  long Orbis keeps them.
+- **A restore** brings back what the backup held: meetings and projects removed since, roles taken
+  away, accounts closed since. Close and remove them again.
+- **The copy made before an update**, for 30 days.
+- **The disk**: a removed file is unlinked and a removed row no longer read, neither is overwritten.

@@ -7,6 +7,7 @@
   import { notice } from '../lib/notice.svelte';
   import { router } from '../lib/router.svelte';
   import { session, signOut } from '../lib/session.svelte';
+  import DataNotice from './DataNotice.svelte';
   import Ended from './Ended.svelte';
 
   let { children }: { children: Snippet } = $props();
@@ -73,6 +74,8 @@
   <main id="content">
     {#if session.ended}<Ended />{/if}
     {#if refused}<p class="note warn" role="alert">{explain(refused)}</p>{/if}
+    <!-- Until the person says they read it, on every page but the one that holds it. -->
+    {#if session.me && !session.me.notice_read && router.path !== '/account'}<DataNotice first />{/if}
     {@render children()}
   </main>
 </div>

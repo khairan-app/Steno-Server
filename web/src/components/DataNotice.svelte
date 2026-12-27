@@ -1,0 +1,63 @@
+<script lang="ts">
+  // What the server keeps about the people who use it, and who sees it. It informs: nothing is
+  // ticked and nothing is agreed to. What it says is checked against docs/data-protection.md.
+  import { t } from '../from-app/i18n.svelte';
+  import { change } from '../lib/api';
+  import { explain, type Failure } from '../lib/failure';
+  import { session } from '../lib/session.svelte';
+
+  /** `first`: shown of itself, until the person says they read it. */
+  let { first = false }: { first?: boolean } = $props();
+
+  let failure = $state<Failure | null>(null);
+
+  async function read() {
+    const answer = await change('POST', '/web/api/me/notice', {});
+    if (!answer.ok) return void (failure = answer.failure);
+    // Before the notice goes with its button: the page's heading takes the focus.
+    document.querySelector<HTMLElement>('main h1')?.focus();
+    if (session.me) session.me = { ...session.me, notice_read: true };
+  }
+</script>
+
+<section class={first ? 'note first' : 'section'} aria-labelledby="data-notice">
+  <h2 id="data-notice">{t('Ce que ce serveur garde et montre')}</h2>
+  <p>
+    {t('Ce que vous partagez est lu par les membres du projet, ceux d’aujourd’hui et ceux ajoutés plus tard ; un administrateur ne le lit que s’il devient membre, et les membres le voient.')}
+    {t('Les personnes qui s’occupent de la machine du serveur peuvent accéder aux fichiers.')}
+  </p>
+  <p>
+    {t('Chaque réunion reçue par une application est notée dans un journal, avec les connexions et les changements de droits : les administrateurs le lisent, et les propriétaires d’un projet ce qui concerne le leur.')}
+    {t('Ce journal est gardé un an, sauf si votre entreprise a réglé une autre durée.')}
+  </p>
+  <p>
+    {t('Une réunion que vous avez partagée se retire depuis l’application Khairan ; les propriétaires du projet peuvent aussi la retirer.')}
+    {t('À la synchronisation suivante, l’application de chacun supprime alors sa copie, mais pas sur un ordinateur qui ne se connecte plus au serveur, ni dans un fichier déjà exporté.')}
+  </p>
+  {#if first}
+    <div class="end">
+      <button type="button" class="btn primary" onclick={read}>{t('J’ai lu')}</button>
+      <span class="quiet">{t('Vous pourrez relire ceci dans « Mon compte ».')}</span>
+    </div>
+    {#if failure && failure.kind !== 'signed-out'}<p class="problem" role="alert">{explain(failure)}</p>{/if}
+  {/if}
+</section>
+
+<style>
+  .first {
+    display: grid;
+    margin: 0 0 24px;
+    max-width: 68ch;
+  }
+  .section > p,
+  p {
+    margin: 0 0 8px;
+    text-wrap: pretty;
+  }
+  .end {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+  }
+</style>

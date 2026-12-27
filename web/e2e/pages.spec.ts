@@ -398,3 +398,30 @@ test('opening an account again reads in English, and on a phone', async ({ brows
   await expect(page.getByRole('status').filter({ hasText: 'The account was reopened.' })).toBeVisible();
   await context.close();
 });
+
+test('the notice is shown at the first sign-in until it is read, and stays under the account', async ({ page }) => {
+  const notice = page.getByRole('region', { name: 'Ce que ce serveur garde et montre' });
+  for (const [colorScheme, width] of [['light', 1280], ['dark', 390]] as const) {
+    await page.emulateMedia({ colorScheme });
+    await page.setViewportSize({ width, height: 844 });
+    await signIn(page, 'nadia');
+    await expect(notice).toBeVisible();
+    await checked(page, width);
+    // Informs, and asks for no consent.
+    await expect(notice.getByRole('checkbox')).toHaveCount(0);
+    await page.context().clearCookies();
+  }
+
+  await signIn(page, 'nadia');
+  await notice.getByRole('button', { name: 'J’ai lu' }).click();
+  await expect(notice).toHaveCount(0);
+  await expect(heading(page)).toBeFocused();
+  await page.reload();
+  await expect(heading(page)).toHaveText('Mes projets');
+  await expect(notice).toHaveCount(0);
+
+  await page.goto('/account');
+  await expect(notice).toBeVisible();
+  await expect(notice.getByRole('button')).toHaveCount(0);
+  await checked(page, 390);
+});

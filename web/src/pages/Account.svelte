@@ -1,4 +1,5 @@
 <script lang="ts">
+  import DataNotice from '../components/DataNotice.svelte';
   import Dialog from '../components/Dialog.svelte';
   import Problem from '../components/Problem.svelte';
   import { t } from '../from-app/i18n.svelte';
@@ -91,6 +92,8 @@
     {/if}
   </section>
 {/if}
+
+<DataNotice />
 
 <section class="section" aria-labelledby="display">
   <h2 id="display">{t('Affichage')}</h2>

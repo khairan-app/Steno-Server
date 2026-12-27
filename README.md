@@ -10,7 +10,8 @@ computer, and nothing goes through us.
 > (`khairan-server serve --config <file>`), signs the app and a browser in with the company's
 > identity provider, answers the app's reads, has web pages for projects, their members and its
 > administration, and can be backed up and restored. Nobody can share a meeting yet.
-> [`docs/operating.md`](docs/operating.md) says how to install and run it.
+> [`docs/operating.md`](docs/operating.md) says how to install and run it, and
+> [`docs/data-protection.md`](docs/data-protection.md) what personal data it then holds.
 
 ## What it is
 

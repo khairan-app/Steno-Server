@@ -116,6 +116,9 @@ needs, stay in memory. Names come from outside and are shown as text only.
 
 ### What the operator is responsible for
 
+What personal data the server holds, for how long and how it is erased is in
+[`docs/data-protection.md`](docs/data-protection.md).
+
 The company that hosts the server is responsible for the host, its disk encryption and backups,
 TLS in front of the server or its certificate, the identity provider's configuration, who can write
 the configuration file, and applying updates.

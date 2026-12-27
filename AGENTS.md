@@ -169,6 +169,8 @@ Do not settle these in code, in a pull request or in documentation. Write them u
   code or their hashes, is emptied from every copy of the database. A test fails until it is listed.
 - **A new write into a project** asks `Proof::takes_new` in its transaction, after the role: an
   archived project takes nothing new (a move into a project too, when it is written).
+- **What the server keeps about a person, or who sees it,** is said in `docs/data-protection.md` and in
+  the pages' notice (`web/src/components/DataNotice.svelte`): change them in the same pull request.
 - **A new table that belongs to a project** is deleted in `delete_project` (`lifecycle.rs`).
 - **A page's query of the audit log** goes through an index, never along the log, which grows with
   every file fetched. Each index of the pages is `(x, action, at)` and a page asks action by action
