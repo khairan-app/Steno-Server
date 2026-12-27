@@ -878,7 +878,8 @@ async fn all_people(State(web): State<Arc<Web>>, Extension(actor): Extension<Act
         .iter()
         .map(|p| {
             json!({ "id": p.id.to_string(), "name": p.name, "email": p.email,
-                    "role": if p.administrator { "admin" } else { "member" }, "closed": p.closed, "projects": p.projects })
+                    "role": if p.administrator { "admin" } else { "member" }, "closed": p.closed, "projects": p.projects,
+                    "computers": p.computers, "browsers": p.browsers, "last_sign_in": p.last_sign_in, "groups": p.groups })
         })
         .collect();
     Ok(ok(&json!({ "people": people })))

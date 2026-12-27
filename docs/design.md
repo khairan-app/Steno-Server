@@ -412,6 +412,7 @@ looked for being few and among the oldest:
 | A page of one's own part, for somebody with 50,000 events of their own and 1,000 about them | 2 ms (#117) |
 | A page of the 2,000 meetings one shared, and who received one that is read a lot | under 1 ms |
 | Downloading those 51,000 events | 1.9 s without HTTP; reads meanwhile take 32 ms at the 99th percentile, 38 ms at worst, on a machine that was busy with other things |
+| « Personnes » for 5,000 people with 3 computers each, 50 groups of which each is in 3, 260,000 sign-ins | 37 ms, on a machine that was busy with other things (#72) |
 
 A page holds the writing connection; verifying and downloading use the read-only one. The pages have
 four indexes of their own, and they cost: the database of that million events is 510 MB with them and
@@ -1317,6 +1318,19 @@ is its design language and its building blocks, not its screens.
 - **Administration**, shown to administrators only: people (close an account, open it again, sign out its devices),
   projects (counts, never content), groups, the rules and the log. A project one is not a member of can be
   managed there, and joining it is seen by its owners.
+- **« Personnes »** (#72) says of each person, beside their role: the day of their last sign-in (from an app
+  or a browser, as the audit log holds it), how many computers and browsers are signed in now (the rule of
+  « Mon compte »), and their groups, among those an administrator chose. It sorts by name, by the oldest
+  sign-in, or with those signed in first. « Déconnecter les appareils » is offered only when something is
+  signed in, and says how many. A closed account shows no computer, browser or group; an erased name, nothing
+  more.
+  **No hour and no « last activity »**, on purpose: the page answers who no longer comes and whose access is
+  still open, and must not become a way to watch when somebody works. So a fetch or a page read moves
+  nothing, and somebody who stays signed in may have a day as old as a sign-in may last. The day is UTC's.
+  It is read from the log: when the log holds no sign-in (older than it is kept, or made after the backup
+  that was restored), the page says so and gives no date. After a restore, a day can also be older than the
+  last sign-in that really happened. The audit log itself, which administrators read, still has the time of
+  each sign-in.
 - **« Règles »** (#74) says, in sentences and with its key of the configuration, every rule the server runs
   with, and shows the team settings as the apps receive them. It is **read only**: a rule is changed in the
   configuration file, which whoever runs the server keeps, and the pages hold no editor of the team settings

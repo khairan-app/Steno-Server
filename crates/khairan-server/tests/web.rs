@@ -9,7 +9,7 @@ mod provider;
 #[path = "common/world.rs"]
 mod world;
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use khairan_server_store::{Actor, CheckedMeeting, Id, MeetingFacts, Right, Role, SignIn, Time};
 use provider::NOW;
@@ -684,7 +684,8 @@ async fn administrators_alone_see_everybody_and_close_accounts() {
     assert_eq!(listed["people"].as_array().unwrap().len(), 5);
     assert_eq!(
         listed["people"][4],
-        json!({ "id": zoe.id, "name": "Zoe", "email": "zoe@orbis.example", "role": "admin", "closed": false, "projects": 0 })
+        json!({ "id": zoe.id, "name": "Zoe", "email": "zoe@orbis.example", "role": "admin", "closed": false, "projects": 0,
+                "computers": 0, "browsers": 1, "groups": [], "last_sign_in": today(&world) })
     );
     let projects = zoe.get("/web/api/admin/projects").await.json();
     assert_eq!(
@@ -1065,7 +1066,7 @@ async fn what_an_administrator_reads_in_the_log_opens_nothing() {
             project_creator: false,
             groups: &[],
         };
-        store.sign_in(Time::now(), &who, std::time::Duration::from_secs(3600))
+        store.sign_in(Time::now(), &who, Duration::from_secs(3600))
     });
     let token = signed_in.await.unwrap().1.access_token;
     assert!(zoe.get("/web/api/me").await.body.contains("\"admin\""));
@@ -1215,7 +1216,7 @@ async fn a_download_that_waits_holds_up_nobody_and_one_that_is_cut_shows_it() {
 
     // Retention passes what was not sent yet: the download ends, and not as a whole one does.
     let later = Time::from_millis(world.now().millis() + 500 * 24 * 3600 * 1000);
-    world.data.run(move |store| store.prune_audit(later, std::time::Duration::from_secs(24 * 3600))).await.unwrap();
+    world.data.run(move |store| store.prune_audit(later, Duration::from_secs(24 * 3600))).await.unwrap();
     let mut rest = Vec::new();
     let _ = slow.read_to_end(&mut rest).await;
     let rest = String::from_utf8_lossy(&rest);
@@ -1816,6 +1817,120 @@ async fn a_withdrawal_from_the_pages_asks_for_the_session_the_token_and_a_place_
     assert_eq!(logged(&world, "meeting_withdrawn").await, 0);
 }
 
+/// What « Personnes » says of each person by their id, and no more: an hour anywhere fails here.
+async fn listed(by: &Browser<'_>, person: &str) -> Value {
+    let answer = by.get("/web/api/admin/people").await;
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    let people = answer.json()["people"].as_array().unwrap().clone();
+    for one in &people {
+        let mut keys: Vec<&str> = one.as_object().unwrap().keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        let known = ["browsers", "closed", "computers", "email", "groups", "id", "last_sign_in", "name", "projects", "role"];
+        assert_eq!(keys, known, "{one}");
+        if let Some(day) = one["last_sign_in"].as_str() {
+            assert!(day.len() == 10 && !day.contains(['T', ':']), "{one}");
+        }
+    }
+    people.into_iter().find(|p| p["id"] == person).unwrap()
+}
+
+/// Computers, browsers, and the day of the last sign-in.
+async fn signed(by: &Browser<'_>, person: &str) -> (u64, u64, Value) {
+    let one = listed(by, person).await;
+    (one["computers"].as_u64().unwrap(), one["browsers"].as_u64().unwrap(), one["last_sign_in"].clone())
+}
+
+fn today(world: &World) -> Value {
+    json!(world.now().rfc3339()[..10])
+}
+
+/// A world whose clock is the system's, which the app's sign-in reads.
+async fn todays_world() -> World {
+    let world = world_with(Setup { access: ADMINS, ..USUAL }).await;
+    world.pass(SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs().saturating_sub(NOW));
+    world
+}
+
+#[tokio::test]
+async fn the_people_show_what_is_signed_in_now_and_the_day_of_the_last_sign_in() {
+    let world = todays_world().await;
+    world.who("s-ada", "Ada", &[]);
+    let (access, _) = world.sign_in().await;
+    let signed_in_on = today(&world);
+    let zoe = world.browser("s-zoe", "Zoe", &["khairan-admins"]).await;
+    let ada = world.browser("s-ada", "Ada", &[]).await;
+    let again = world.browser("s-ada", "Ada", &[]).await;
+    assert_eq!(signed(&zoe, &ada.id).await, (1, 2, signed_in_on.clone()));
+    assert_eq!(signed(&zoe, &zoe.id).await, (0, 1, signed_in_on.clone()));
+    assert_eq!(code(&ada.get("/web/api/admin/people").await), (403, "forbidden".to_owned()));
+
+    // A sign-out, then the other browser left for two hours. The computer stays.
+    assert_eq!(again.post("/web/api/sign-out", json!({})).await.status, 204);
+    assert_eq!(signed(&zoe, &ada.id).await, (1, 1, signed_in_on.clone()));
+    // Zoe stays busy and nobody signs in, which would delete the idle session.
+    world.pass(3600);
+    assert_eq!(zoe.get("/web/api/me").await.status, 200);
+    world.pass(3600);
+    assert_eq!(signed(&zoe, &ada.id).await, (1, 0, signed_in_on.clone()));
+
+    // A computer's sign-in ends after seven days, and no day passes for it.
+    world.pass(8 * 86_400);
+    let zoe = world.browser("s-zoe", "Zoe", &["khairan-admins"]).await;
+    assert_eq!(signed(&zoe, &ada.id).await, (0, 0, signed_in_on));
+    let ada = world.browser("s-ada", "Ada", &[]).await;
+    assert_eq!(signed(&zoe, &ada.id).await, (0, 1, today(&world)));
+    assert!(!world.opens(&access).await);
+
+    // What somebody does is no sign-in: signed in before midnight, working after it, the day stays.
+    let to_midnight = 86_400 - u64::try_from(world.now().millis() / 1000 % 86_400).unwrap();
+    world.pass(to_midnight + 86_400 - 1800);
+    let ada = world.browser("s-ada", "Ada", &[]).await;
+    let signed_in_on = today(&world);
+    world.pass(3600);
+    ada.project("Sifaka").await;
+    let zoe = world.browser("s-zoe", "Zoe", &["khairan-admins"]).await;
+    assert_ne!(today(&world), signed_in_on);
+    assert_eq!(signed(&zoe, &ada.id).await, (0, 1, signed_in_on));
+
+    // Older than the log: no date, rather than a wrong one.
+    let later = Time::from_millis(world.now().millis() + 2 * 86_400_000);
+    world.data.run(move |store| store.prune_audit(later, Duration::from_secs(86_400))).await.unwrap();
+    assert_eq!(signed(&zoe, &ada.id).await, (0, 1, Value::Null));
+}
+
+#[tokio::test]
+async fn signing_devices_out_and_closing_leave_nothing_connected() {
+    let world = todays_world().await;
+    let zoe = world.browser("s-zoe", "Zoe", &["khairan-admins"]).await;
+    let engineers = chosen(&zoe, "orbis-engineers", "Engineers").await;
+    assert!(!engineers.is_empty());
+    chosen(&zoe, "orbis-design", "Design").await;
+    world.who("s-ada", "Ada", &["orbis-engineers"]);
+    world.sign_in().await;
+    let ada = world.browser("s-ada", "Ada", &["orbis-design", "orbis-engineers", "orbis-unchosen"]).await;
+    // By the administrator's names, and only the groups they chose.
+    assert_eq!(listed(&zoe, &ada.id).await["groups"], json!(["Design", "Engineers"]));
+    assert_eq!(listed(&zoe, &zoe.id).await["groups"], json!([]));
+
+    let of = |what: &str| format!("/web/api/admin/people/{}/{what}", ada.id);
+    assert_eq!(signed(&zoe, &ada.id).await, (1, 1, today(&world)));
+    assert_eq!(zoe.post(&of("revoke-devices"), json!({})).await.status, 204);
+    assert_eq!(signed(&zoe, &ada.id).await, (0, 0, today(&world)));
+
+    // Closed: nothing connected, though no computer was revoked, and no group. The day stays.
+    world.sign_in().await;
+    assert_eq!(signed(&zoe, &ada.id).await, (1, 0, today(&world)));
+    assert_eq!(zoe.post(&of("close"), json!({})).await.status, 204);
+    assert_eq!(signed(&zoe, &ada.id).await, (0, 0, today(&world)));
+    assert_eq!(listed(&zoe, &ada.id).await["groups"], json!([]));
+
+    // Erased: what the page showed before this, and nothing new.
+    assert_eq!(zoe.post(&of("erase"), json!({})).await.status, 204);
+    let erased = listed(&zoe, &ada.id).await;
+    assert_eq!(signed(&zoe, &ada.id).await, (0, 0, Value::Null));
+    assert_eq!((&erased["name"], &erased["groups"]), (&Value::Null, &json!([])), "{erased}");
+}
+
 /// Each person is told what they hold themselves, who may share what the project holds, and an
 /// administrator what each project holds. What another person holds is told to nobody, and nothing
 /// is said of a limit that is not set.
@@ -1836,7 +1951,7 @@ async fn what_is_held_of_a_limit_is_said_to_those_it_concerns_and_only_of_a_limi
             project_creator: false,
             groups: &[],
         };
-        let (_, tokens) = store.sign_in(Time::now(), &who, std::time::Duration::from_secs(3600))?;
+        let (_, tokens) = store.sign_in(Time::now(), &who, Duration::from_secs(3600))?;
         let actor = store.authenticate(Time::now(), &tokens.access_token)?;
         assert_eq!(actor.person.to_string(), author);
         let facts = MeetingFacts { share_id: Id::random()?, exported_at: at, transcript: false, started_at: None, ended_at: None };

@@ -9,6 +9,8 @@ use rusqlite::{OptionalExtension, Row, params};
 use crate::audit::{Action, Record};
 use crate::db::history_actions;
 use crate::rights::project_name;
+use crate::sessions::{SESSION_IDLE, open_session};
+use crate::tokens::signed_in_device;
 use crate::value::Time;
 use crate::{Administration, Error, Id, Proof, Right, Role, Tx};
 
@@ -102,6 +104,24 @@ pub struct History {
     pub next: Option<i64>,
 }
 
+/// Everybody, with what is signed in and the day of the last sign-in, in one query: each of those
+/// is an index's work for one person. `?1` is now, `?2` the time before which a session is idle.
+/// A closed account has nothing signed in, whatever its computers' rows say, and an erased name
+/// has no sign-in shown.
+const PEOPLE: &str = concat!(
+    "SELECT p.id, iif(p.erased_at IS NULL, p.name, NULL), p.email, p.server_role <> 'member', p.closed_at IS NOT NULL,
+       (SELECT count(DISTINCT r.project_id) FROM project_role r WHERE r.person_id = p.id),
+       CASE WHEN p.closed_at IS NULL THEN (SELECT count(*) FROM device d WHERE d.person_id = p.id AND ",
+    signed_in_device!("?1"),
+    ") ELSE 0 END,
+       CASE WHEN p.closed_at IS NULL THEN (SELECT count(*) FROM session s WHERE s.person_id = p.id AND ",
+    open_session!("?1", "?2"),
+    ") ELSE 0 END,
+       CASE WHEN p.erased_at IS NULL THEN
+         (SELECT max(e.at) FROM audit_event e WHERE e.actor = p.id AND e.action = 'signed_in') END
+     FROM person p ORDER BY p.erased_at IS NOT NULL, p.name, p.id"
+);
+
 /// A person, as an administrator lists them.
 pub struct AdminPerson {
     pub id: Id,
@@ -112,6 +132,14 @@ pub struct AdminPerson {
     pub closed: bool,
     /// How many projects they have a role on, closed or not.
     pub projects: u32,
+    /// Computers and browsers signed in now.
+    pub computers: u32,
+    pub browsers: u32,
+    /// The day of their last sign-in, in UTC, as `2026-03-03`: never an hour. `None` when the log
+    /// holds none.
+    pub last_sign_in: Option<String>,
+    /// The names of the chosen groups they are in. None for a closed account.
+    pub groups: Vec<String>,
 }
 
 /// A project, as an administrator lists it: its name and counts.
@@ -334,13 +362,30 @@ impl Administration<'_> {
 
     /// Everybody who ever signed in, those without a name any more last.
     pub fn people(&self) -> Result<Vec<AdminPerson>, Error> {
-        let sql = "SELECT p.id, iif(p.erased_at IS NULL, p.name, NULL), p.email, p.server_role <> 'member', p.closed_at IS NOT NULL,
-                     (SELECT count(DISTINCT r.project_id) FROM project_role r WHERE r.person_id = p.id)
-                   FROM person p ORDER BY p.erased_at IS NOT NULL, p.name, p.id";
+        let mut groups: HashMap<Id, Vec<String>> = HashMap::new();
+        // An erased name has no membership left; a closed account keeps its own, not shown.
+        let sql = "SELECT m.person_id, d.name FROM group_member m JOIN directory_group d ON d.id = m.group_id
+                   JOIN person p ON p.id = m.person_id WHERE p.closed_at IS NULL ORDER BY d.name, d.id";
         let mut statement = self.tx.db.prepare(sql)?;
-        let people = statement.query_map([], |r| {
-            let (id, name, email) = (r.get(0)?, r.get(1)?, r.get(2)?);
-            Ok(AdminPerson { id, name, email, administrator: r.get(3)?, closed: r.get(4)?, projects: r.get(5)? })
+        for row in statement.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))? {
+            let (person, group) = row?;
+            groups.entry(person).or_default().push(group);
+        }
+        let mut statement = self.tx.db.prepare(PEOPLE)?;
+        let people = statement.query_map(params![self.tx.now, self.tx.now.minus(SESSION_IDLE)], |r| {
+            let id: Id = r.get(0)?;
+            Ok(AdminPerson {
+                id,
+                name: r.get(1)?,
+                email: r.get(2)?,
+                administrator: r.get(3)?,
+                closed: r.get(4)?,
+                projects: r.get(5)?,
+                computers: r.get(6)?,
+                browsers: r.get(7)?,
+                last_sign_in: r.get::<_, Option<Time>>(8)?.map(Time::day),
+                groups: groups.remove(&id).unwrap_or_default(),
+            })
         })?;
         Ok(people.collect::<Result<_, _>>()?)
     }
@@ -378,6 +423,23 @@ mod tests {
     use rusqlite::Connection;
 
     use super::*;
+
+    /// The list holds the only connection while it is made, for everybody at once: what is signed in
+    /// and the last sign-in cost each person a look in an index, never a table or the log read through.
+    #[test]
+    fn the_list_of_people_goes_to_each_persons_own_rows() {
+        let mut db = Connection::open_in_memory().unwrap();
+        crate::db::migrate(&mut db).unwrap();
+        let mut statement = db.prepare(&format!("EXPLAIN QUERY PLAN {PEOPLE}")).unwrap();
+        let plan: Vec<String> = statement.query_map(params![1, 2], |r| r.get(3)).unwrap().collect::<Result<_, _>>().unwrap();
+        for index in ["device_person", "session_person", "audit_event_actor (actor=? AND action=?)"] {
+            assert!(plan.iter().any(|step| step.contains(index)), "{plan:?}");
+        }
+        // The count of projects builds the view of roles once for everybody; no sign-in is read through.
+        for table in ["d", "t", "s", "e"] {
+            assert!(!plan.iter().any(|step| step.starts_with(&format!("SCAN {table}"))), "{plan:?}");
+        }
+    }
 
     /// The log grows with every file fetched, and a page is read while holding the only connection:
     /// it goes through the index of the history's own actions. SQLite uses a partial index only when

@@ -468,6 +468,73 @@ fn how_long_a_group_of_five_thousand_takes() {
     timed("the role is taken away", &|tx| tx.authorize(&admin, world.project, Right::Manage)?.remove_group_role(group));
 }
 
+/// « Personnes » for 5,000 people with 3 computers each, 50 groups of which each is in 3, and a year
+/// of weekly sign-ins in the log (260,000 events).
+#[test]
+#[ignore = "a measure, run by hand in a release build"]
+fn how_long_the_administration_takes_to_list_five_thousand_people() {
+    let world = world(100);
+    let admin = world.owner;
+    let operator = Operator::open(&world.root.0.join("data")).unwrap();
+    operator.bootstrap_administrator(Time::now(), admin.person).unwrap();
+    let groups: Vec<Id> = (0..50)
+        .map(|n| {
+            let add = |tx: &Tx<'_>| tx.administrator(&admin)?.add_group(&format!("orbis-{n}"), &format!("Team {n:02}"));
+            world.store.transaction(Time::now(), add).unwrap()
+        })
+        .collect();
+    let now = Time::now();
+    world
+        .store
+        .transaction(now, |tx| {
+            let people = (0..5000)
+                .map(|n| {
+                    let person = Id::random()?;
+                    tx.db.execute(
+                        "INSERT INTO person (id, issuer, subject, name) VALUES (?1, 'https://id.orbis.example', ?2, ?2)",
+                        rusqlite::params![person, format!("member-{n}")],
+                    )?;
+                    for g in 0..3 {
+                        tx.db.execute("INSERT INTO group_member (person_id, group_id) VALUES (?1, ?2)", [person, groups[(n + g) % 50]])?;
+                    }
+                    let mut computers = Vec::new();
+                    for _ in 0..3 {
+                        let device = Id::random()?;
+                        tx.db.execute(
+                            "INSERT INTO device (id, person_id, name, created_at, last_seen_at, word_at, asked_at)
+                             VALUES (?1, ?2, 'Khairan', ?3, ?3, ?3, ?3)",
+                            rusqlite::params![device, person, now],
+                        )?;
+                        tx.db.execute(
+                            "INSERT INTO token (device_id, kind, hash, expires_at) VALUES (?1, 'refresh', randomblob(32), ?2)",
+                            rusqlite::params![device, now.plus(Duration::from_secs(3600))],
+                        )?;
+                        computers.push(device);
+                    }
+                    Ok((person, computers[0]))
+                })
+                .collect::<Result<Vec<_>, Error>>()?;
+            tx.change(|| {
+                for _week in 0..52 {
+                    for &(person, device) in &people {
+                        tx.record(&Record::by(Action::SignedIn, &Actor::app(person, device)))?;
+                    }
+                }
+                Ok(())
+            })
+        })
+        .unwrap();
+    let mut taken: Vec<Duration> = (0..21)
+        .map(|_| {
+            let start = Instant::now();
+            world.store.transaction(Time::now(), |tx| tx.administrator(&admin)?.people().map(drop)).unwrap();
+            start.elapsed()
+        })
+        .collect();
+    taken.sort_unstable();
+    println!("people: median {:?}, slowest {:?}", at(&taken, 50), taken[taken.len() - 1]);
+}
+
 /// Makes, in `KHAIRAN_COMPANY`, a year of a made-up company of `KHAIRAN_PEOPLE` people, for
 /// `crates/khairan-server/tests/sizing.rs` to serve: teams of 10, a project each, 200 meetings shared
 /// by each person, and each meeting received by the 10 of its team. The files are a few bytes: what

@@ -378,6 +378,7 @@ test('a closed account is opened again, and the person finds their projects', as
   await dialog.getByRole('button', { name: 'Rouvrir le compte' }).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(row).not.toContainText('Compte fermé');
+  await expect(row).toBeFocused();
 
   // And closing says who can undo it.
   await row.getByRole('button', { name: 'Fermer le compte d’Emma Leroy' }).click();

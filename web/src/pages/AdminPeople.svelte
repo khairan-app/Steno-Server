@@ -11,25 +11,18 @@
   import { matches } from '../lib/filter';
   import { lookup } from '../lib/lookup.svelte';
   import { announce } from '../lib/notice.svelte';
+  import { about, connected, isConnected, ordered, type Order, type Person } from '../lib/people';
   import { nameOf } from '../lib/projects';
   import { Remote } from '../lib/remote.svelte';
   import { navigate } from '../lib/router.svelte';
   import { session } from '../lib/session.svelte';
 
-  interface Person {
-    id: string;
-    name: string | null;
-    email: string | null;
-    role: 'member' | 'admin';
-    closed: boolean;
-    projects: number;
-  }
-
   const list = new Remote<{ people: Person[] }>('/web/api/admin/people');
   let typed = $state('');
   let shown = $state(100);
+  let order = $state<Order>('name');
   let opened = $state<Record<string, boolean>>({});
-  const found = $derived((list.data?.people ?? []).filter((p) => matches(typed, nameOf(p), p.email)));
+  const found = $derived(ordered((list.data?.people ?? []).filter((p) => matches(typed, nameOf(p), p.email)), order));
 
   type What = 'close' | 'reopen' | 'revoke-devices';
   let asked = $state<{ what: What; person: Person } | null>(null);
@@ -46,7 +39,16 @@
     };
     announce(done[asked.what]);
     await list.load();
+    const { person } = asked;
     asked = null;
+    // The button that asked is gone with what it changed: back on the line.
+    await focusLine(person);
+  }
+
+  async function focusLine({ id }: Person) {
+    await tick();
+    // A frame later: WebKit may refuse the focus just after a dialog, and this is the last word on it.
+    requestAnimationFrame(() => document.getElementById(`person-${id}`)?.focus());
   }
 
   let leaver = $state<{ what: 'erase' | 'withdraw'; person: Person } | null>(null);
@@ -57,10 +59,7 @@
     const { what, person } = leaver;
     await list.load();
     leaver = null;
-    if (what !== 'erase') return;
-    await tick();
-    // A frame later: WebKit may refuse the focus just after a dialog, and this is the last word on it.
-    requestAnimationFrame(() => document.getElementById(`person-${person.id}`)?.focus());
+    if (what === 'erase') await focusLine(person);
   }
 
   /** The log's page asks before it shows them. */
@@ -84,6 +83,14 @@
 {:else}
   <div class="filter">
     <input class="input" type="search" aria-label={t('Filtrer les personnes')} placeholder={t('Filtrer les personnes')} bind:value={typed} oninput={() => (shown = 100)} />
+    <label class="sort">
+      {t('Tri')}
+      <select class="input" bind:value={order} onchange={() => (shown = 100)}>
+        <option value="name">{t('Par nom')}</option>
+        <option value="oldest">{t('Connexion la plus ancienne d’abord')}</option>
+        <option value="connected">{t('Connectés d’abord')}</option>
+      </select>
+    </label>
     <span class="quiet" role="status">{tn(found.length, '{n} personne', '{n} personnes')}</span>
   </div>
   {#if found.length === 0}
@@ -101,6 +108,7 @@
               {#if person.closed}<span class="badge warn">{t('Compte fermé')}</span>{/if}
             </span>
             <div class="meta">{person.name === null ? person.id : person.email || t('Sans adresse')}</div>
+            {#if person.name !== null}<div class="meta about">{about(person)}</div>{/if}
           </div>
           <div class="does">
             {#if person.name !== null}
@@ -110,7 +118,9 @@
                 <button type="button" class="btn sm" aria-label={t('Rouvrir le compte de {name}', { name })} onclick={() => ask('reopen', person)}>{t('Rouvrir le compte')}</button>
                 <button type="button" class="btn sm danger" aria-label={t('Effacer son nom : {name}', { name })} onclick={() => (leaver = { what: 'erase', person })}>{t('Effacer son nom…')}</button>
               {:else if person.id !== session.me?.id}
-                <button type="button" class="btn sm" aria-label={t('Déconnecter les appareils de {name}', { name })} onclick={() => ask('revoke-devices', person)}>{t('Déconnecter les appareils')}</button>
+                {#if isConnected(person)}
+                  <button type="button" class="btn sm" aria-label={t('Déconnecter les appareils de {name}', { name })} onclick={() => ask('revoke-devices', person)}>{t('Déconnecter les appareils')}</button>
+                {/if}
                 <button type="button" class="btn sm danger" aria-label={t('Fermer le compte de {name}', { name })} onclick={() => ask('close', person)}>{t('Fermer le compte')}</button>
               {/if}
             {/if}
@@ -156,6 +166,7 @@
         <p>{t('Cette page ne rend pas le rôle d’administrateur : il revient avec le groupe de l’annuaire, ou l’opérateur du serveur le redonne.')}</p>
       {/if}
     {:else}
+      <p>{t('Seront déconnectés : {list}.', { list: connected(person) })}</p>
       <p>{t('Ses applications et ses navigateurs devront se connecter à nouveau. Rien n’est supprimé sur ses ordinateurs.')}</p>
     {/if}
   </Dialog>
