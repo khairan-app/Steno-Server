@@ -31,11 +31,17 @@ async fn an_app_signs_in_refreshes_and_signs_out() {
     }
 
     let callback = world.through_provider(&started).await;
-    let back = world.get(&callback, &[("Cookie", started.cookie().unwrap())]).await;
+    let asked = world.get(&callback, &[("Cookie", started.cookie().unwrap())]).await;
+    assert!(asked.set_cookie(COOKIE).unwrap().contains("Max-Age=0"));
+    let kept = asked.set_cookie(CONSENT).unwrap();
+    for attribute in ["; Path=/", "; Secure", "; HttpOnly", "; SameSite=Lax", "; Max-Age=300"] {
+        assert!(kept.contains(attribute), "{kept}");
+    }
+    assert!(asked.body.is_empty());
+    let back = world.press(&Consent::of(&asked), "allow").await;
     assert_eq!(back.status, 303, "{}", back.body);
     assert!(back.header("location").unwrap().starts_with(&format!("{REDIRECT}?")));
     assert_eq!(back.sent("state").as_deref(), Some(STATE));
-    assert!(back.header("set-cookie").unwrap().contains("Max-Age=0"));
     assert!(back.body.is_empty());
     // Nobody is recorded until the app has shown its verifier.
     assert_eq!(world.people_signed_in().await, 0);
@@ -284,8 +290,11 @@ async fn a_closed_account_is_said_to_its_refresh_token_as_the_contract_says() {
         json!({ "error": "invalid_grant", "account": "closed", "server_id": world.server_id,
                 "person_id": actor.person.to_string() })
     );
-    // And she cannot sign in again.
-    world.exchange(&world.code().await).await.assert_oauth(400, "invalid_grant");
+    // And she cannot sign in again: the app is told at her press, and gets no code.
+    let started = world.authorize(&[]).await;
+    let callback = world.through_provider(&started).await;
+    let answer = world.finish(&callback, &[("Cookie", started.cookie().unwrap())]).await;
+    assert_eq!((answer.sent("error").as_deref(), answer.sent("code")), (Some("access_denied"), None), "{}", answer.head);
 }
 
 #[tokio::test]
@@ -376,7 +385,7 @@ async fn an_office_behind_one_address_signs_in_within_two_minutes() {
     for (person, trip) in started.iter().enumerate() {
         world.fake.behave(|b| b.claim_changes["sub"] = json!(format!("person-{person}")));
         let callback = world.through_provider(trip).await;
-        let back = world.get(&callback, &[("Cookie", trip.cookie().unwrap()), office[0]]).await;
+        let back = world.finish(&callback, &[("Cookie", trip.cookie().unwrap()), office[0]]).await;
         let code = back.sent("code").unwrap_or_else(|| panic!("person {person}: {}", back.head));
         let tokens = world.post("/oauth/token", &exchange_of(&code), &office).await;
         assert_eq!(tokens.status, 200, "person {person}: {}", tokens.body);
@@ -495,7 +504,9 @@ async fn the_log_holds_no_secret_and_nothing_of_a_person() {
     let callback = world.through_provider(&started).await;
     let cookie = started.cookie().unwrap().to_owned();
     world.get(&callback, &[]).await;
-    let back = world.get(&callback, &[("Cookie", &cookie)]).await;
+    let asked = Consent::of(&world.get(&callback, &[("Cookie", &cookie)]).await);
+    world.get(&asked.page(), &[("Cookie", &asked.cookie)]).await;
+    let back = world.press(&asked, "allow").await;
     let code = back.sent("code").unwrap();
     let (access, refresh) = pair(&world.exchange(&code).await);
     let (next_access, next_refresh) = pair(&world.refresh(&refresh, &[]).await);
@@ -526,6 +537,8 @@ async fn the_log_holds_no_secret_and_nothing_of_a_person() {
         "lea.martin",
         "7f3a",
         "49152",
+        &asked.request,
+        asked.cookie.split_once('=').unwrap().1,
         SECRET,
     ];
     for secret in secrets {

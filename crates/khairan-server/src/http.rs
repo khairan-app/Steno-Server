@@ -49,6 +49,15 @@ const PAGE_POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'sel
 pub use crate::log::{Line, Log};
 use crate::metrics::Metrics;
 
+/// Marks the page that asks the person to let the app sign in: the one answer of the server's own
+/// whose form is sent, and whose answer goes to the app on this computer. Only `oauth` makes one.
+#[derive(Debug, Clone)]
+pub(crate) struct ConsentPage {
+    /// Where the app listens, `http://127.0.0.1:<port>`: a browser may apply `form-action` to the
+    /// redirect that follows the form.
+    pub(crate) app: String,
+}
+
 /// The address a request's connection comes from, which [`serve`] adds to every request.
 #[derive(Debug, Clone, Copy)]
 pub struct Peer(pub IpAddr);
@@ -163,22 +172,34 @@ async fn guarded(State(guard): State<Guard>, request: Request, next: Next) -> Re
     let mut response = answered.unwrap_or_else(|_panic| error(StatusCode::INTERNAL_SERVER_ERROR));
 
     let page = response.extensions().get::<Page>().copied();
-    let headers = response.headers_mut();
     if guard.https {
-        headers.insert(header::STRICT_TRANSPORT_SECURITY, HeaderValue::from_static("max-age=31536000"));
+        response.headers_mut().insert(header::STRICT_TRANSPORT_SECURITY, HeaderValue::from_static("max-age=31536000"));
     }
     let (policy, cache) = match page {
         Some(Page { immutable }) => (PAGE_POLICY, if immutable { "public, max-age=31536000, immutable" } else { "no-store" }),
         None => ("default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'", "no-store"),
     };
+    // The address was checked to be a loopback one with a port: it can hold nothing else.
+    let consent = response.extensions().get::<ConsentPage>().and_then(|ConsentPage { app }| {
+        let policy = format!(
+            "default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'self' {app}; frame-ancestors 'none'"
+        );
+        HeaderValue::try_from(policy).ok()
+    });
+    // With no referrer at all, a browser names no origin with a form: within this origin it may.
+    let referrer = if consent.is_some() { "same-origin" } else { "no-referrer" };
+    let headers = response.headers_mut();
     for (name, value) in [
         (header::CONTENT_SECURITY_POLICY, policy),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-        (header::REFERRER_POLICY, "no-referrer"),
+        (header::REFERRER_POLICY, referrer),
         (header::CACHE_CONTROL, cache),
         (HeaderName::from_static("permissions-policy"), PERMISSIONS),
     ] {
         headers.insert(name, HeaderValue::from_static(value));
+    }
+    if let Some(consent) = consent {
+        headers.insert(header::CONTENT_SECURITY_POLICY, consent);
     }
 
     let status = response.status();

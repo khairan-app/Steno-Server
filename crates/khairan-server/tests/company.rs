@@ -61,6 +61,6 @@ async fn nobody_of_a_company_is_refused_at_nine() {
     for n in 1..PEOPLE {
         assert_eq!(world.authorize(&[]).await.status, 303, "{n}");
     }
-    assert!(world.get(&callback, &[("Cookie", &cookie)]).await.sent("code").is_some(), "the first to start still ends");
+    assert!(world.finish(&callback, &[("Cookie", &cookie)]).await.sent("code").is_some(), "the first to start still ends");
     assert!(!world.lines.lock().unwrap().iter().any(|line| line.contains("limit_reached")));
 }
