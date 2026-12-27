@@ -2,9 +2,16 @@
 // and notes where it is.
 
 import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 export default function build(): void {
+  // Without them the server says on every page that they were not built, and each test waits in vain.
+  if (!existsSync(new URL('../dist/index.html', import.meta.url))) {
+    const missing = new Error('The pages are not built: run `npm run build` in web/ first, or `npm run test:e2e`, which does both.');
+    missing.stack = missing.message;
+    throw missing;
+  }
   const manifest = fileURLToPath(new URL('../../Cargo.toml', import.meta.url));
   const said = execFileSync(
     'cargo',

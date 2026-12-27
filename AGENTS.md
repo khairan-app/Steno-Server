@@ -59,6 +59,7 @@ npm ci
 npm run check && npm test && npm run build
 npm audit --omit=dev
 npm run test:e2e       # the real service in Playwright's Chromium (npx playwright install chromium)
+REQUIRE_WEB_BUILD=1 cargo test -p khairan-server-outbound --test only_way_out   # no address in the pages
 ```
 
 `playwright install` removes the browsers it does not know from the shared cache: on a computer that

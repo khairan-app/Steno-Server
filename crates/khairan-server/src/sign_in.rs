@@ -507,7 +507,6 @@ pub(crate) fn same(theirs: &str, ours: &str) -> bool {
     verify_slices_are_equal(theirs.as_bytes(), ours.as_bytes()).is_ok()
 }
 
-/// An OAuth error code, or words of our own when it does not look like one.
 /// The codes of RFC 6749 and OpenID Connect. Any other word was chosen by whoever sent it, and
 /// is not written in the log.
 const ERROR_CODES: [&str; 18] = [
@@ -531,6 +530,7 @@ const ERROR_CODES: [&str; 18] = [
     "unsupported_grant_type",
 ];
 
+/// An OAuth error code, or words of our own when it does not look like one.
 fn error_code(error: &str) -> &str {
     if ERROR_CODES.contains(&error) { error } else { "with no known error code" }
 }

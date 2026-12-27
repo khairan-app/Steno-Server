@@ -80,6 +80,11 @@ jobs:
         working-directory: web
       - run: npm run build
         working-directory: web
+      # The guard of the addresses reads the built pages too, and only this job has them: it says
+      # that they must be there, so that the check is never skipped in silence.
+      - run: cargo test --locked --package khairan-server-outbound --test only_way_out
+        env:
+          REQUIRE_WEB_BUILD: "1"
       - run: npm audit --omit=dev
         working-directory: web
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
