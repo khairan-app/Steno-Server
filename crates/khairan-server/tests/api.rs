@@ -269,6 +269,19 @@ async fn projects_are_listed_to_members_and_created_with_their_creator_as_owner(
 }
 
 #[tokio::test]
+async fn subscribing_and_leaving_can_be_said_twice() {
+    let world = World::new().await;
+    let path = format!("/api/v1/subscriptions/{}", world.project);
+    for (method, subscribed) in [("PUT", true), ("DELETE", false)] {
+        for _ in 0..2 {
+            assert_eq!(world.call(&world.cleo, method, &path).await.status, 204, "{method}");
+        }
+        let listed = world.call(&world.cleo, "GET", "/api/v1/projects").await.json();
+        assert_eq!(listed["projects"][0]["subscribed"], subscribed);
+    }
+}
+
+#[tokio::test]
 async fn a_meeting_is_withdrawn_by_who_shared_it() {
     let world = World::new().await;
     let path = format!("/api/v1/meetings/{}", world.entry);

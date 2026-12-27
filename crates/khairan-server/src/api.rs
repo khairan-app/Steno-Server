@@ -13,7 +13,7 @@ use axum::extract::{Extension, Path, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get};
+use axum::routing::{delete, get, put};
 use khairan_server_store::{Actor, Error, Id, Project, Right, Role, Time};
 use serde_json::{Value, json};
 
@@ -34,6 +34,7 @@ pub fn app(info: &Info, data: Data, limits: &Limits, log: Log) -> Router {
     let signed_in = Router::new()
         .route("/api/v1/me", get(me))
         .route("/api/v1/projects", get(projects).post(create_project))
+        .route("/api/v1/subscriptions/{project_id}", put(subscribe).delete(unsubscribe))
         .route("/api/v1/meetings/{entry}", delete(withdraw))
         .with_state(api);
     let router = routes(info).merge(signed_in).layer(from_fn_with_state(data, authenticate));
@@ -173,6 +174,26 @@ async fn create_project(State(api): State<Arc<Api>>, Extension(actor): Extension
     let name = name.ok_or(Refusal(Error::InvalidInput("a project needs a name")))?;
     let project = api.data.run(move |store| store.transaction(Time::now(), |tx| tx.create_project(&actor, &name)?.info())).await?;
     Ok(json_answer(StatusCode::CREATED, project_json(&project).to_string()))
+}
+
+async fn subscribe(
+    State(api): State<Arc<Api>>,
+    Extension(actor): Extension<Actor>,
+    Path(project): Path<String>,
+) -> Result<StatusCode, Refusal> {
+    let project = id(&project)?;
+    api.data.run(move |store| store.transaction(Time::now(), |tx| tx.authorize(&actor, project, Right::Read)?.subscribe())).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn unsubscribe(
+    State(api): State<Arc<Api>>,
+    Extension(actor): Extension<Actor>,
+    Path(project): Path<String>,
+) -> Result<StatusCode, Refusal> {
+    let project = id(&project)?;
+    api.data.run(move |store| store.transaction(Time::now(), |tx| tx.authorize(&actor, project, Right::Read)?.unsubscribe())).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn withdraw(
