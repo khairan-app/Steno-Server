@@ -82,7 +82,15 @@ pub(crate) enum Discovery {
     Down,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum TokenEndpoint {
+    Right,
+    Answers(u16, &'static str),
+    NeverAnswers,
+}
+
 pub(crate) struct Behaviour {
+    pub(crate) token_endpoint: TokenEndpoint,
     pub(crate) key: Key,
     pub(crate) signature: Signature,
     pub(crate) discovery: Discovery,
@@ -217,6 +225,12 @@ async fn token(State(shared): State<Shared>, headers: HeaderMap, body: String) -
     if id.map(String::as_str) != Some(CLIENT_ID) || secret.map(String::as_str) != Some(SECRET) {
         return refused("invalid_client");
     }
+    let mode = shared.behaviour.lock().unwrap().token_endpoint;
+    match mode {
+        TokenEndpoint::Right => {}
+        TokenEndpoint::Answers(status, body) => return (StatusCode::from_u16(status).unwrap(), body).into_response(),
+        TokenEndpoint::NeverAnswers => std::future::pending().await,
+    }
     let mut seen = shared.seen.lock().unwrap();
     seen.token_requests += 1;
     let Some(grant) = seen.codes.get_mut(&form["code"]).filter(|grant| !grant.used) else {
@@ -297,6 +311,7 @@ pub(crate) async fn start(key: Key) -> Fake {
             key,
             signature: Signature::Right,
             discovery: Discovery::Right,
+            token_endpoint: TokenEndpoint::Right,
             discovery_changes: json!({}),
             person: lea(),
             claim_changes: json!({}),

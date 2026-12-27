@@ -84,6 +84,12 @@ impl Store {
         self.server_id
     }
 
+    /// Looks without a transaction: nothing here takes the database's write lock. What is seen may
+    /// change the moment this returns, so a write looks again inside its transaction.
+    fn read<T>(&self, work: impl FnOnce(&Connection) -> Result<T, Error>) -> Result<T, Error> {
+        work(&self.db.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
     /// Runs `work` in one transaction: all of it is kept, or none. What `work` returns reaches the
     /// caller only once the commit is on disk. `work` must not call back into the store: there is
     /// one connection, and it would wait for itself.

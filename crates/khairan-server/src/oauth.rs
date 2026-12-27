@@ -7,6 +7,7 @@
 
 mod waiting;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -27,7 +28,7 @@ use crate::config::Config;
 use crate::data::Data;
 use crate::http::{Log, Peer};
 use crate::sign_in::{CALLBACK_PATH, Provider, Return, Trip, encoded, random, same};
-use waiting::{Codes, Presented, Rate, Trips, client};
+use waiting::{Codes, Presented, Rate, Trips, client, declared};
 
 /// The one client there is: the app, which holds no secret.
 const APP: &str = "khairan-app";
@@ -35,9 +36,10 @@ const APP: &str = "khairan-app";
 const COOKIE: &str = "__Host-khairan-sign-in";
 /// Longer than any the app makes.
 const LONGEST_STATE: usize = 1024;
-/// Sign-ins a client address may start each minute. Many people share the address of a gateway.
-const STARTS: u32 = 30;
-/// Wrong codes and tokens a client address may present each minute.
+/// Sign-ins a client address may start each minute. A whole office can share one address.
+const STARTS: u32 = 300;
+/// Codes and tokens this server never made that a client address may present each minute, before the
+/// answer says to wait. What is right is never refused for them.
 const WRONG: u32 = 20;
 
 /// Where the time comes from, so that a test can move it.
@@ -82,6 +84,8 @@ struct Server {
     clock: Clock,
     company: String,
     proxies: Vec<std::net::IpAddr>,
+    /// Whether the log was told of a forwarded address from somewhere that is no declared proxy.
+    told_of_forwarder: AtomicBool,
     groups_administer: bool,
     lifetime: Duration,
     waiting: Mutex<Waiting>,
@@ -94,7 +98,15 @@ impl Server {
     }
 
     fn client(&self, peer: Peer, headers: &HeaderMap) -> std::net::IpAddr {
-        let forwarded = headers.get_all("x-forwarded-for").iter().filter_map(|value| value.to_str().ok());
+        let forwarded = headers.get_all("x-forwarded-for");
+        if forwarded.iter().next().is_some() && !declared(peer.0, &self.proxies) && !self.told_of_forwarder.swap(true, Ordering::Relaxed) {
+            (self.log)(
+                "a request carried X-Forwarded-For from an address that is not in reverse_proxy.addresses: it is \
+                 ignored, and everybody who comes through that address shares its limits"
+                    .to_owned(),
+            );
+        }
+        let forwarded = forwarded.iter().filter_map(|value| value.to_str().ok());
         client(peer.0, forwarded, &self.proxies)
     }
 }
@@ -109,6 +121,7 @@ pub fn router(config: &Config, provider: Provider, data: Data, log: Log, clock: 
         clock,
         company: escaped(&config.name),
         proxies: config.proxy_addresses.clone(),
+        told_of_forwarder: AtomicBool::new(false),
         groups_administer: config.admin_group.is_some(),
         lifetime: Duration::from_secs(u64::from(config.sign_in_days) * 24 * 3600),
         waiting: Mutex::new(Waiting {
@@ -279,8 +292,9 @@ async fn callback(State(server): State<Arc<Server>>, headers: HeaderMap, RawQuer
             redirect(&app.redirect_uri, &[("code", &code), ("state", &app.state)])
         }
         Err(why) => {
-            (server.log)(format!("sign-in refused: {}", why.for_log()));
-            redirect(&app.redirect_uri, &[("error", "access_denied"), ("state", &app.state)])
+            (server.log)(format!("sign-in not completed: {}", why.for_log()));
+            let error = if why.is_temporary() { "temporarily_unavailable" } else { "access_denied" };
+            redirect(&app.redirect_uri, &[("error", error), ("state", &app.state)])
         }
     };
     (forget, answer).into_response()
@@ -298,10 +312,6 @@ fn form_of(headers: &HeaderMap, body: &[u8]) -> Option<Parameters> {
 async fn token(State(server): State<Arc<Server>>, Extension(peer): Extension<Peer>, headers: HeaderMap, body: Bytes) -> Response {
     let from = server.client(peer, &headers);
     let now = (server.clock)();
-    let wait = server.waiting().wrong.over(from, now);
-    if let Some(wait) = wait {
-        return later(oauth_error(StatusCode::TOO_MANY_REQUESTS, "temporarily_unavailable"), wait);
-    }
     let Some(form) = form_of(&headers, &body) else { return oauth_error(StatusCode::BAD_REQUEST, "invalid_request") };
     if form.one("client_id").is_some_and(|id| id != APP) {
         return oauth_error(StatusCode::BAD_REQUEST, "invalid_client");
@@ -315,9 +325,17 @@ async fn token(State(server): State<Arc<Server>>, Extension(peer): Extension<Pee
     match answer {
         Ok(tokens) => tokens,
         Err(Refused::Request(error)) => oauth_error(StatusCode::BAD_REQUEST, error),
-        Err(Refused::Wrong) => {
-            server.waiting().wrong.count(from, now);
-            oauth_error(StatusCode::BAD_REQUEST, "invalid_grant")
+        Err(Refused::Dead) => oauth_error(StatusCode::BAD_REQUEST, "invalid_grant"),
+        // What was presented is looked at first: the count only chooses how to say no.
+        Err(Refused::Guess) => {
+            let mut waiting = server.waiting();
+            match waiting.wrong.over(from, now) {
+                Some(wait) => later(oauth_error(StatusCode::TOO_MANY_REQUESTS, "temporarily_unavailable"), wait),
+                None => {
+                    waiting.wrong.count(from, now);
+                    oauth_error(StatusCode::BAD_REQUEST, "invalid_grant")
+                }
+            }
         }
         Err(Refused::Store(why)) => faulty(StatusCode::INTERNAL_SERVER_ERROR, "server_error", &why),
     }
@@ -327,8 +345,10 @@ async fn token(State(server): State<Arc<Server>>, Extension(peer): Extension<Pee
 enum Refused {
     /// The request is not as OAuth says.
     Request(&'static str),
-    /// A code or a token that opens nothing: counted against whoever presents it.
-    Wrong,
+    /// What this server never made: counted against whoever presents it.
+    Guess,
+    /// A code or a token of this server's that opens nothing any more. Not a guess.
+    Dead,
     Store(Error),
 }
 
@@ -351,16 +371,20 @@ async fn exchange(server: &Arc<Server>, form: &Parameters, now: SystemTime) -> R
     let hash = sha256(code);
     let presented = server.waiting().codes.present(&hash, now);
     let grant = match presented {
-        Presented::Unknown | Presented::Again(None) => return Err(Refused::Wrong),
+        Presented::Unknown => return Err(Refused::Guess),
+        Presented::Again(None) => return Err(Refused::Dead),
         Presented::Again(Some(device)) => {
             server.data.run(move |store| store.code_reused(time(now), device)).await.map_err(Refused::Store)?;
-            return Err(Refused::Wrong);
+            return Err(Refused::Dead);
         }
         Presented::Fresh(grant) => grant,
     };
     let challenge = URL_SAFE_NO_PAD.encode(digest(&SHA256, verifier.as_bytes()));
-    if redirect_uri != grant.redirect_uri || !same(&challenge, &grant.challenge) {
-        return Err(Refused::Wrong);
+    if !same(&challenge, &grant.challenge) {
+        return Err(Refused::Guess);
+    }
+    if redirect_uri != grant.redirect_uri {
+        return Err(Refused::Dead);
     }
     let (server_too, device_name) = (server.clone(), device_name.to_owned());
     // All in one call, which runs to its end even if the client goes away.
@@ -383,7 +407,7 @@ async fn exchange(server: &Arc<Server>, form: &Parameters, now: SystemTime) -> R
     });
     match signed_in.await {
         Ok(Some(tokens)) => Ok(granted(&tokens)),
-        Ok(None) | Err(Error::AccountClosed) => Err(Refused::Wrong),
+        Ok(None) | Err(Error::AccountClosed) => Err(Refused::Dead),
         Err(why) => Err(Refused::Store(why)),
     }
 }
@@ -392,7 +416,8 @@ async fn refresh(server: &Server, form: &Parameters, now: SystemTime) -> Result<
     let Some(token) = form.one("refresh_token").map(str::to_owned) else { return Err(Refused::Request("invalid_request")) };
     match server.data.run(move |store| store.refresh(time(now), &token)).await.map_err(Refused::Store)? {
         Refresh::Rotated(tokens) => Ok(granted(&tokens)),
-        Refresh::Refused => Err(Refused::Wrong),
+        Refresh::Forged => Err(Refused::Guess),
+        Refresh::Refused => Err(Refused::Dead),
         Refresh::AccountClosed { server_id, person_id } => Ok(answer(
             StatusCode::BAD_REQUEST,
             &json!({ "error": "invalid_grant", "account": "closed",

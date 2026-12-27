@@ -13,7 +13,7 @@ use common::Folder;
 use khairan_server::config::load;
 use khairan_server::sign_in::{CALLBACK_PATH, Failure, Identity, Provider, Return, outbound};
 use khairan_server_outbound::{Limits, Resolve};
-use provider::{CLIENT_ID, Discovery, Fake, HOST, KEYS_HOST, Key, NOW, SECRET, Signature, lea};
+use provider::{CLIENT_ID, Discovery, Fake, HOST, KEYS_HOST, Key, NOW, SECRET, Signature, TokenEndpoint, lea};
 use serde_json::{Value, json};
 
 struct World {
@@ -344,6 +344,44 @@ async fn a_provider_that_hangs_is_left_alone_after_it_was_given_up_on() {
     // The reading took the client's two seconds: this is four seconds after it ended.
     assert!(world.server.begin(at(NOW + 6)).await.is_err());
     assert_eq!(world.fake.seen(|s| s.discovery_reads), 1);
+}
+
+/// The app is told to try again, or that the person was refused: not the same thing.
+#[tokio::test]
+async fn a_provider_that_fails_is_told_apart_from_one_that_refuses() {
+    let asked = |mode| async move {
+        let world = world().await;
+        world.fake.behave(|b| b.token_endpoint = mode);
+        world.sign_in().await.expect_err("signed in").is_temporary()
+    };
+    for mode in [
+        TokenEndpoint::Answers(500, ""),
+        TokenEndpoint::Answers(503, "{\"error\":\"invalid_grant\"}"),
+        TokenEndpoint::Answers(429, ""),
+        TokenEndpoint::Answers(302, ""),
+        TokenEndpoint::Answers(200, "<html>"),
+        TokenEndpoint::Answers(200, "{}"),
+        TokenEndpoint::NeverAnswers,
+    ] {
+        assert!(asked(mode).await);
+    }
+    for mode in [TokenEndpoint::Answers(400, "{\"error\":\"invalid_grant\"}"), TokenEndpoint::Answers(401, "")] {
+        assert!(!asked(mode).await);
+    }
+
+    // The browser's return says which of the two the provider meant.
+    for (error, temporary) in [("access_denied", false), ("server_error", true), ("temporarily_unavailable", true)] {
+        let world = world().await;
+        let failed = world.trip(NOW, |back| back.push(("error".to_owned(), error.to_owned()))).await;
+        assert_eq!(failed.expect_err("signed in").is_temporary(), temporary, "{error}");
+    }
+
+    // A token that does not verify is a refusal; keys that cannot be read are not.
+    let world = world().await;
+    world.fake.behave(|b| b.signature = Signature::OtherKey);
+    assert!(!world.sign_in().await.expect_err("signed in").is_temporary());
+    world.fake.behave(|b| (b.signature, b.discovery, b.key) = (Signature::Right, Discovery::Down, Key::ec("second")));
+    assert!(world.trip(NOW + 61, |_| {}).await.expect_err("signed in").is_temporary());
 }
 
 #[tokio::test]

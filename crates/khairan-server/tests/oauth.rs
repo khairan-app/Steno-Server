@@ -24,7 +24,7 @@ use khairan_server::oauth::{self, Clock};
 use khairan_server::sign_in::{Provider, outbound};
 use khairan_server_outbound::Resolve;
 use khairan_server_store::{Actor, Error, Right, Store, Time};
-use provider::{CLIENT_ID, Discovery, Fake, Key, NOW, SECRET};
+use provider::{CLIENT_ID, Discovery, Fake, Key, NOW, SECRET, TokenEndpoint};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -640,7 +640,7 @@ async fn a_provider_that_is_down_is_told_to_the_app() {
 async fn starting_sign_ins_is_limited_for_each_client_address() {
     let world = world().await;
     let from = |address: &'static str| [("X-Forwarded-For", address)];
-    for _ in 0..30 {
+    for _ in 0..300 {
         assert_eq!(world.authorize(&from("2001:db8::1")).await.status, 303);
     }
     // The same /64 is the same client.
@@ -653,24 +653,84 @@ async fn starting_sign_ins_is_limited_for_each_client_address() {
     assert_eq!(world.authorize(&from("2001:db8::1")).await.status, 303);
 }
 
+/// A company's offices often reach the server through one address, and come back on the same
+/// morning.
 #[tokio::test]
-async fn wrong_codes_and_tokens_are_limited_for_each_client_address() {
+async fn an_office_behind_one_address_signs_in_within_two_minutes() {
     let world = world().await;
-    let (_, refresh) = world.sign_in().await;
-    let from = [("X-Forwarded-For", "192.0.2.1")];
-    for n in 0..20 {
-        let answer = if n % 2 == 0 {
-            world.refresh("r.guessed", &from).await
-        } else {
-            world.post("/oauth/token", &exchange_of("guessed"), &from).await
-        };
-        answer.assert_oauth(400, "invalid_grant");
+    let office = [("X-Forwarded-For", "192.0.2.1")];
+    let mut started = Vec::new();
+    for person in 0..200 {
+        if person % 4 == 0 {
+            world.pass(1);
+        }
+        let trip = world.authorize(&office).await;
+        assert_eq!(trip.status, 303, "person {person}");
+        started.push(trip);
     }
-    // Even a right one now waits: a guess must not be able to tell them apart.
-    let limited = world.refresh(&refresh, &from).await;
-    limited.assert_oauth(429, "temporarily_unavailable");
-    assert_eq!(limited.header("retry-after"), Some("60"));
-    assert_eq!(world.refresh(&refresh, &[("X-Forwarded-For", "192.0.2.2")]).await.status, 200);
+    for (person, trip) in started.iter().enumerate() {
+        world.fake.behave(|b| b.claim_changes["sub"] = json!(format!("person-{person}")));
+        let callback = world.through_provider(trip).await;
+        let back = world.get(&callback, &[("Cookie", trip.cookie().unwrap()), office[0]]).await;
+        let code = back.sent("code").unwrap_or_else(|| panic!("person {person}: {}", back.head));
+        let tokens = world.post("/oauth/token", &exchange_of(&code), &office).await;
+        assert_eq!(tokens.status, 200, "person {person}: {}", tokens.body);
+        if person % 4 == 0 {
+            world.pass(1);
+        }
+    }
+    assert_eq!(world.people_signed_in().await, 200);
+}
+
+/// One machine of the office that hammers the server does not stop the others.
+#[tokio::test]
+async fn what_is_wrong_is_limited_and_what_is_right_never_is() {
+    let world = world().await;
+    let (_, mut refresh) = world.sign_in().await;
+    let office = [("X-Forwarded-For", "192.0.2.1")];
+    let guess = |n: usize| {
+        let world = &world;
+        async move {
+            match n % 2 {
+                0 => world.refresh("r.guessed", &office).await,
+                _ => world.post("/oauth/token", &exchange_of("guessed"), &office).await,
+            }
+        }
+    };
+    for n in 0..20 {
+        guess(n).await.assert_oauth(400, "invalid_grant");
+    }
+    for n in 0..100 {
+        let limited = guess(n).await;
+        limited.assert_oauth(429, "temporarily_unavailable");
+        assert_eq!(limited.header("retry-after"), Some("60"));
+        if n % 10 == 0 {
+            let answer = world.refresh(&refresh, &office).await;
+            assert_eq!(answer.status, 200, "{}", answer.body);
+            refresh = pair(&answer).1;
+        }
+    }
+    // A right code too.
+    let code = world.code().await;
+    assert_eq!(world.post("/oauth/token", &exchange_of(&code), &office).await.status, 200);
+    // Another address has its own count.
+    world.refresh("r.guessed", &[("X-Forwarded-For", "192.0.2.2")]).await.assert_oauth(400, "invalid_grant");
+}
+
+/// Twenty colleagues whose sign-in ended are not twenty guesses.
+#[tokio::test]
+async fn a_token_or_a_code_of_the_server_that_opens_nothing_is_not_counted() {
+    let world = world().await;
+    let code = world.code().await;
+    let (_, replaced) = pair(&world.exchange(&code).await);
+    let (_, current) = pair(&world.refresh(&replaced, &[]).await);
+    // Replaced, then revoked with its device; then a code that was used.
+    for _ in 0..30 {
+        world.refresh(&replaced, &[]).await.assert_oauth(400, "invalid_grant");
+        world.refresh(&current, &[]).await.assert_oauth(400, "invalid_grant");
+        world.exchange(&code).await.assert_oauth(400, "invalid_grant");
+    }
+    world.refresh("r.guessed", &[]).await.assert_oauth(400, "invalid_grant");
 }
 
 /// Without a declared proxy, a client chooses nothing about whom it is counted as.
@@ -682,6 +742,45 @@ async fn a_forged_forwarded_address_changes_nothing() {
         world.refresh("r.guessed", &[("X-Forwarded-For", &address)]).await.assert_oauth(400, "invalid_grant");
     }
     world.refresh("r.guessed", &[("X-Forwarded-For", "203.0.113.9")]).await.assert_oauth(429, "temporarily_unavailable");
+}
+
+/// An operator who forgot `reverse_proxy.addresses` has everyone counted as one.
+#[tokio::test]
+async fn a_forwarded_address_from_an_undeclared_proxy_is_said_once() {
+    let warnings = |world: &World| {
+        let lines = world.lines.lock().unwrap();
+        assert!(!lines.iter().any(|line| line.contains("203.0.113.")), "{lines:?}");
+        lines.iter().filter(|line| line.contains("reverse_proxy.addresses")).count()
+    };
+    let forwarded = [("X-Forwarded-For", "203.0.113.9")];
+    let world = world_with(Setup { proxy: "", ..USUAL }).await;
+    world.authorize(&[]).await;
+    assert_eq!(warnings(&world), 0);
+    for _ in 0..3 {
+        world.authorize(&forwarded).await;
+        world.refresh("r.guessed", &forwarded).await;
+    }
+    assert_eq!(warnings(&world), 1);
+
+    let declared = world_with(USUAL).await;
+    declared.authorize(&forwarded).await;
+    assert_eq!(warnings(&declared), 0);
+}
+
+#[tokio::test]
+async fn a_provider_that_fails_at_the_callback_is_not_a_refusal() {
+    for (mode, error) in [
+        (TokenEndpoint::Answers(503, ""), "temporarily_unavailable"),
+        (TokenEndpoint::Answers(400, "{\"error\":\"invalid_grant\"}"), "access_denied"),
+    ] {
+        let world = world().await;
+        let started = world.authorize(&[]).await;
+        let callback = world.through_provider(&started).await;
+        world.fake.behave(|b| b.token_endpoint = mode);
+        let answer = world.get(&callback, &[("Cookie", started.cookie().unwrap())]).await;
+        assert_eq!(answer.sent("error").as_deref(), Some(error), "{}", answer.head);
+        assert_eq!(answer.sent("state").as_deref(), Some(STATE));
+    }
 }
 
 #[tokio::test]

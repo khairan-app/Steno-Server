@@ -168,7 +168,7 @@ fn a_token_that_was_not_signed_here_is_a_plain_refusal() {
     spliced[1] = foreign.refresh_token.split('.').nth(1).unwrap();
 
     for wrong in [&altered, &spliced.join("."), &foreign.refresh_token, &tokens.access_token, "r...", "", &"r.".repeat(10_000)] {
-        assert!(matches!(store.refresh(at(1), wrong).unwrap(), Refresh::Refused), "{wrong:.20}");
+        assert!(matches!(store.refresh(at(1), wrong).unwrap(), Refresh::Forged), "{wrong:.20}");
     }
 }
 
@@ -199,6 +199,29 @@ fn a_closed_account_is_said_to_every_token_that_was_issued() {
         administrator_by_group: None,
     };
     assert!(matches!(store.sign_in(at(3), &who, WEEK), Err(Error::AccountClosed)));
+}
+
+/// Anybody who kept an old token can send it without end: it must cost a read, not a turn among the
+/// writers. Here another process holds the database for writing all along.
+#[test]
+fn a_genuine_token_that_opens_nothing_is_answered_without_writing() {
+    let tmp = TempDir::new();
+    let store = Store::open(&tmp.data()).unwrap();
+    let (_, signed_out) = sign_in(&store, "ada");
+    store.revoke_token(at(1), &signed_out.refresh_token).unwrap();
+    let (_, ended) = sign_in(&store, "bob");
+    let (cleo, closed) = sign_in(&store, "cleo");
+    raw(&tmp.data()).execute("UPDATE person SET closed_at = 1 WHERE id = ?1", [cleo.to_string()]).unwrap();
+
+    let writer = raw(&tmp.data());
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let after = at(8 * 24 * 3600);
+    for token in [&signed_out, &ended] {
+        assert!(matches!(store.refresh(after, &token.refresh_token).unwrap(), Refresh::Refused));
+    }
+    assert!(matches!(store.refresh(after, &closed.refresh_token).unwrap(), Refresh::AccountClosed { .. }));
+    store.revoke_token(after, &signed_out.refresh_token).unwrap();
+    store.code_reused(after, signed_out.device).unwrap();
 }
 
 #[test]

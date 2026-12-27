@@ -379,8 +379,10 @@ server (Q19): a meeting is never shared with named people only.
   (`__Host-khairan-sign-in`, `Secure`, `HttpOnly`, `SameSite=Lax`), of which the server keeps the
   SHA-256. `GET /oauth/callback` takes it only with that cookie; without it the trip stays where it
   is. A browser holds one such cookie, so of two sign-ins started side by side only the last ends.
-- A sign-in that the provider or `access.allowed_groups` refuses goes back to the app as
-  `access_denied`. No person and no device is recorded before the app has shown its verifier.
+- A sign-in that the provider or `access.allowed_groups` refuses, or whose identity token does not
+  verify, goes back to the app as `access_denied`. A provider that fails (network, `5xx`, `408`,
+  `429`, an answer that cannot be read) goes back as `temporarily_unavailable`: nobody was refused.
+  No person and no device is recorded before the app has shown its verifier.
 - The server's code lasts a minute and serves once; presented wrongly it is spent, presented again it
   revokes what it gave.
 - The page is plain HTML, in French or English by `Accept-Language`, with the company's name, and no
@@ -390,16 +392,30 @@ server (Q19): a meeting is never shared with named people only.
 
 | | Bound |
 |---|---|
-| Unfinished sign-ins | 10 minutes; 32 for an address, 4,096 in all |
+| Unfinished sign-ins | 10 minutes; 512 for an address, 4,096 in all |
 | Codes | 1 minute; 5 for a person, 1,024 in all |
-| Sign-ins started, per client address | 30 a minute |
-| Wrong codes and tokens presented, per client address | 20 a minute, then every token request waits |
+| Sign-ins started, per client address | 300 a minute |
+| Codes and tokens this server never made, per client address | 20 a minute |
 
 A client address is an IPv4 address or an IPv6 /64, the forwarded one only from `proxy_addresses`; a
-refusal is `429` with `Retry-After`. When all 4,096 places are taken, the oldest trip of the network
-(/24, /48) that holds the most goes, so whoever floods pushes out their own. Residual: someone who
-holds thousands of networks can push out a sign-in that is under way. Many people behind one gateway
-share its limits, and so does everyone behind a reverse proxy whose address is not declared.
+refusal is `429` with `Retry-After`. The limits are sized for a whole office behind one gateway that
+signs in on the same morning.
+
+**A right code or token is never refused because of what others presented**: 256 random bits and a
+signature cannot be guessed, so the last limit is only there against the load. What is presented is
+looked at first, and the count only chooses between `400` and `429` for what this server never made:
+a token without its signature, an unknown code, a wrong verifier. A token or a code of its own that
+ended, was replaced or was revoked is not a guess and is not counted. Refusing one writes nothing
+and takes no write lock on the database (a few microseconds), except the one time a replaced token
+revokes its device.
+
+When all 4,096 places are taken, the oldest trip of the network (/24, /48) that holds the most goes,
+so whoever floods from a few networks pushes out their own. Residual: a flood from many networks,
+each holding less than an office does, pushes out that office's oldest sign-ins (about twenty
+networks against 200 under way, thousands against a single person).
+
+A request that carries `X-Forwarded-For` from an address that is not in `proxy_addresses` is said
+once in the log, without the address: behind an undeclared proxy, everyone is counted as one.
 
 **Sync**
 

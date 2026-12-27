@@ -58,11 +58,20 @@ pub fn outbound(config: &Config, limits: Limits) -> Result<Outbound, khairan_ser
 /// A sign-in that did not happen. The browser learns nothing of the cause; the operator's log names
 /// it, without a token, a code, a name or an address of anybody.
 #[derive(Debug)]
-pub struct Failure(String);
+pub struct Failure {
+    why: String,
+    temporary: bool,
+}
 
 impl Failure {
     pub fn for_log(&self) -> &str {
-        &self.0
+        &self.why
+    }
+
+    /// The provider failed, or could not be read: trying again may work. Otherwise the person was
+    /// refused, by the provider or by what this server checks.
+    pub fn is_temporary(&self) -> bool {
+        self.temporary
     }
 
     pub fn for_browser(&self) -> &'static str {
@@ -71,7 +80,11 @@ impl Failure {
 }
 
 fn failure(why: impl Into<String>) -> Failure {
-    Failure(why.into())
+    Failure { why: why.into(), temporary: false }
+}
+
+fn unavailable(why: impl Into<String>) -> Failure {
+    Failure { why: why.into(), temporary: true }
 }
 
 /// One trip to the provider. Finishing it takes it: its values serve once.
@@ -231,7 +244,10 @@ impl Provider {
             return Err(failure("the browser did not bring back the state of this sign-in"));
         }
         if let Some(error) = back.error {
-            return Err(failure(format!("the provider refused the sign-in: {}", error_code(error))));
+            let why = format!("the provider refused the sign-in: {}", error_code(error));
+            // The two codes of RFC 6749 that speak of the provider, not of the person.
+            let temporary = matches!(error, "server_error" | "temporarily_unavailable");
+            return Err(Failure { why, temporary });
         }
         let code = back.code.filter(|code| !code.is_empty() && code.len() <= 4096);
         let code = code.ok_or_else(|| failure("the browser brought back no code from the provider"))?;
@@ -269,14 +285,15 @@ impl Provider {
             // Whoever waited for that very reading asked before it failed: no reading lasts a minute.
             && now.duration_since(*at).map_or_else(|before| before.duration() < BETWEEN_READINGS, |age| age < FAILURE_KEPT)
         {
-            return Err(failure(why.clone()));
+            return Err(unavailable(why.clone()));
         }
         let started = Instant::now();
-        let read = self.fetch(now).await.map(Arc::new);
+        // Whatever is wrong with what it serves, the provider could not be read.
+        let read = self.fetch(now).await.map(Arc::new).map_err(|why| Failure { temporary: true, ..why });
         let mut cache = self.cache();
         match &read {
             Ok(known) => (cache.known, cache.failed) = (Some(known.clone()), None),
-            Err(why) => cache.failed = Some((now + started.elapsed(), why.0.clone())),
+            Err(why) => cache.failed = Some((now + started.elapsed(), why.why.clone())),
         }
         read
     }
@@ -340,15 +357,18 @@ impl Provider {
             request = request.header("authorization", format!("Basic {}", STANDARD.encode(pair)));
         }
         let request = request.body(form(&fields)).map_err(|_error| failure("the token request cannot be made"))?;
-        let answer = self.outbound.send(request).await.map_err(|why| failure(format!("the provider: {why}")))?;
+        let answer = self.outbound.send(request).await.map_err(|why| unavailable(format!("the provider: {why}")))?;
         let body: Value = serde_json::from_slice(answer.body()).unwrap_or_default();
         if answer.status() != http::StatusCode::OK {
             let error = error_code(body["error"].as_str().unwrap_or_default());
-            let status = answer.status().as_u16();
-            return Err(failure(format!("the provider refused the code: HTTP {status}, {error}")));
+            let status = answer.status();
+            let why = format!("the provider refused the code: HTTP {}, {error}", status.as_u16());
+            // Only a `4xx` is an answer about this sign-in, and not one that says to come later.
+            let temporary = !status.is_client_error() || matches!(status.as_u16(), 408 | 429);
+            return Err(Failure { why, temporary });
         }
         let token = body["id_token"].as_str().map(str::to_owned);
-        token.ok_or_else(|| failure("the provider gave no identity token"))
+        token.ok_or_else(|| unavailable("the provider gave no identity token"))
     }
 
     /// The claims of the token, once its signature is checked with a key the provider publishes.
@@ -472,7 +492,7 @@ fn signing_key<'a>(keys: &'a [Jwk], kid: Option<&str>) -> Option<&'a Jwk> {
 /// 256 bits from the system's random source.
 pub(crate) fn random() -> Result<String, Failure> {
     let mut bytes = [0; 32];
-    aws_lc_rs::rand::fill(&mut bytes).map_err(|_error| failure("the system gave no random bytes"))?;
+    aws_lc_rs::rand::fill(&mut bytes).map_err(|_error| unavailable("the system gave no random bytes"))?;
     Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
 

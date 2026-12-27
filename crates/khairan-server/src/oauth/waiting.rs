@@ -10,7 +10,7 @@ const CODE_LASTS: Duration = Duration::from_secs(60);
 const WINDOW: Duration = Duration::from_secs(60);
 const MOST_TRIPS: usize = 4096;
 /// Unfinished trips of one address. Many people may share one, behind the company's gateway.
-const TRIPS_OF_ONE: usize = 32;
+const TRIPS_OF_ONE: usize = 512;
 const MOST_CODES: usize = 1024;
 const CODES_OF_ONE: usize = 5;
 const MOST_RATED: usize = 10_000;
@@ -210,11 +210,17 @@ impl Rate {
     }
 }
 
+/// Whether this address is one of the declared proxies.
+pub(super) fn declared(address: IpAddr, proxies: &[IpAddr]) -> bool {
+    let address = address.to_canonical();
+    proxies.iter().any(|proxy| proxy.to_canonical() == address)
+}
+
 /// Who a request is from, as the rates count them: an IPv4 address, or the /64 of an IPv6 one.
 /// `forwarded` is what the `X-Forwarded-For` headers hold; it is believed only when the peer is one
 /// of the declared proxies, and then from the right, up to the first address that is not one.
 pub(super) fn client<'a>(peer: IpAddr, forwarded: impl DoubleEndedIterator<Item = &'a str>, proxies: &[IpAddr]) -> IpAddr {
-    let is_proxy = |a: IpAddr| proxies.iter().any(|p| p.to_canonical() == a);
+    let is_proxy = |a: IpAddr| declared(a, proxies);
     let peer = peer.to_canonical();
     let mut from = peer;
     if is_proxy(peer) {
