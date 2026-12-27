@@ -7,6 +7,7 @@
   import { session, start } from './lib/session.svelte';
   import Account from './pages/Account.svelte';
   import NotFound from './pages/NotFound.svelte';
+  import Project from './pages/Project.svelte';
   import Projects from './pages/Projects.svelte';
   import SignIn from './pages/SignIn.svelte';
   import Preferences from './Preferences.svelte';
@@ -21,6 +22,7 @@
   <Shell>
     {#key router.path}
       {#if route.page === 'projects'}<Projects />
+      {:else if route.page === 'project'}<Project id={route.id} />
       {:else if route.page === 'account'}<Account />
       {:else}<NotFound />{/if}
     {/key}

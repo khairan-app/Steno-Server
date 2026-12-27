@@ -1,0 +1,300 @@
+<script lang="ts">
+  import { untrack } from 'svelte';
+  import Dialog from '../components/Dialog.svelte';
+  import Problem from '../components/Problem.svelte';
+  import RoleChoice from '../components/RoleChoice.svelte';
+  import { t } from '../from-app/i18n.svelte';
+  import { change } from '../lib/api';
+  import { day } from '../lib/dates';
+  import { explain, type Failure } from '../lib/failure';
+  import { announce } from '../lib/notice.svelte';
+  import { roleCan, roleName, ROLES, type Member, type Project, type Role } from '../lib/projects';
+  import { Remote } from '../lib/remote.svelte';
+  import { arrival, navigate } from '../lib/router.svelte';
+  import { session } from '../lib/session.svelte';
+  import AddPerson from './AddPerson.svelte';
+  import ProjectHistory from './ProjectHistory.svelte';
+
+  // A page is made for one project: another one gets a new page.
+  let { id }: { id: string } = $props();
+  const base = untrack(() => `/web/api/projects/${id}`);
+  const project = new Remote<Project>(base);
+  const myId = $derived(session.me?.id);
+  const isAdmin = $derived(session.me?.role === 'admin');
+
+  /** Counts the changes made here, so that the history is read again. */
+  let changes = $state(0);
+
+  async function reload() {
+    changes += 1;
+    await project.load();
+  }
+
+  // Renaming, in place.
+  let renaming = $state(false);
+  let name = $state('');
+  let renameFailure = $state<Failure | null>(null);
+  let renameButton = $state<HTMLButtonElement>();
+
+  function rename() {
+    [renaming, name, renameFailure] = [true, project.data?.name ?? '', null];
+  }
+
+  function stopRenaming() {
+    renaming = false;
+    queueMicrotask(() => renameButton?.focus());
+  }
+
+  async function saveName(event: SubmitEvent) {
+    event.preventDefault();
+    const answer = await change('PATCH', base, { name: name.trim() });
+    if (!answer.ok) return void (renameFailure = answer.failure);
+    await reload();
+    announce(t('Le projet a été renommé.'));
+    stopRenaming();
+  }
+
+  const focus = (input: HTMLInputElement) => input.select();
+
+  // Members: each change asks first.
+  type Asked =
+    | { what: 'role'; member: Member }
+    | { what: 'remove'; member: Member }
+    | { what: 'leave' }
+    | { what: 'join' };
+  let asked = $state<Asked | null>(null);
+  let role = $state<Role>('reader');
+  let failure = $state<Failure | null>(null);
+
+  function ask(next: Asked) {
+    failure = null;
+    role = next.what === 'role' ? next.member.role : 'reader';
+    asked = next;
+  }
+
+  /** `withoutOwner`: an administrator saying that the project may be left without one. */
+  async function carryOut(withoutOwner = false) {
+    if (!asked || !myId) return;
+    const person = asked.what === 'leave' || asked.what === 'join' ? myId : asked.member.id;
+    const path = `${base}/members/${person}${withoutOwner ? '?leave_without_owner=true' : ''}`;
+    const answer =
+      asked.what === 'remove' || asked.what === 'leave' ? await change('DELETE', path) : await change('PUT', path, { role });
+    if (!answer.ok) return void (failure = answer.failure);
+    const done = {
+      role: t('Le rôle a été modifié.'),
+      remove: t('La personne a été retirée du projet.'),
+      leave: t('Vous avez quitté le projet.'),
+      join: t('Vous avez rejoint le projet.'),
+    }[asked.what];
+    announce(done);
+    if (asked.what === 'leave') return navigate('/');
+    // Read again before the question closes: the focus goes back to a button only if it stays.
+    await reload();
+    asked = null;
+  }
+
+  function granted(member: Member): string {
+    const vars = { by: member.granted_by.name, date: day(member.granted_at) };
+    if (member.granted_by.id === member.id) {
+      return member.by_administrator ? t('A rejoint comme administrateur le {date}', vars) : t('Membre depuis le {date}', vars);
+    }
+    return member.by_administrator
+      ? t('Rôle donné par {by} le {date} · avec l’intervention d’un administrateur', vars)
+      : t('Rôle donné par {by} le {date}', vars);
+  }
+</script>
+
+<svelte:head><title>{project.data?.name ?? t('Projet')} · {session.server || 'Khairan'}</title></svelte:head>
+
+{#if project.data === null}
+  {#if project.failure}
+    <Problem page failure={project.failure} retry={() => project.load()} />
+  {:else}
+    <p class="quiet" role="status">{t('Chargement…')}</p>
+  {/if}
+{:else}
+  {@const data = project.data}
+  {#if data.role}
+    <a class="back" href="/">← {t('Mes projets')}</a>
+  {:else}
+    <a class="back" href="/admin/projects">← {t('Tous les projets')}</a>
+  {/if}
+
+  {#if renaming}
+    <form class="form" onsubmit={saveName}>
+      <input class="input" aria-label={t('Nom du projet')} bind:value={name} maxlength="120" required autocomplete="off" use:focus onkeydown={(e) => e.key === 'Escape' && stopRenaming()} />
+      <button type="submit" class="btn primary">{t('Enregistrer')}</button>
+      <button type="button" class="btn" onclick={stopRenaming}>{t('Annuler')}</button>
+    </form>
+    <h1 class="sr-only"><bdi>{data.name}</bdi></h1>
+    {#if renameFailure && renameFailure.kind !== 'signed-out'}<p class="problem" role="alert">{explain(renameFailure)}</p>{/if}
+  {:else}
+    <div class="page-head">
+      <h1 class="name" tabindex="-1" use:arrival title={data.name}><bdi>{data.name}</bdi></h1>
+      {#if data.may_manage}
+        <button type="button" class="btn" bind:this={renameButton} onclick={rename}>{t('Renommer')}</button>
+      {/if}
+    </div>
+  {/if}
+
+  <p class="lead">
+    {#if data.role}{t('Votre rôle : {role}', { role: roleName(data.role) })}. {/if}
+    {t('Les réunions se partagent depuis l’application Khairan.')}
+  </p>
+
+  {#if project.failure}<Problem failure={project.failure} retry={() => project.load()} />{/if}
+
+  {#if data.archived}
+    <p class="note warn">
+      <span class="badge warn">{t('Archivé')}</span>
+      <span>{t('Ce projet est archivé : ses réunions se lisent et se synchronisent comme avant, mais rien de nouveau n’y entre.')}</span>
+    </p>
+  {/if}
+
+  {#if !data.role}
+    <div class="note">
+      <p>{t('Vous n’êtes pas membre de ce projet. Vous le gérez comme administrateur, sans accès à ses réunions.')}</p>
+      <button type="button" class="btn" onclick={() => ask({ what: 'join' })}>{t('Rejoindre le projet')}</button>
+    </div>
+  {/if}
+
+  <section class="section" aria-labelledby="members">
+    <h2 id="members">{t('Membres')} <span class="quiet">({data.members.length})</span></h2>
+    {#if data.members.length === 0}
+      <p class="empty">{t('Ce projet n’a plus aucun membre.')}</p>
+    {:else}
+      <ul class="rows">
+        {#each data.members as member (member.id)}
+          <li>
+            <div class="what">
+              <span class="title-line">
+                <bdi class="name" title={member.name}>{member.name}</bdi>
+                {#if member.id === myId}<span class="badge">{t('Vous')}</span>{/if}
+                {#if member.closed}<span class="badge warn">{t('Compte fermé')}</span>{/if}
+              </span>
+              <div class="meta"><bdi>{granted(member)}</bdi></div>
+            </div>
+            <span class="role">{roleName(member.role)}</span>
+            {#if data.may_manage || member.id === myId}
+              <div class="does">
+                {#if data.may_manage}
+                  <button type="button" class="btn sm" aria-label={t('Modifier le rôle de {name}', { name: member.name })} onclick={() => ask({ what: 'role', member })}>{t('Modifier le rôle')}</button>
+                {/if}
+                {#if member.id === myId}
+                  <button type="button" class="btn sm danger" onclick={() => ask({ what: 'leave' })}>{t('Quitter le projet')}</button>
+                {:else}
+                  <button type="button" class="btn sm danger" aria-label={t('Retirer {name}', { name: member.name })} onclick={() => ask({ what: 'remove', member })}>{t('Retirer')}</button>
+                {/if}
+              </div>
+            {/if}
+          </li>
+        {/each}
+      </ul>
+    {/if}
+    <details>
+      <summary>{t('Ce que permet chaque rôle')}</summary>
+      <dl>
+        {#each ROLES as each (each)}
+          <dt>{roleName(each)}</dt>
+          <dd>{roleCan(each)}</dd>
+        {/each}
+      </dl>
+    </details>
+  </section>
+
+  {#if data.may_manage}
+    <AddPerson {base} project={data} added={reload} />
+    <ProjectHistory {base} {changes} />
+  {/if}
+
+  {#if asked?.what === 'role'}
+    <Dialog title={t('Rôle de {name}', { name: asked.member.name })} confirm={t('Enregistrer')} {failure} onconfirm={() => carryOut()} onclose={() => (asked = null)}>
+      <RoleChoice bind:role />
+      {#snippet instead()}
+        {#if failure?.kind === 'last-owner' && isAdmin}
+          <button type="button" class="btn danger" onclick={() => carryOut(true)}>{t('Laisser le projet sans propriétaire')}</button>
+        {/if}
+      {/snippet}
+    </Dialog>
+  {:else if asked?.what === 'join'}
+    <Dialog title={t('Rejoindre le projet')} confirm={t('Rejoindre')} {failure} onconfirm={() => carryOut()} onclose={() => (asked = null)}>
+      <p>{t('Vous aurez accès à ses réunions, selon le rôle choisi. Les propriétaires du projet verront que vous l’avez rejoint, et quand.')}</p>
+      <RoleChoice bind:role />
+    </Dialog>
+  {:else if asked}
+    {@const leaving = asked.what === 'leave'}
+    <Dialog
+      title={leaving ? t('Quitter « {project} » ?', { project: data.name }) : t('Retirer {name} du projet ?', { name: asked.what === 'remove' ? asked.member.name : '' })}
+      confirm={leaving ? t('Quitter le projet') : t('Retirer du projet')}
+      danger
+      {failure}
+      onconfirm={() => carryOut()}
+      onclose={() => (asked = null)}
+    >
+      {#if leaving}
+        <p>{t('Vous ne verrez plus ce projet. Votre application Khairan supprimera les copies de ses réunions à la prochaine synchronisation.')}</p>
+      {:else}
+        <p>{t('Cette personne ne verra plus ce projet. Son application Khairan supprimera les copies de ses réunions à la prochaine synchronisation.')}</p>
+      {/if}
+      <p>{t('Ce qui a déjà été exporté ou copié n’est pas repris.')}</p>
+      {#snippet instead()}
+        {#if failure?.kind === 'last-owner' && isAdmin}
+          <button type="button" class="btn danger" onclick={() => carryOut(true)}>{leaving ? t('Quitter quand même') : t('Retirer quand même')}</button>
+        {/if}
+      {/snippet}
+    </Dialog>
+  {/if}
+{/if}
+
+<style>
+  .back {
+    display: inline-block;
+    margin-bottom: 8px;
+    color: var(--accent-text);
+    text-decoration: none;
+  }
+  .page-head h1 {
+    font-size: var(--fs-h1);
+  }
+  .role {
+    min-width: 92px;
+    font-weight: 500;
+  }
+  /* The same width for every member, so that the roles stand in one column. */
+  .does {
+    justify-content: flex-end;
+    min-width: 236px;
+  }
+  details {
+    margin-top: 10px;
+    color: var(--text-2);
+  }
+  summary {
+    padding: 4px 0;
+  }
+  dl {
+    margin: 4px 0 0;
+    display: grid;
+    grid-template-columns: max-content 1fr;
+    gap: 4px 12px;
+  }
+  dt {
+    font-weight: 600;
+    color: var(--text);
+  }
+  dd {
+    margin: 0;
+  }
+  .form {
+    margin-bottom: 8px;
+  }
+  @media (max-width: 520px) {
+    .role {
+      min-width: 100%;
+    }
+    .does {
+      justify-content: flex-start;
+      min-width: 100%;
+    }
+  }
+</style>
