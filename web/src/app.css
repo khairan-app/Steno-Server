@@ -119,6 +119,8 @@ main > .note:first-child { margin: 0 0 20px; }
 .filter { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 20px; }
 .filter .input { flex: 1 1 220px; max-width: 360px; }
 .filter + .rows { margin-top: 10px; }
+.sort { display: flex; align-items: center; gap: 8px; max-width: 100%; }
+.filter .sort .input { flex: 0 1 auto; min-width: 0; }
 .more { margin-top: 12px; }
 
 .form { display: flex; flex-wrap: wrap; gap: 8px; }

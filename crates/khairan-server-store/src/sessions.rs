@@ -50,6 +50,15 @@ impl Actor {
     }
 }
 
+/// Whether a browser's session is open: it has not reached its end, at the time bound to `$now`,
+/// and was seen since the one bound to `$idle`.
+macro_rules! open_session {
+    ($now:literal, $idle:literal) => {
+        concat!("ends_at > ", $now, " AND last_seen_at > ", $idle)
+    };
+}
+pub(crate) use open_session;
+
 fn token_hash(token: &str) -> [u8; 32] {
     Sha256::digest(token.as_bytes()).into()
 }
@@ -115,12 +124,14 @@ impl Tx<'_> {
     /// The person's sessions that are still open, the newest first, at most 100.
     pub fn sessions(&self, actor: &Actor) -> Result<Vec<Session>, Error> {
         self.check_actor(actor)?;
+        let sql = concat!(
+            "SELECT id, created_at, last_seen_at, ends_at FROM session WHERE person_id = ?1 AND ",
+            open_session!("?2", "?3"),
+            " ORDER BY created_at DESC, id LIMIT 100"
+        );
         Ok(self
             .db
-            .prepare(
-                "SELECT id, created_at, last_seen_at, ends_at FROM session
-                 WHERE person_id = ?1 AND ends_at > ?2 AND last_seen_at > ?3 ORDER BY created_at DESC, id LIMIT 100",
-            )?
+            .prepare(sql)?
             .query_map(params![actor.person, self.now, self.now.minus(SESSION_IDLE)], |r| {
                 let id: Id = r.get(0)?;
                 let current = Some(id) == actor.session;

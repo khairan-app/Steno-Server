@@ -216,6 +216,19 @@ impl std::fmt::Debug for Account {
     }
 }
 
+/// Whether the computer `d` is signed in at the time bound to `$now`: not revoked, and its refresh
+/// token not at its end. A closed account is the caller's to leave out.
+macro_rules! signed_in_device {
+    ($now:literal) => {
+        concat!(
+            "d.revoked_at IS NULL AND EXISTS (SELECT 1 FROM token t WHERE t.device_id = d.id AND t.kind = 'refresh' AND t.expires_at > ",
+            $now,
+            ")"
+        )
+    };
+}
+pub(crate) use signed_in_device;
+
 /// The most browsers, and the most computers, one person stays signed in on. A sign-in past it is
 /// not refused: the one that has not been seen for the longest is signed out.
 pub const MOST_SIGNED_IN: u32 = 20;
@@ -487,14 +500,14 @@ impl Tx<'_> {
     /// accepts. One whose refresh token reached its end is signed out, though nobody revoked it.
     pub fn devices(&self, actor: &Actor) -> Result<Vec<Device>, Error> {
         self.check_actor(actor)?;
+        let sql = concat!(
+            "SELECT id, name, created_at, last_seen_at FROM device d WHERE person_id = ?1 AND ",
+            signed_in_device!("?2"),
+            " ORDER BY created_at DESC, id LIMIT 100"
+        );
         Ok(self
             .db
-            .prepare(
-                "SELECT id, name, created_at, last_seen_at FROM device d
-                 WHERE person_id = ?1 AND revoked_at IS NULL
-                   AND EXISTS (SELECT 1 FROM token t WHERE t.device_id = d.id AND t.kind = 'refresh' AND t.expires_at > ?2)
-                 ORDER BY created_at DESC, id LIMIT 100",
-            )?
+            .prepare(sql)?
             .query_map(params![actor.person, self.now], |r| {
                 let id: Id = r.get(0)?;
                 Ok(Device { id, name: r.get(1)?, created_at: r.get(2)?, last_seen_at: r.get(3)?, current: Some(id) == actor.device })
@@ -522,10 +535,11 @@ impl Tx<'_> {
     /// Signs out the computers past [`MOST_SIGNED_IN`], `new` being one that stays. Run inside a
     /// change.
     fn make_room_for_device(&self, person: Id, new: Id) -> Result<(), Error> {
-        let sql = "SELECT id FROM device d
-                   WHERE person_id = ?1 AND id <> ?2 AND revoked_at IS NULL
-                     AND EXISTS (SELECT 1 FROM token t WHERE t.device_id = d.id AND t.kind = 'refresh' AND t.expires_at > ?3)
-                   ORDER BY last_seen_at DESC, rowid DESC LIMIT -1 OFFSET ?4";
+        let sql = concat!(
+            "SELECT id FROM device d WHERE person_id = ?1 AND id <> ?2 AND ",
+            signed_in_device!("?3"),
+            " ORDER BY last_seen_at DESC, rowid DESC LIMIT -1 OFFSET ?4"
+        );
         let past = self
             .db
             .prepare(sql)?

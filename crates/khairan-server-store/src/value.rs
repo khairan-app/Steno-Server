@@ -103,6 +103,13 @@ impl Time {
         format!("{year:04}-{month:02}-{day:02}T{hours:02}:{minutes:02}:{seconds:02}{fraction}Z")
     }
 
+    /// The day alone, in UTC, as `2026-03-03`.
+    pub fn day(self) -> String {
+        let mut day = self.rfc3339();
+        day.truncate(10);
+        day
+    }
+
     pub(crate) fn plus(self, duration: Duration) -> Self {
         Self(self.0.saturating_add(i64::try_from(duration.as_millis()).unwrap_or(i64::MAX)))
     }
