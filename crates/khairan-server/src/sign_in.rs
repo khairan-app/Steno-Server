@@ -128,6 +128,13 @@ impl fmt::Debug for Return<'_> {
     }
 }
 
+impl Renewed {
+    fn read(body: &Value) -> Self {
+        let text = |member: &str| body[member].as_str().filter(|text| !text.is_empty()).map(|text| Secret::new(text.to_owned()));
+        Self { refresh_token: text("refresh_token"), id_token: text("id_token") }
+    }
+}
+
 /// A person, as the provider vouches for them at this sign-in. Who they are is `issuer` and
 /// `subject`; the rest is for display, and `groups` for their rights.
 pub struct Identity {
@@ -140,6 +147,17 @@ pub struct Identity {
     pub may_administer_server: bool,
     /// Member of one of `access.project_creators`. `false` when the company names none.
     pub in_creator_group: bool,
+    /// What the provider gave to be asked about this person again, at a sign-in.
+    pub refresh_token: Option<Secret>,
+}
+
+/// What the provider answered to a refresh token. It may hold less than at a sign-in.
+#[derive(Debug)]
+pub struct Renewed {
+    /// In place of the one that was used.
+    pub refresh_token: Option<Secret>,
+    /// Without one, nothing is learnt of the person.
+    pub id_token: Option<Secret>,
 }
 
 /// Shows nothing of the person: an identity that ends up in a log must not name anybody.
@@ -169,6 +187,7 @@ struct Known {
     token_endpoint: String,
     secret_in_form: bool,
     groups_scope: bool,
+    offline_scope: bool,
     keys: Vec<Jwk>,
 }
 
@@ -227,12 +246,17 @@ impl Provider {
         let known = self.known(now).await?;
         let (state, nonce, verifier) = (random()?, random()?, random()?);
         let challenge = URL_SAFE_NO_PAD.encode(digest(&SHA256, verifier.as_bytes()));
-        let scope = if known.groups_scope { "openid profile email groups" } else { "openid profile email" };
+        let mut scope = "openid profile email".to_owned();
+        for (listed, more) in [(known.groups_scope, " groups"), (known.offline_scope, " offline_access")] {
+            if listed {
+                scope.push_str(more);
+            }
+        }
         let query = form(&[
             ("response_type", "code"),
             ("client_id", &self.client_id),
             ("redirect_uri", &self.redirect_uri),
-            ("scope", scope),
+            ("scope", &scope),
             ("state", &state),
             ("nonce", &nonce),
             ("code_challenge", &challenge),
@@ -257,9 +281,61 @@ impl Provider {
         let code = back.code.filter(|code| !code.is_empty() && code.len() <= 4096);
         let code = code.ok_or_else(|| failure("the browser brought back no code from the provider"))?;
         let known = self.known(now).await?;
-        let token = self.exchange(&known, code, &trip.verifier).await?;
-        let claims = self.verified(&token, known, now).await?;
-        self.identity(&claims, &trip.nonce, now)
+        let answer = self.exchange(&known, code, &trip.verifier).await?;
+        let token = answer.id_token.ok_or_else(|| unavailable("the provider gave no identity token"))?;
+        let claims = self.verified(token.expose(), known, now).await?;
+        let identity = self.identity(&claims, Some(&trip.nonce), now)?;
+        self.allowed(&identity)?;
+        Ok(Identity { refresh_token: answer.refresh_token, ..identity })
+    }
+
+    /// Asks again about a person, with the token the provider gave. A failure that is not temporary
+    /// is its refusal.
+    pub async fn renew(&self, refresh_token: &str, now: SystemTime) -> Result<Renewed, Failure> {
+        let known = self.known(now).await?;
+        let (status, body) = self.ask(&known, vec![("grant_type", "refresh_token"), ("refresh_token", refresh_token)]).await?;
+        if status != http::StatusCode::OK {
+            let error = error_code(body["error"].as_str().unwrap_or_default());
+            let why = format!("the provider did not renew: HTTP {}, {error}", status.as_u16());
+            // Only the words that are about this person, in an answer about this request. A wrong
+            // secret or a server that fails would otherwise sign the whole company out.
+            let no = ["invalid_grant", "access_denied", "interaction_required", "login_required", "consent_required"];
+            let refused = matches!(status.as_u16(), 400 | 401 | 403) && no.contains(&error);
+            return Err(Failure { why, temporary: !refused });
+        }
+        if !body.is_object() {
+            return Err(unavailable("the provider did not answer with JSON"));
+        }
+        Ok(Renewed::read(&body))
+    }
+
+    /// What a renewed identity token says of the person signed in as `subject`, checked as at a
+    /// sign-in but for the nonce.
+    ///
+    /// A token that does not pass is not believed and says nothing of the person: the failure is
+    /// temporary, or a key published late would sign the whole company out. What refuses is a token
+    /// that passes and is of somebody else, or outside `access.allowed_groups`.
+    pub async fn word(&self, token: &str, subject: &str, now: SystemTime) -> Result<Identity, Failure> {
+        let believed = async {
+            let known = self.known(now).await?;
+            let claims = self.verified(token, known, now).await?;
+            self.identity(&claims, None, now)
+        };
+        let identity = believed.await.map_err(|why| Failure { temporary: true, ..why })?;
+        if identity.subject != subject {
+            return Err(failure("the identity token is of another person than the one who signed in"));
+        }
+        self.allowed(&identity)?;
+        Ok(identity)
+    }
+
+    fn allowed(&self, identity: &Identity) -> Result<(), Failure> {
+        match &self.allowed_groups {
+            Some(allowed) if !identity.groups.iter().any(|group| allowed.contains(group)) => {
+                Err(failure("this person is in none of the groups of access.allowed_groups"))
+            }
+            _ => Ok(()),
+        }
     }
 
     fn cache(&self) -> std::sync::MutexGuard<'_, Cache> {
@@ -323,13 +399,14 @@ impl Provider {
         let methods = "token_endpoint_auth_methods_supported";
         let secret_in_form = lists(methods, "client_secret_basic") == Some(false) && lists(methods, "client_secret_post") == Some(true);
         let groups_scope = lists("scopes_supported", "groups") == Some(true);
+        let offline_scope = lists("scopes_supported", "offline_access") == Some(true);
 
         let published = self.json(&jwks_uri).await?;
         let keys = published["keys"].as_array().ok_or_else(|| failure("the provider publishes no list of keys"))?;
         // A key of a kind this server does not know does not hide the others.
         let keys = keys.iter().take(100).filter_map(|key| serde_json::from_value(key.clone()).ok()).collect();
 
-        Ok(Known { read_at: now, authorization_endpoint, token_endpoint, secret_in_form, groups_scope, keys })
+        Ok(Known { read_at: now, authorization_endpoint, token_endpoint, secret_in_form, groups_scope, offline_scope, keys })
     }
 
     async fn json(&self, url: &str) -> Result<Value, Failure> {
@@ -344,14 +421,23 @@ impl Provider {
     }
 
     /// Trades the code for the identity token.
-    async fn exchange(&self, known: &Known, code: &str, verifier: &str) -> Result<String, Failure> {
-        let mut fields = vec![
-            ("grant_type", "authorization_code"),
-            ("code", code),
-            ("redirect_uri", &self.redirect_uri),
-            ("code_verifier", verifier),
-            ("client_id", &self.client_id),
-        ];
+    async fn exchange(&self, known: &Known, code: &str, verifier: &str) -> Result<Renewed, Failure> {
+        let fields =
+            vec![("grant_type", "authorization_code"), ("code", code), ("redirect_uri", &self.redirect_uri), ("code_verifier", verifier)];
+        let (status, body) = self.ask(known, fields).await?;
+        if status != http::StatusCode::OK {
+            let error = error_code(body["error"].as_str().unwrap_or_default());
+            let why = format!("the provider refused the code: HTTP {}, {error}", status.as_u16());
+            // Only a `4xx` is an answer about this sign-in, and not one that says to come later.
+            let temporary = !status.is_client_error() || matches!(status.as_u16(), 408 | 429);
+            return Err(Failure { why, temporary });
+        }
+        Ok(Renewed::read(&body))
+    }
+
+    /// Sends the token endpoint a form, with the client's secret, and reads what it answers.
+    async fn ask<'a>(&'a self, known: &Known, mut fields: Vec<(&'a str, &'a str)>) -> Result<(http::StatusCode, Value), Failure> {
+        fields.push(("client_id", &self.client_id));
         let mut request = http::Request::post(&known.token_endpoint)
             .header("accept", "application/json")
             .header("content-type", "application/x-www-form-urlencoded");
@@ -363,17 +449,7 @@ impl Provider {
         }
         let request = request.body(form(&fields)).map_err(|_error| failure("the token request cannot be made"))?;
         let answer = self.outbound.send(request).await.map_err(|why| unavailable(format!("the provider: {why}")))?;
-        let body: Value = serde_json::from_slice(answer.body()).unwrap_or_default();
-        if answer.status() != http::StatusCode::OK {
-            let error = error_code(body["error"].as_str().unwrap_or_default());
-            let status = answer.status();
-            let why = format!("the provider refused the code: HTTP {}, {error}", status.as_u16());
-            // Only a `4xx` is an answer about this sign-in, and not one that says to come later.
-            let temporary = !status.is_client_error() || matches!(status.as_u16(), 408 | 429);
-            return Err(Failure { why, temporary });
-        }
-        let token = body["id_token"].as_str().map(str::to_owned);
-        token.ok_or_else(|| unavailable("the provider gave no identity token"))
+        Ok((answer.status(), serde_json::from_slice(answer.body()).unwrap_or_default()))
     }
 
     /// The claims of the token, once its signature is checked with a key the provider publishes.
@@ -412,7 +488,7 @@ impl Provider {
         may
     }
 
-    fn identity(&self, claims: &Value, nonce: &str, now: SystemTime) -> Result<Identity, Failure> {
+    fn identity(&self, claims: &Value, nonce: Option<&str>, now: SystemTime) -> Result<Identity, Failure> {
         let refuse = |why: &str| Err(failure(format!("the identity token {why}")));
         if claims["iss"].as_str() != Some(self.issuer.as_str()) {
             return refuse("is of another issuer");
@@ -436,7 +512,7 @@ impl Provider {
         if from_the_future(&claims["iat"]) || claims.get("nbf").is_some_and(from_the_future) {
             return refuse("is from the future, or says no time of issue");
         }
-        if !claims["nonce"].as_str().is_some_and(|theirs| same(theirs, nonce)) {
+        if nonce.is_some_and(|nonce| !claims["nonce"].as_str().is_some_and(|theirs| same(theirs, nonce))) {
             return refuse("does not carry the nonce of this sign-in");
         }
         // The key of a person: refused rather than cleaned, which could turn it into another's.
@@ -445,11 +521,6 @@ impl Provider {
         };
 
         let groups = self.groups(claims)?;
-        if let Some(allowed) = &self.allowed_groups
-            && !groups.iter().any(|group| allowed.contains(group))
-        {
-            return Err(failure("this person is in none of the groups of access.allowed_groups"));
-        }
         let text = |claim: &str, most: usize| claims[claim].as_str().map(|t| cleaned(t, most)).filter(|t| !t.is_empty());
         Ok(Identity {
             issuer: self.issuer.clone(),
@@ -459,6 +530,7 @@ impl Provider {
             may_administer_server: self.admin_group.as_ref().is_some_and(|admins| groups.contains(admins)),
             in_creator_group: groups.iter().any(|group| self.project_creators.contains(group)),
             groups,
+            refresh_token: None,
         })
     }
 

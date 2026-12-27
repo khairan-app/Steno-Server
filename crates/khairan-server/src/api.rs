@@ -24,6 +24,7 @@ use tokio::io::AsyncReadExt as _;
 use tokio::time::Instant;
 
 use crate::data::Data;
+use crate::directory::Directory;
 use crate::http::{self, Fault, Info, Limits, Log, guard, routes};
 use crate::limits::{Limited, Reached};
 use crate::metrics::Metrics;
@@ -51,11 +52,34 @@ struct Api {
     limited: Arc<Limited>,
 }
 
+/// The routes that sign people in, and who asks the identity provider about them again.
+#[derive(Debug)]
+pub struct SignInDoor {
+    pub(crate) router: Router,
+    pub(crate) directory: Option<Arc<Directory>>,
+}
+
+/// Routes that sign nobody in: there is nobody to ask.
+impl From<Router> for SignInDoor {
+    fn from(router: Router) -> Self {
+        Self { router, directory: None }
+    }
+}
+
 /// The whole service: the public routes, these, those of `sign_in`, which ask for no token, and the
 /// bounds every request goes through.
-pub fn app(info: &Info, data: Data, sign_in: Router, clock: Clock, limits: &Limits, log: Log, metrics: Arc<Metrics>) -> Router {
+pub fn app(
+    info: &Info,
+    data: Data,
+    sign_in: impl Into<SignInDoor>,
+    clock: Clock,
+    limits: &Limits,
+    log: Log,
+    metrics: Arc<Metrics>,
+) -> Router {
+    let SignInDoor { router: sign_in, directory } = sign_in.into();
     let limited = Arc::new(Limited::default());
-    let web = web::Web::new(info, data.clone(), clock.clone(), log.clone(), metrics.clone(), limited.clone());
+    let web = web::Web::new(info, data.clone(), clock.clone(), log.clone(), metrics.clone(), limited.clone(), directory);
     let api = Arc::new(Api {
         everyone_creates_projects: info.everyone_creates_projects,
         data: data.clone(),

@@ -4,7 +4,7 @@
 mod common;
 
 use common::*;
-use khairan_server_store::{Error, Refresh, SignIn, Store, Tokens};
+use khairan_server_store::{Error, Held, Refresh, SignIn, Store, Tokens, Word};
 
 fn rotated(refresh: Refresh) -> Tokens {
     match refresh {
@@ -135,6 +135,9 @@ fn rotation_does_not_extend_the_maximum_lifetime() {
     let store = Store::open(&tmp.data()).unwrap();
     let (_, first) = sign_in(&store, "ada");
     let week = 7 * 24 * 3600;
+    // The identity provider vouched again just before: the end is the sign-in's own.
+    let word = Word::Says { administrator_by_group: None, project_creator: false };
+    assert!(store.directory_answered(at(week - 2), Held::Device(first.device), word).unwrap());
     let second = rotated(store.refresh(at(week - 1), &first.refresh_token).unwrap());
     assert!(matches!(store.refresh(at(week), &second.refresh_token).unwrap(), Refresh::Refused));
 }

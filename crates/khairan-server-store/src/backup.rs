@@ -27,9 +27,10 @@ const KEY: &str = "token.key";
 /// In a data directory while a restore writes it: what a cut one leaves is never served.
 pub(crate) const RESTORING: &str = "restoring";
 
-/// The tables a copy of the database leaves empty: what they hold opens a session. A test fails for
+/// The tables a copy of the database leaves empty: what they hold opens a session, here or at the
+/// identity provider. A test fails for
 /// a table that is in neither list, so that a new one is looked at.
-const CREDENTIALS: [&str; 2] = ["token", "session"];
+const CREDENTIALS: [&str; 3] = ["token", "session", "provider_token"];
 #[cfg(test)]
 const KEPT: [&str; 9] =
     ["server", "person", "device", "project", "project_grant", "shared_meeting", "subscription", "audit_event", "audit_head"];

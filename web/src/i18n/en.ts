@@ -249,6 +249,8 @@ export default {
   'Un code de connexion de {by} a servi deux fois : ce qu’il avait ouvert a été fermé.': 'A sign-in code of {by} was used twice: what it had opened was closed.',
   '{by} a déconnecté un de ses appareils.': '{by} signed out one of their devices.',
   '{by} a déconnecté un appareil de {person}.': '{by} signed out a device of {person}.',
+  'L’annuaire ne confirme plus {by} : l’appareil ou le navigateur a été déconnecté.':
+    'The directory no longer vouches for {by}: the computer or the browser was signed out.',
   '{by} a fermé le compte de {person}.': '{by} closed the account of {person}.',
   '{by} a rouvert le compte de {person}.': '{by} reopened the account of {person}.',
   '{by} a donné le rôle d’administrateur à {person}.': '{by} gave {person} the administrator role.',

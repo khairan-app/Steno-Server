@@ -191,6 +191,8 @@ holds it at a time, through a lock on `lock`.
 - `token.key`: signs the refresh tokens (section 7). **It is backed up with the database**: the server
   refuses a database that lost it, and a new key would stop closed accounts from being told apart. It
   signs nobody in: a refresh token is accepted only when its hash is the one the database holds.
+- `directory.key`: encrypts the identity provider's refresh tokens (section 5). **It is in no backup**;
+  without it the server makes another, and people sign in again.
 - `files/`: the shared files, each named by its SHA-256. A file is written beside, flushed and
   renamed before the database names it, and removed after the database stopped naming it, so a crash
   can only leave an unused file. Those are removed at start. Files without any database are refused,
@@ -222,8 +224,8 @@ it is made for its owner alone, and cannot be inside the data directory. It hold
 - `complete`, written last, with the time of the backup. A folder without it, left by a crash or a
   full disk, is not a backup: `restore` and `check` refuse it. A command that fails removes it.
 
-No lock is held while it lasts. **It holds no token, no session nor the hash of one**: the `token` and
-`session` tables are emptied, their bytes overwritten, and every device is marked signed out. The devices themselves stay,
+No lock is held while it lasts. **It holds no token, no session nor the hash of one**: the `token`,
+`session` and `provider_token` tables are emptied, their bytes overwritten, and every device is marked signed out. The devices themselves stay,
 so that the old token of a closed account is still answered as one. The provider's client secret is
 not in the data directory. A test fails for a new table until it is said to be kept or emptied.
 
@@ -366,31 +368,51 @@ issuer and subject, so a later version can add one without changing what is stor
   subject, never by email (emails change and get reused). Groups come from a configurable claim at
   each sign-in, then from provisioning. So whoever administers the provider decides who holds the
   roles mapped from its groups: the server cannot prevent it, it makes it visible (section 9).
-- **How soon a change in the directory applies** (**decided on 2026-12-27**, #84; not built yet: until then, at
-  the next sign-in). While a person uses the server, it asks the provider about them again, **once every
-  15 minutes**: at the app's refresh, whose access token lasts that long, and in a browser at the first
-  request after that time. Groups, `access.allowed_groups` and the administrator's group are read
-  again from the answer. Three cases:
-  - the provider **refuses** (account disabled, access withdrawn, its token ended): the device or the
-    session concerned ends, and the person signs in again if they still can. The app keeps its copies, as
-    for any sign-in that ends: a refusal is not a closed account;
-  - the provider **does not answer**, or answers without an identity token: the last word it gave holds,
+- **How soon a change in the directory applies** (**decided on 2026-12-27**, #84). While a person uses the
+  server, it asks the provider about them again, **once every 15 minutes**: at the app's refresh, whose
+  access token lasts that long (when the last question is 10 minutes old, so that an app that comes a
+  little early is still asked about), and in a browser at the first request after 15 minutes. Groups,
+  `access.allowed_groups` and the administrator's group are read again from the answer. Three cases:
+  - the provider **refuses** (account disabled, access withdrawn, its token ended), or says that the
+    person is outside `access.allowed_groups` or is another subject: the device or the session concerned
+    ends, with the event `sign_in_ended`, and the person signs in again if they still can. The app keeps its copies, as for any sign-in that ends: a refusal
+    is not a closed account;
+  - the provider **does not answer**, or answers without an identity token, or with one that does not
+    pass: the last word it gave holds,
     for **one day** at most since it was given. Then the sign-in ends;
   - the provider **gives nothing to ask again with** (no refresh token): the same day holds, so people sign
     in once a day. `docs/operating.md` says how to allow it at the usual providers.
 
   So nothing the server believes of a person from the directory is ever older than a day, whatever
-  `access.sign_in_days` says, which stays the longest a sign-in lasts.
+  `access.sign_in_days` says, which stays the longest a sign-in lasts. An app that was off for longer is
+  not signed out before the provider is asked: its answer is a new word.
+- **What is asked.** The scope `offline_access`, when the discovery document lists it. A refusal is a
+  `400`, `401` or `403` with `invalid_grant`, `access_denied`, `interaction_required`, `login_required` or
+  `consent_required`; anything else is silence, a wrong client secret included, so that a mistake of the
+  operator does not sign the whole company out. A renewed identity token is checked as at the sign-in
+  but for the nonce. One that does not pass (a key not published yet, a wrong signature, another issuer
+  or audience, a time from the future, groups left out) says nothing of the person: it is silence. Only
+  a token that passes can refuse, by another subject or by `access.allowed_groups`.
+- **Nobody waits long.** One question at a time for one sign-in, outside any transaction, and to the
+  end even if whoever asked has gone. A request waits 3 seconds at most, then counts it as silence.
+  A sign-in that would end without an answer waits as long as the server's requests to the provider
+  may take (15 seconds each, three when nothing is kept of its documents).
+  A provider that just failed is left alone for 30 seconds, except for a sign-in that would end without
+  its answer.
+- **The clock.** The day counts from the time written with the word, which a restart keeps. A question
+  dated in the future says that the clock was put back: the word is then worth nothing until the
+  provider renews it. Residual: a clock put back by less than the time since the last question, while
+  the server was not asked, lengthens the day by as much.
 - **The provider's refresh tokens** are what this costs: one for each device and each session, kept by the
-  server and sent to the provider only. They are encrypted with a key kept beside the database, never
-  written in a log, left out of every backup like the other credentials, and deleted with the device or the
-  session. The provider accepts one only with the server's own secret. The operator of the host has both, as
-  they can already read everything stored.
+  server and sent to the provider's token endpoint only. They are encrypted (AES-256-GCM) with
+  `directory.key`, each bound to its sign-in, never written in a log, left out of every backup like the
+  other credentials, and deleted with the device or the session. A lost or changed key means that
+  people sign in again. The provider accepts a token only with the server's own secret. The operator of
+  the host has both, as they can already read everything stored.
 - **Provisioning (SCIM 2.0)**, phase 3: people and groups pushed by the identity provider. A
   deactivated person's account is **closed**: every session and device token stops working at once.
-  Without SCIM, an administrator closes the account. Until then, a person removed from the directory
-  can no longer sign in: their app stops syncing when its refresh token reaches its maximum lifetime,
-  and keeps its copies.
+  Without SCIM, an administrator closes the account. Until then, what a person removed from the directory
+  is signed in on ends as said above, and their app keeps its copies.
 - **A closed account can be opened again** by an administrator, so that a mistake or a person who
   comes back is not locked out for good (#159). The person signs in again, and the directory decides
   whether they may (`access.allowed_groups` included). Their roles on projects are kept, as while the
@@ -403,8 +425,7 @@ issuer and subject, so a later version can add one without changing what is stor
   never leave the server. The flow, the answers and the refusals are in the
   [contract](https://github.com/khairan-app/khairan/blob/main/docs/contracts.md#13-company-server) (Finding the server and signing in); what they ask of the server is in
   section 7. The server's own choices: an access token of 15 minutes, and a maximum lifetime of the
-  refresh token (`access.sign_in_days`, 7 by default, 90 at most), which is also how long a person
-  removed from the directory can still read. Each person sees and revokes their devices; an administrator can
+  refresh token (`access.sign_in_days`, 7 by default, 90 at most). Each person sees and revokes their devices; an administrator can
   revoke all of a person's devices.
 - **The web interface** uses a server-side session (below).
 - **The MCP endpoint** follows the MCP authorization specification: the server is the OAuth
@@ -414,8 +435,8 @@ issuer and subject, so a later version can add one without changing what is stor
   in** (`admin bootstrap <person id>`): no e-mail address is ever trusted to name one. A fresh server
   is not open meanwhile: nobody is an administrator until the group or this command says so. The group
   is optional: some providers send no group. The database tells the two apart: the group gives and
-  takes its role at each sign-in, with an audit event for each change, and never touches the one the
-  operator named. So leaving the group takes effect at the person's next sign-in. Without
+  takes its role at each word of the provider, with an audit event for each change, and never touches the one the
+  operator named. So leaving the group takes effect as soon as the provider is asked again. Without
   `access.admin_group`, a sign-in changes no role. The command is refused while anybody
   administers, by either way.
 - **Small teams**: "adding people by hand" means granting project roles to people who **already signed in
@@ -487,8 +508,8 @@ stops serving at once.
 
 Who may create a project is the company's choice (#9, **decided**): everyone signed in; or, with
 `access.project_creators`, the members of the groups it names and the administrators (an empty list:
-the administrators only). Groups are known at a sign-in only, so one yes or no per person is kept
-from the last one, not the groups. A change of group takes effect at the next sign-in.
+the administrators only). One yes or no per person is kept from the provider's last word, not the
+groups.
 
 Server roles:
 
@@ -1258,6 +1279,9 @@ Before any first release this section is reviewed again with the implemented cod
 | A contributor | Fakes the name of who shared | `shared_by` comes from the authenticated person, never from the file's free-text `sender` |
 | Meeting text | Prompt injection into the company's AI or an MCP client | Meeting text passed as data with clear boundaries; the AI has no tools and no write access; answers are text only; retrieval limited to the asker's rights, so an injected instruction cannot widen what the AI sees |
 | The web interface | Cross-site scripting from meeting text | Rendering escapes text; Markdown rendered with an allowlist sanitizer; strict Content Security Policy; no third-party scripts |
+| Whoever copies the database alone | Uses the provider's refresh tokens | Encrypted with a key that is not in it, and worth nothing without the client secret. Without the key they are noise |
+| Whoever copies the database and `directory.key` | The same | Reads them; using one still takes the client secret. That is the whole data directory and the configuration, so the host: out of scope, as above |
+| Somebody removed from the directory, or out of its groups | Goes on reading | The provider is asked again every 15 minutes of use, and its last word holds a day at most (section 5). Residual: that day, when the provider cannot be reached or gives nothing to ask with |
 | A compromised device | Uses its tokens | The person or an administrator revokes the device; refresh tokens have a maximum lifetime |
 | Anyone | Floods the server | Size and time limits before anything is read; rates for a person, a device and, at sign-in only, an address (section 12). Residual: connections held from one machine, and reads with a credential that opens nothing |
 | The Khairan project, or anyone pretending to be it | Receives data, pushes code or configuration | The server never calls any project host (G9): no update check, no telemetry, no remote configuration. Updates are installed by the operator |

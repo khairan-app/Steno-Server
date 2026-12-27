@@ -29,7 +29,10 @@ CREATE TABLE device (
     name TEXT NOT NULL,
     created_at INTEGER NOT NULL,
     last_seen_at INTEGER NOT NULL,
-    revoked_at INTEGER
+    revoked_at INTEGER,
+    -- When the identity provider last spoke of this sign-in, and when it was last asked.
+    word_at INTEGER NOT NULL,
+    asked_at INTEGER NOT NULL
 ) STRICT;
 CREATE INDEX device_person ON device (person_id);
 
@@ -50,9 +53,27 @@ CREATE TABLE session (
     hash BLOB NOT NULL UNIQUE,
     created_at INTEGER NOT NULL,
     last_seen_at INTEGER NOT NULL,
-    ends_at INTEGER NOT NULL
+    ends_at INTEGER NOT NULL,
+    word_at INTEGER NOT NULL,
+    asked_at INTEGER NOT NULL
 ) STRICT;
 CREATE INDEX session_person ON session (person_id);
+
+-- The identity provider's refresh token of a device or a session, encrypted with a key kept beside
+-- the database. It goes with its sign-in, whatever ends it.
+CREATE TABLE provider_token (
+    held_by TEXT PRIMARY KEY,
+    sealed BLOB NOT NULL
+) STRICT;
+CREATE TRIGGER provider_token_of_session AFTER DELETE ON session BEGIN
+    DELETE FROM provider_token WHERE held_by = OLD.id;
+END;
+CREATE TRIGGER provider_token_of_closed_account AFTER UPDATE OF closed_at ON person WHEN NEW.closed_at IS NOT NULL BEGIN
+    DELETE FROM provider_token WHERE held_by IN (SELECT id FROM device WHERE person_id = NEW.id);
+END;
+CREATE TRIGGER provider_token_of_device AFTER UPDATE OF revoked_at ON device WHEN NEW.revoked_at IS NOT NULL BEGIN
+    DELETE FROM provider_token WHERE held_by = OLD.id;
+END;
 
 CREATE TABLE project (
     id TEXT PRIMARY KEY,

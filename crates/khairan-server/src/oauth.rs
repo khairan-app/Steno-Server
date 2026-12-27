@@ -21,12 +21,15 @@ use axum::response::{AppendHeaders, IntoResponse as _, Response};
 use axum::routing::{get, post};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use khairan_server_store::{ACCESS_LIFETIME, Error, Id, Refresh, SignIn, Time, Tokens, cleaned};
+use khairan_server_store::{ACCESS_LIFETIME, Error, Held, Id, Refresh, SignIn, Time, Tokens, cleaned};
 use serde_json::{Value, json};
 
+use crate::api::SignInDoor;
 use crate::api::{SESSION_COOKIE, kind_of};
 use crate::config::Config;
+use crate::config::Secret;
 use crate::data::Data;
+use crate::directory::{Directory, FOR_A_DEVICE};
 use crate::http::{Line, Log, Peer};
 use crate::limits::{self, Allowance, Over, Reached};
 use crate::metrics::SignInRefused;
@@ -79,6 +82,7 @@ struct Grant {
     email: Option<String>,
     administrator: bool,
     creator: bool,
+    provider_token: Option<Secret>,
     redirect_uri: String,
     challenge: String,
 }
@@ -91,7 +95,8 @@ struct Waiting {
 }
 
 struct Server {
-    provider: Provider,
+    provider: Arc<Provider>,
+    directory: Arc<Directory>,
     data: Data,
     log: Log,
     clock: Clock,
@@ -125,9 +130,12 @@ impl Server {
 
 /// The four routes under `/oauth` and the browser's `/sign-in`. Add them before [`crate::http::guard`], and serve them with
 /// [`crate::http::serve`], which says where each request comes from.
-pub fn router(config: &Config, provider: Provider, data: Data, log: Log, clock: Clock) -> Router {
+pub fn router(config: &Config, provider: Provider, data: Data, log: Log, clock: Clock) -> SignInDoor {
+    let provider = Arc::new(provider);
+    let directory = Directory::new(provider.clone(), data.clone(), log.clone(), clock.clone(), config.admin_group.is_some());
     let server = Server {
         provider,
+        directory: directory.clone(),
         data,
         log,
         clock,
@@ -144,13 +152,14 @@ pub fn router(config: &Config, provider: Provider, data: Data, log: Log, clock: 
             wrong: Rate::new(WRONG),
         }),
     };
-    Router::new()
+    let router = Router::new()
         .route("/oauth/authorize", get(authorize))
         .route("/sign-in", get(browser_sign_in))
         .route(CALLBACK_PATH, get(callback))
         .route("/oauth/token", post(token))
         .route("/oauth/revoke", post(revoke))
-        .with_state(Arc::new(server))
+        .with_state(Arc::new(server));
+    SignInDoor { router, directory: Some(directory) }
 }
 
 /// The parameters of a query or of a form body.
@@ -363,6 +372,7 @@ fn back_to_app(server: &Server, identity: Result<Identity, Failure>, app: Asked,
                 email: identity.email.map(|email| email.address),
                 administrator: identity.may_administer_server,
                 creator: identity.in_creator_group,
+                provider_token: identity.refresh_token,
                 redirect_uri: app.redirect_uri.clone(),
                 challenge: app.challenge,
             };
@@ -415,7 +425,11 @@ async fn into_session(server: &Server, headers: &HeaderMap, identity: Result<Ide
             administrator_by_group: groups_administer.then_some(identity.may_administer_server),
             project_creator: identity.in_creator_group,
         };
-        store.open_session(time(now), &who)
+        let opened = store.open_session(time(now), &who)?;
+        if let Some(token) = identity.refresh_token {
+            store.keep_provider_token(Held::Session(opened.session), token.expose())?;
+        }
+        Ok(opened)
     });
     match opened.await {
         Ok(opened) => {
@@ -538,6 +552,9 @@ async fn exchange(server: &Arc<Server>, form: &Parameters, now: SystemTime) -> R
             project_creator: grant.creator,
         };
         let (_, tokens) = store.sign_in(time(now), &who, server.lifetime)?;
+        if let Some(token) = grant.provider_token {
+            store.keep_provider_token(Held::Device(tokens.device), token.expose())?;
+        }
         let reused = server.waiting().codes.gave(&hash, tokens.device);
         if reused {
             store.code_reused(time(now), tokens.device)?;
@@ -559,6 +576,14 @@ async fn refresh(server: &Server, form: &Parameters, now: SystemTime) -> Result<
     if let Some(Err(over)) = device.map(|device| server.refreshes.over(device, now)) {
         return Ok(over.on(oauth_error(StatusCode::TOO_MANY_REQUESTS, "temporarily_unavailable")));
     }
+    // The provider is asked first, so that the tokens given are what it says now.
+    let presented = token.clone();
+    let held = server.data.run(move |store| store.refreshing(time(now), &presented)).await.map_err(Refused::Store)?;
+    if let Some(held) = held {
+        server.directory.refresh(held, FOR_A_DEVICE).await.map_err(Refused::Store)?;
+    }
+    // The clock again: asking took some.
+    let now = (server.clock)();
     match server.data.run(move |store| store.refresh(time(now), &token)).await.map_err(Refused::Store)? {
         Refresh::Rotated(tokens) => {
             server.refreshes.count(tokens.device, now);
