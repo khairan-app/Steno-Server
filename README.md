@@ -117,7 +117,7 @@ The drawing itself, to edit in Excalidraw, is
 
 ## Licence
 
-Required Notice: Copyright 2026 Nakile Solutions (https://khairan.app)
+Required Notice: Copyright 2026 Amine Telli (Nakile Solutions) (https://khairan.app)
 
 khairan-server is published under the [PolyForm Shield License 1.0.0](LICENSE). The code is public,
 but this is **not an open source licence**. In short, and the [licence text](LICENSE) is what

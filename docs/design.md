@@ -1632,9 +1632,10 @@ For the maintainer. Each answer will be recorded here before the part it touches
 
 **Licence and contributions**
 
-3. **Licensor and `Required Notice`** (#15): **answered on 2026-12-27**: the licensor is **Nakile Solutions**, whose
-   products the noncompete of PolyForm Shield protects. `LICENSE` and `README.md` hold the line `Required Notice:
-   Copyright 2026 Nakile Solutions (https://khairan.app)`. No `Licensor Line of Business:` line is given.
+3. **Licensor and `Required Notice`** (#15): **answered on 2026-12-27**: the licensor is **Amine Telli
+   (Nakile Solutions)**, whose products the noncompete of PolyForm Shield protects. Nakile Solutions is a trade name and
+   not a company, so the notice names the person too. `LICENSE` and `README.md` hold the line `Required Notice: Copyright
+   2026 Amine Telli (Nakile Solutions) (https://khairan.app)`. No `Licensor Line of Business:` line is given.
 4. **Outside contributions**: **answered on 2026-12-27**: none at first. Under PolyForm Shield, the licensor
    needs the right to publish a contribution under the same terms; how to give it is a question for the
    day contributions open.

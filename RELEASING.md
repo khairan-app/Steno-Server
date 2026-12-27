@@ -20,7 +20,7 @@ project that the maintainer has not signed.
 Nothing can be released until these are settled:
 
 - [x] **The licence's notice** ([#15](https://github.com/khairan-app/khairan-server/issues/15)): the licensor is
-  Nakile Solutions, in the line `Required Notice: Copyright` of `LICENSE` and `README.md`. The signing script
+  Amine Telli (Nakile Solutions), in the line `Required Notice: Copyright` of `LICENSE` and `README.md`. The signing script
   refuses to go on without it.
 - [ ] **Threat model review and `SECURITY.md`**
   ([#54](https://github.com/khairan-app/khairan-server/issues/54)), with the versions that receive
