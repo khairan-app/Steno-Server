@@ -1,4 +1,4 @@
-# Running Steno-Server
+# Running khairan-server
 
 For whoever installs and looks after the server of a company. Orbis and `orbis.example` are made up:
 put your own.

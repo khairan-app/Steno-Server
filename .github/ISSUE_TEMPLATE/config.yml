@@ -1,7 +1,7 @@
 blank_issues_enabled: false
 contact_links:
   - name: Report a vulnerability
-    url: https://github.com/khairan-app/Steno-Server/blob/main/SECURITY.md
+    url: https://github.com/khairan-app/khairan-server/blob/main/SECURITY.md
     about: Never in a public issue. SECURITY.md says how to report it privately.
   - name: A problem with the app
     url: https://github.com/khairan-app/khairan/issues/new/choose
