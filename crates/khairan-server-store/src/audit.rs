@@ -51,6 +51,8 @@ pub(crate) enum Action {
     SignedOut,
     /// A rotated refresh token came back: its device was revoked.
     TokenReused,
+    /// An authorization code came a second time: what the first use gave was revoked.
+    CodeReused,
     DeviceRevoked,
     AccountClosed,
     AdministratorBootstrapped,
@@ -75,6 +77,7 @@ impl Action {
             Self::SignedIn => "signed_in",
             Self::SignedOut => "signed_out",
             Self::TokenReused => "token_reused",
+            Self::CodeReused => "code_reused",
             Self::DeviceRevoked => "device_revoked",
             Self::AccountClosed => "account_closed",
             Self::AdministratorBootstrapped => "administrator_bootstrapped",

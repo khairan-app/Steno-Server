@@ -291,6 +291,20 @@ impl Store {
         })
     }
 
+    /// The code a device signed in with was presented again: somebody else holds it, so what the
+    /// first use gave is not to be trusted.
+    pub fn code_reused(&self, now: Time, device: Id) -> Result<(), Error> {
+        self.transaction(now, |tx| {
+            tx.change(|| {
+                if tx.revoke(device)? {
+                    let person = tx.db.query_row("SELECT person_id FROM device WHERE id = ?1", [device], |r| r.get(0))?;
+                    tx.record(&Record::by(Action::CodeReused, &Actor { person, device: Some(device), interface: Interface::App }))?;
+                }
+                Ok(())
+            })
+        })
+    }
+
     /// Signs a device out (RFC 7009). A token this server did not sign changes nothing.
     pub fn revoke_token(&self, now: Time, refresh_token: &str) -> Result<(), Error> {
         let Some(device) = self.key.signed_device(refresh_token) else { return Ok(()) };

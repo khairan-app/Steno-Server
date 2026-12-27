@@ -103,7 +103,7 @@ impl World {
         let sink = lines.clone();
         let log: Log = Arc::new(move |line| sink.lock().unwrap().push(line));
         let limits = Limits::default();
-        let router = app(&info, data.clone(), &limits, log);
+        let router = app(&info, data.clone(), axum::Router::new(), &limits, log);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         tokio::spawn(serve(listener, router, None, limits, std::future::pending()));

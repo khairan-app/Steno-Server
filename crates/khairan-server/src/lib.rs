@@ -4,4 +4,5 @@ pub mod api;
 pub mod config;
 pub mod data;
 pub mod http;
+pub mod oauth;
 pub mod sign_in;

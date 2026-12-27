@@ -50,6 +50,9 @@ and this section completed, before any first release. In short:
 ### Who can read what
 
 - People sign in through the company's identity provider. The server keeps no passwords.
+- Somebody removed from the provider can no longer sign in, but the app they signed in with keeps
+  reading until that sign-in ends (`access.sign_in_days`, 7 days by default), unless an administrator
+  closes their account.
 - A person reads a project only as one of its members (reader, contributor or owner). Being an
   administrator of the server gives **no access to content**.
 - Every read and every share is written to an audit log (who, what, when, through which

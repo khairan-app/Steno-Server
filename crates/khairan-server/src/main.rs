@@ -5,11 +5,14 @@ use std::io::{self, Write as _};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use khairan_server::api::app;
 use khairan_server::config::{self, Config, SECRET_VARIABLE};
 use khairan_server::data::{Data, maintain_daily};
 use khairan_server::http::{Info, Limits, Log, panic_report, serve, stop_signal};
+use khairan_server::oauth;
+use khairan_server::sign_in::{Provider, outbound};
 use khairan_server_store::{Id, Operator, Person, Store, Time, Verification};
 use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
@@ -123,7 +126,10 @@ async fn listen(config: Config, info: Info, data: Data) -> Result<(), String> {
     });
     log(format!("listening on {address}, reached at {}", info.public_url));
     let limits = Limits::default();
-    let app = app(&info, data.clone(), &limits, log.clone());
+    let client = outbound(&config, khairan_server_outbound::Limits::default()).map_err(|e| format!("identity_provider: {e}"))?;
+    let provider = Provider::new(&config, client);
+    let sign_in = oauth::router(&config, provider, data.clone(), log.clone(), Arc::new(SystemTime::now));
+    let app = app(&info, data.clone(), sign_in, &limits, log.clone());
     tokio::spawn(maintain_daily(data, config.audit_retention_days, log));
     serve(listener, app, config.tls.map(TlsAcceptor::from), limits, stop).await;
     Ok(())
