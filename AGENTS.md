@@ -1,7 +1,8 @@
 # Guidelines for coding agents
 
 This file is for AI coding agents (Claude Code, Codex, Gemini CLI, OpenCode…) and for the people
-working on Steno-Server. Read it in full before changing anything.
+working on Steno-Server. Read it in full before changing anything. `CLAUDE.md` imports it: edit this
+file, not that one.
 
 ## The project in brief
 
@@ -128,8 +129,11 @@ Do not settle these in code, in a pull request or in documentation. Write them u
 - One branch per topic, short and descriptive (`oidc-sign-in`, `upload-checks`), **no username
   prefix**. Start from an up-to-date `main`.
 - Keep pull requests **small and focused**; do not reformat or "clean up" unrelated files.
-- Pull request title in English, saying what changes. The description says what, why, how it was
-  tested, and which guarantees it touches.
+- Pull request title in English, saying what changes. The description follows
+  `.github/pull_request_template.md`: what, why, how it was tested, which guarantees it touches, the
+  new dependencies and the security-sensitive areas. A pull request opened from the command line
+  does not get the template by itself: copy it.
+- An issue is a task or a decision, with the sections of its form (`.github/ISSUE_TEMPLATE/`).
 - Update the documentation in the same pull request as the code (`README.md`, `SECURITY.md`,
   `docs/design.md`).
 - One agent per branch (or worktree). Do not push to someone else's branch.
