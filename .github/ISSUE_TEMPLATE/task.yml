@@ -1,0 +1,46 @@
+name: Task
+description: Something to build, fix or write.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This repository is public: **made-up data only**. No real company, customer, colleague,
+        project or internal tool name, no personal path, key, token or identity provider tenant,
+        in the text, logs or screenshots.
+
+        A vulnerability? Do not open an issue: see
+        [SECURITY.md](https://github.com/khairan-app/Steno-Server/blob/main/SECURITY.md).
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What is missing or wrong today, and for whom. Name the section of `docs/design.md` it comes from.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: What to do about it.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance
+      description: How one can tell that it is done, with the name of each test to write.
+    validations:
+      required: true
+  - type: input
+    id: guarantees
+    attributes:
+      label: Guarantees touched
+      description: G1 to G10 of `docs/design.md`, or "none". A change that weakens one is a decision, not a task.
+    validations:
+      required: true
+  - type: input
+    id: touches
+    attributes:
+      label: Related issues
+      description: What it depends on, and what it changes for others.
+      placeholder: "Depends on #28. Touches #43, #46."
