@@ -9,7 +9,7 @@ use std::sync::Arc;
 use khairan_server::config::{self, Config, SECRET_VARIABLE};
 use khairan_server::data::{Data, maintain_daily};
 use khairan_server::http::{Info, Limits, Log, guard, panic_report, routes, serve, stop_signal};
-use khairan_server_store::{Operator, Store, Verification};
+use khairan_server_store::{Id, Operator, Person, Store, Time, Verification};
 use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
 
@@ -19,6 +19,9 @@ Usage: khairan-server <command>
 Commands:
   serve --config <file>         Start the server
   check-config --config <file>  Read the configuration and report what is wrong, starting nothing
+  admin list --config <file>    List the people who signed in
+  admin bootstrap <person id> --config <file>
+                                Make one of them the first administrator
   audit verify --config <file>  Check the audit log's chain
   audit export --config <file>  Print the audit log as JSON lines
   version                       Print the version of this server
@@ -29,6 +32,8 @@ Commands:
 enum Command {
     Serve(PathBuf),
     CheckConfig(PathBuf),
+    ListPeople(PathBuf),
+    Bootstrap(Id, PathBuf),
     VerifyAudit(PathBuf),
     ExportAudit(PathBuf),
     Version,
@@ -45,6 +50,17 @@ fn parse(args: &[OsString]) -> Result<Command, String> {
     let (command, rest) = match first.to_str() {
         Some("serve") => with_config("serve", rest, Command::Serve)?,
         Some("check-config") => with_config("check-config", rest, Command::CheckConfig)?,
+        Some("admin") => match rest.split_first().and_then(|(what, rest)| Some((what.to_str()?, rest))) {
+            Some(("list", rest)) => with_config("admin list", rest, Command::ListPeople)?,
+            Some(("bootstrap", rest)) => {
+                // Named by id, never by an address: nothing an e-mail claims is trusted.
+                let person = rest.split_first().and_then(|(id, rest)| Some((Id::parse(id.to_str()?)?, rest)));
+                let Some((person, rest)) = person else { return Err("admin bootstrap needs the id that admin list shows".into()) };
+                let (file, rest) = with_config("admin bootstrap", rest, |file| file)?;
+                (Command::Bootstrap(person, file), rest)
+            }
+            _ => return Err("admin needs list or bootstrap".into()),
+        },
         Some("audit") => match rest.split_first().and_then(|(what, rest)| Some((what.to_str()?, rest))) {
             Some(("verify", rest)) => with_config("audit verify", rest, Command::VerifyAudit)?,
             Some(("export", rest)) => with_config("audit export", rest, Command::ExportAudit)?,
@@ -61,7 +77,7 @@ fn parse(args: &[OsString]) -> Result<Command, String> {
 }
 
 /// Reads the `--config <file>` of a command, and gives what follows.
-fn with_config<'a>(name: &str, args: &'a [OsString], command: fn(PathBuf) -> Command) -> Result<(Command, &'a [OsString]), String> {
+fn with_config<'a, T>(name: &str, args: &'a [OsString], command: fn(PathBuf) -> T) -> Result<(T, &'a [OsString]), String> {
     let [option, file, rest @ ..] = args else {
         return Err(format!("{name} needs --config <file>"));
     };
@@ -107,15 +123,44 @@ async fn listen(config: Config, info: Info, data: Data) -> Result<(), String> {
     log(format!("listening on {address}, reached at {}", info.public_url));
     let limits = Limits::default();
     let app = guard(routes(&info), &info, &limits, log.clone());
-    tokio::spawn(maintain_daily(data.clone(), config.audit_retention_days, log));
+    tokio::spawn(maintain_daily(data, config.audit_retention_days, log));
     serve(listener, app, config.tls.map(TlsAcceptor::from), limits, stop).await;
-    drop(data);
     Ok(())
 }
 
 /// The handle of the operator's commands on the data directory of this configuration.
 fn operator(config: &Config) -> Result<Operator, String> {
     Operator::open(&config.data_dir).map_err(|e| format!("cannot open the data directory: {e}"))
+}
+
+/// A name or an address as it goes to the operator's terminal: nothing in it can move the cursor,
+/// start a line or turn the text around.
+fn shown(text: &str) -> String {
+    text.chars()
+        .filter(|c| !c.is_control() && !matches!(c, '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+        .collect()
+}
+
+fn address(person: &Person) -> String {
+    person.email.as_deref().map_or_else(|| "-".to_owned(), shown)
+}
+
+fn list_people(config: &Config) -> Result<(), String> {
+    for person in operator(config)?.people().map_err(|e| format!("cannot list the people: {e}"))? {
+        let role = if person.administrator { "administrator" } else { "member" };
+        let account = if person.closed { "closed" } else { "open" };
+        print(format_args!("{}  {role}  {account}  {}  {}", person.id, shown(&person.name), address(&person)))?;
+    }
+    Ok(())
+}
+
+fn bootstrap(config: &Config, person: Id) -> Result<(), String> {
+    let named = operator(config)?.bootstrap_administrator(Time::now(), person).map_err(|e| match e {
+        khairan_server_store::Error::Conflict => "there is already an administrator".to_owned(),
+        khairan_server_store::Error::NotFound => "nobody with this id has signed in, or the account is closed".to_owned(),
+        e => format!("cannot name the administrator: {e}"),
+    })?;
+    print(format_args!("{} ({}) is now an administrator", shown(&named.name), address(&named)))
 }
 
 fn verify_audit(config: &Config) -> Result<(), String> {
@@ -159,6 +204,8 @@ fn main() -> ExitCode {
             None => return ExitCode::FAILURE,
         },
         Ok(Command::Serve(file)) => return with(file, start),
+        Ok(Command::ListPeople(file)) => return with(file, |config| list_people(&config)),
+        Ok(Command::Bootstrap(person, file)) => return with(file, |config| bootstrap(&config, person)),
         Ok(Command::VerifyAudit(file)) => return with(file, |config| verify_audit(&config)),
         Ok(Command::ExportAudit(file)) => return with(file, |config| export_audit(&config)),
         Err(reason) => {
@@ -199,5 +246,7 @@ mod tests {
         assert_eq!(parse(&args(&["serve", "--config"])), Err("serve needs --config <file>".into()));
         assert_eq!(parse(&args(&["serve", "--conf", "a"])), Err("unexpected argument: --conf".into()));
         assert_eq!(parse(&args(&["serve", "--config", "a", "b"])), Err("unexpected argument: b".into()));
+        assert_eq!(parse(&args(&["admin"])), Err("admin needs list or bootstrap".into()));
+        assert_eq!(parse(&args(&["audit", "prune"])), Err("audit needs verify or export".into()));
     }
 }

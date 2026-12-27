@@ -9,7 +9,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use common::Folder;
-use khairan_server_store::{SignIn, Store};
+use khairan_server_store::{SignIn, Store, Verification};
 
 fn command(args: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_khairan-server"));
@@ -150,4 +150,56 @@ fn sign_in(store: &Store, subject: &str) -> khairan_server_store::Id {
         device_name: "Khairan (Linux)",
     };
     store.sign_in(khairan_server_store::Time::now(), &who, Duration::from_secs(60)).unwrap().0
+}
+
+#[test]
+fn the_operator_names_the_first_administrator_beside_the_running_server() {
+    let folder = Folder::new();
+    let config = folder.site("127.0.0.1:0");
+    let store = Store::open(&folder.0.join("data")).unwrap();
+    // A name that would repaint the operator's terminal, as a provider could send it.
+    let ada = sign_in(&store, "ada");
+    let db = rusqlite::Connection::open(folder.0.join("data").join("server.db")).unwrap();
+    db.execute("UPDATE person SET name = 'A' || char(27) || '[2Jda' || char(10) || char(8238) || 'x'", []).unwrap();
+    drop(store);
+    let server = Server::start(&config);
+    let run = |args: &[&str]| {
+        let out = command(&[args, &["--config", &config]].concat()).output().unwrap();
+        (out.status.code(), String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap())
+    };
+
+    let listed = format!("{ada}  member  open  A[2Jdax  someone@orbis.example\n");
+    assert_eq!(run(&["admin", "list"]), (Some(0), listed, String::new()));
+    let (code, _, said) = run(&["admin", "bootstrap", "ada@orbis.example"]);
+    assert_eq!((code, said.lines().next()), (Some(2), Some("admin bootstrap needs the id that admin list shows")));
+    let (code, _, said) = run(&["admin", "bootstrap", "6b1f0c9e-2f4a-4c55-9a51-0a9d7e3b4c21"]);
+    assert_eq!((code, said.as_str()), (Some(1), "nobody with this id has signed in, or the account is closed\n"));
+    let (code, out, _) = run(&["admin", "bootstrap", &ada.to_string()]);
+    assert_eq!((code, out.as_str()), (Some(0), "A[2Jdax (someone@orbis.example) is now an administrator\n"));
+    assert!(run(&["admin", "list"]).1.contains("  administrator  open  "));
+    let (code, _, said) = run(&["admin", "bootstrap", &ada.to_string()]);
+    assert_eq!((code, said.as_str()), (Some(1), "there is already an administrator\n"));
+    assert_eq!(run(&["audit", "verify"]).0, Some(0));
+    assert_eq!(server.stop().0.code(), Some(0));
+}
+
+/// The test stands for the server, which writes while the operator's command runs in another
+/// process: the chain has one head, and both go through it.
+#[test]
+fn a_bootstrap_while_the_server_writes_leaves_the_chain_whole() {
+    let folder = Folder::new();
+    let config = folder.site("127.0.0.1:0");
+    let store = Store::open(&folder.0.join("data")).unwrap();
+    let ada = sign_in(&store, "ada").to_string();
+    let mut child = command(&["admin", "bootstrap", &ada, "--config", &config]).stdout(Stdio::null()).spawn().unwrap();
+    let mut written = 1;
+    let status = loop {
+        sign_in(&store, &format!("person-{written}"));
+        written += 1;
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+    };
+    assert!(status.success());
+    assert!(matches!(store.verify_audit().unwrap(), Verification::Intact { events } if events == written + 1), "{written}");
 }

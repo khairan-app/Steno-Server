@@ -18,7 +18,7 @@ wish.
 
 ## Supported versions
 
-None: there is no release yet, and no server to run. This section will say which versions receive
+None: there is no release yet. This section will say which versions receive
 security fixes once a first version is published.
 
 ## Knowing that a fix exists
