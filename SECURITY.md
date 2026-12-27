@@ -21,6 +21,13 @@ wish.
 None: there is no release yet. This section will say which versions receive
 security fixes once a first version is published.
 
+## No independent review
+
+**Nobody outside the project has reviewed this server.** It was read against its threat model by those who
+write it, AI agents included, on 2026-12-27, for the parts that are built (Security model, below). Before the first version, a
+pre-release will be published with a call for review: it will not be for real data. If you review
+it, or a part of it, write to the address above: this section will say what was reviewed, and when.
+
 ## Checking what you install
 
 A release is signed with the release key of the Khairan application, which never goes to GitHub:

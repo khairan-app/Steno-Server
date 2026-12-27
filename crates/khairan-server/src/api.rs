@@ -478,8 +478,8 @@ impl Listed {
 }
 
 /// A project can grow after people subscribed to it, past what the app accepts in one manifest.
-/// What the server should then do is open (design, Q27): until it is answered there is no manifest,
-/// which deletes nothing, and the log names the person.
+/// There is then no manifest, which deletes nothing: the app tells the person to unsubscribe from
+/// some projects, and the log names them (design, Q27).
 fn too_large(person: Id) -> Response {
     let mut response = Refusal(Error::LimitReached).into_response();
     response.extensions_mut().insert(Fault(format!("the manifest of person {person} is past the contract's limits")));
