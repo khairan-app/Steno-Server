@@ -1279,8 +1279,8 @@ of this repository and the image in its registry (`ghcr.io/khairan-app/khairan-s
 the release key of the application, which stays on the maintainer's computer and never goes to GitHub: the
 signed `SHA256SUMS` lists the archives and the digest of the image, under a signature namespace of its own, so
 that a file signed for one program cannot pass for the other. A workflow prepares a draft; the maintainer
-checks, signs and publishes it. Nothing is published before the licence's `Required Notice:` line (#15). Today
-CI builds the image for x86-64 and arm64, runs it as the Compose example does and publishes nothing.
+checks, signs and publishes it. Today CI builds the image for x86-64 and arm64, runs it as the Compose example
+does and publishes nothing.
 
 **The image** (`Dockerfile`) holds the binary, the licence (in a release, with the notices of what the binary holds) and two empty directories that give their
 owner and mode to what is mounted on them: the data directory and `/backup`. It runs as user 65532,
@@ -1632,11 +1632,9 @@ For the maintainer. Each answer will be recorded here before the part it touches
 
 **Licence and contributions**
 
-3. **Licensor and `Required Notice`**: PolyForm Shield names "the licensor", whose products the
-   noncompete protects. Who is it: a company, a person, "The Sténo contributors" as in the app's MIT
-   licence (not a legal entity)? `LICENSE` holds the exact text only; a `Required Notice:` line
-   (and, if wanted, a `Licensor Line of Business:` line) is added once this is answered. Needed before
-   the first release, not before the code.
+3. **Licensor and `Required Notice`** (#15): **answered on 2026-12-27**: the licensor is **Nakile Solutions**, whose
+   products the noncompete of PolyForm Shield protects. `LICENSE` and `README.md` hold the line `Required Notice:
+   Copyright 2026 Nakile Solutions (https://khairan.app)`. No `Licensor Line of Business:` line is given.
 4. **Outside contributions**: **answered on 2026-12-27**: none at first. Under PolyForm Shield, the licensor
    needs the right to publish a contribution under the same terms; how to give it is a question for the
    day contributions open.
@@ -1744,3 +1742,15 @@ For the maintainer. Each answer will be recorded here before the part it touches
 46. **An independent security review** (#93): **answered on 2026-12-27**: no paid audit before the first version. A
     pre-release comes first, « not for real data », with a call for review, and `SECURITY.md` says that no
     independent review took place (section 13). Like any release, it waits for the maintainer's agreement.
+
+**What the threat review left** (#54), all **answered on 2026-12-27**, to build
+
+47. **Consent at the app's sign-in**: the server asks for it. Once the provider said who the person is, a page of the
+    server says that Khairan on a computer asks to sign in as them, and nothing is given before they press « Autoriser ».
+    Another program of the computer can then no longer sign in through the browser's session unseen.
+48. **An event for `backup`**: yes, as for `export-all`: without its event, no backup.
+49. **Sign-ins of one person**: limited for the person too, and no longer by address only.
+50. **A declared proxy is the only way in**: with addresses in `[reverse_proxy]`, a connection from another address is
+    refused instead of being served in plain HTTP. The health check of the computer itself goes on.
+51. **A configuration that others can change**: the server refuses to start when a group can write to its
+    configuration, its secret or its authority file, or when others can write to the folders above them, and says what to change.
