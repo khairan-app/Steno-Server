@@ -1,0 +1,59 @@
+# Configuration of khairan-server, for the made-up company Orbis. Copy it, adapt it, then:
+#
+#   khairan-server check-config --config /etc/khairan-server/config.toml
+#
+# This file must not be writable by everyone. An unknown key is an error. A line starting with `#` and no space is an optional key.
+
+# Where the database and the shared files are kept. It must exist, belong to the server's user with
+# mode 700, and have no world-writable directory above it.
+data_dir = "/var/lib/khairan-server"
+
+# The address people type in the app: https://host[:port], without path.
+public_url = "https://khairan.orbis.example"
+
+# The name the app shows for this server.
+name = "Orbis"
+
+# Plain HTTP is only served on a loopback address, unless [reverse_proxy] is declared.
+listen = "127.0.0.1:8080"
+
+# For development on one computer: allows http://127.0.0.1 or http://[::1] as public_url.
+#insecure_development = false
+
+# A reverse proxy ends TLS in front of the server. Remove this table to end TLS here with [tls].
+[reverse_proxy]
+# The addresses the proxy connects from. A forwarded client address is believed from those only;
+# without them, forwarded addresses are ignored.
+addresses = ["127.0.0.1"]
+
+# TLS ended by the server itself (PEM files). The key must be readable by its owner only.
+#[tls]
+#certificate_file = "/etc/khairan-server/certificate.pem"
+#key_file = "/etc/khairan-server/key.pem"
+
+[identity_provider]
+issuer = "https://login.orbis.example"
+client_id = "khairan-server"
+# The client secret is never written here. Give a file readable by its owner only (mode 600 or
+# 400), or remove this key and set the environment variable KHAIRAN_OIDC_CLIENT_SECRET.
+client_secret_file = "/etc/khairan-server/client-secret"
+# The claim of the ID token that lists a person's groups.
+#groups_claim = "groups"
+
+[access]
+# The members of this group administer the server. It gives no access to any project.
+admin_group = "khairan-admins"
+# Only the members of these groups may sign in. Without the key, everyone the provider knows may.
+#allowed_groups = ["staff"]
+
+# What the server announces to the app.
+[policy]
+#transcripts_allowed = true
+# Seconds between two periodic fetches, 1800 at least.
+#min_sync_interval_s = 1800
+# Largest shared file, in bytes, 33554432 (32 MB) at most.
+#max_file_bytes = 33554432
+
+[audit_log]
+# How long events are kept.
+#retention_days = 365
