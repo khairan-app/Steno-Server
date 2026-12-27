@@ -10,10 +10,14 @@ export default defineConfig({
   timeout: 30_000,
   reporter: 'list',
   use: {
-    ...devices['Desktop Chrome'],
     locale: 'fr-FR',
     // The made-up identity provider is on this computer, under a certificate of its own.
     ignoreHTTPSErrors: true,
-    launchOptions: { args: ['--host-resolver-rules=MAP id.orbis.example 127.0.0.1'] },
   },
+  // Each engine finds it its own way; WebKit's is a proxy (`e2e/server.ts`).
+  projects: [
+    { name: 'chromium', use: { ...devices['Desktop Chrome'], launchOptions: { args: ['--host-resolver-rules=MAP id.orbis.example 127.0.0.1'] } } },
+    { name: 'firefox', use: { ...devices['Desktop Firefox'], launchOptions: { firefoxUserPrefs: { 'network.dns.localDomains': 'id.orbis.example' } } } },
+    { name: 'webkit', use: { ...devices['Desktop Safari'] } },
+  ],
 });

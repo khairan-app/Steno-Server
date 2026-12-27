@@ -264,13 +264,15 @@ test('a connected device and another browser are ended', async ({ page }) => {
   await expect(page.getByRole('link', { name: 'Se connecter' })).toBeVisible();
 });
 
-test('the keyboard reaches everything, and a page change takes the focus', async ({ page }) => {
+test('the keyboard reaches everything, and a page change takes the focus', async ({ page, browserName }) => {
   await signIn(page, 'lea');
-  await page.keyboard.press('Tab');
+  // WebKit, as Safari, keeps Tab for the fields: with Option it goes to links and buttons too.
+  const tab = browserName === 'webkit' ? 'Alt+Tab' : 'Tab';
+  await page.keyboard.press(tab);
   await expect(page.getByRole('link', { name: 'Aller au contenu' })).toBeFocused();
   const press = async (name: string | RegExp) => {
     for (let i = 0; i < 40; i++) {
-      await page.keyboard.press('Tab');
+      await page.keyboard.press(tab);
       const focused = page.locator(':focus');
       if (await focused.and(page.getByRole('link', { name }).or(page.getByRole('button', { name }))).count()) return;
     }

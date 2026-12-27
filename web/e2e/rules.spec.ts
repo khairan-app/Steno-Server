@@ -17,8 +17,9 @@ async function checked(page: Page) {
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(phone.width);
 }
 
-test('an administrator reads the rules and the team settings, and copies them', async ({ page, context }) => {
-  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+test('an administrator reads the rules and the team settings, and copies them', async ({ page, context, browserName }) => {
+  // Chromium asks for the right to write to the clipboard; the others have no such right to give.
+  if (browserName === 'chromium') await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   await page.setViewportSize(phone);
   await signIn(page, 'lea', '/admin/people');
   await page.getByRole('link', { name: 'Règles' }).focus();
@@ -36,7 +37,11 @@ test('an administrator reads the rules and the team settings, and copies them', 
   await page.getByRole('button', { name: 'Copier' }).focus();
   await page.keyboard.press('Enter');
   await expect(page.getByText('Les réglages d’équipe ont été copiés.')).toBeVisible();
-  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(await settings.textContent());
+  // Read back by pasting, which every engine lets a test do.
+  await page.evaluate(() => document.body.append(Object.assign(document.createElement('textarea'), { id: 'pasted' })));
+  await page.locator('#pasted').press('ControlOrMeta+V');
+  await expect(page.locator('#pasted')).toHaveValue((await settings.textContent())!);
+  await page.evaluate(() => document.getElementById('pasted')!.remove());
   await checked(page);
 
   // The link leads to the log, on the events of this kind.

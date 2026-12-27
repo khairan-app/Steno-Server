@@ -69,6 +69,12 @@ the other way for a large company.
 - Not measured: a Linux server and its disks; TLS; sharing, which the app cannot do yet; the pages;
   many people signing in at once; more than one year of meetings; files near the largest size.
 
+### Browsers
+
+The pages are tried with Playwright's builds of **Chromium, Firefox and WebKit**: its tests run in
+the three at every change. Safari itself, Edge, the Firefox a company installs and browsers on phones
+have not been tried: Playwright's WebKit is not Safari, and a narrow window is not a phone.
+
 ## 1. Register the server at your identity provider
 
 Any OpenID Connect provider. Create a **confidential client** (authorization code flow, with PKCE):

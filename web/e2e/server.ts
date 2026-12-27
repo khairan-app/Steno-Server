@@ -4,6 +4,7 @@
 
 import { spawn } from 'node:child_process';
 import { test as base, expect, type BrowserContext, type Page } from '@playwright/test';
+import { proxy as startProxy } from './proxy';
 
 export type Seed = 'orbis' | 'large' | 'crowd';
 export type Person = 'lea' | 'bruno' | 'chloe' | 'hugo' | 'markup' | 'emma' | 'nadia';
@@ -19,7 +20,7 @@ async function start(seed: Seed): Promise<{ url: string; stop: () => void }> {
   const url = await new Promise<string>((resolve, reject) => {
     child.stdout.on('data', (chunk: Buffer) => {
       out += chunk.toString();
-      const said = out.match(/SERVER (http:\S+)\n/);
+      const said = out.match(/SERVER (https:\S+)\n/);
       if (said) resolve(said[1]);
     });
     child.once('exit', (code) => reject(new Error(`the server stopped (${code}): ${out}${err}`)));
@@ -52,6 +53,12 @@ interface Fixtures {
 }
 
 export const test = base.extend<Fixtures>({
+  proxy: async ({ browserName }, use) => {
+    if (browserName !== 'webkit') return use(undefined);
+    const { address, stop } = await startProxy();
+    await use({ server: address });
+    stop();
+  },
   seed: ['orbis', { option: true }],
   server: async ({ seed }, use) => {
     const { url, stop } = await start(seed);
@@ -67,6 +74,9 @@ export const test = base.extend<Fixtures>({
         if (message.type() !== 'error' && message.type() !== 'warning') return;
         // The browser's own line for an answer the pages expect: not signed in, gone, refused.
         if (/^Failed to load resource: .* status of (401|403|404|409|429) /.test(message.text())) return;
+        // Firefox's, about the made-up provider, which answers without anybody clicking on its page: a
+        // real one asks for a password there.
+        if (/“orbis\.example” has been classified as a bounce tracker/.test(message.text())) return;
         complaints.push(message.text());
       });
       context.on('weberror', (error) => complaints.push(error.error().message));

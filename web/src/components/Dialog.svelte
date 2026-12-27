@@ -46,7 +46,14 @@
     dialog.showModal();
     dialog.querySelector<HTMLElement>('[data-safe]')?.focus();
     // Back where the person was, or to the page's heading when that is gone.
-    return () => queueMicrotask(() => (opener?.isConnected ? opener : document.querySelector<HTMLElement>('main h1'))?.focus());
+    return () => {
+      const back = () => (opener?.isConnected ? opener : document.querySelector<HTMLElement>('main h1'))?.focus();
+      queueMicrotask(() => {
+        back();
+        // WebKit may refuse the focus until the next frame, to a new page's heading too.
+        if (document.activeElement === document.body) requestAnimationFrame(back);
+      });
+    };
   }
 </script>
 
