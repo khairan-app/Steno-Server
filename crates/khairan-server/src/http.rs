@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use axum::body::{Body, to_bytes};
 use axum::extract::{MatchedPath, Request, State};
-use axum::http::{HeaderValue, Method, StatusCode, header};
+use axum::http::{HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::get;
@@ -33,6 +33,16 @@ use tokio::time::{Sleep, sleep, timeout};
 use tokio_rustls::TlsAcceptor;
 
 use crate::config::Policy;
+use crate::pages::Page;
+
+/// Nothing of a browser's powers is used: this application never records.
+const PERMISSIONS: &str = "accelerometer=(), autoplay=(), camera=(), display-capture=(), encrypted-media=(), fullscreen=(), \
+                           geolocation=(), gyroscope=(), magnetometer=(), microphone=(), midi=(), payment=(), \
+                           publickey-credentials-get=(), screen-wake-lock=(), usb=(), xr-spatial-tracking=()";
+
+/// What a page of the web application may load: its own origin, nothing inline, no `eval`.
+const PAGE_POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; \
+                           connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
 
 /// Where the log lines go, one call each.
 pub type Log = Arc<dyn Fn(String) + Send + Sync>;
@@ -143,15 +153,21 @@ async fn guarded(State(guard): State<Guard>, request: Request, next: Next) -> Re
     let answered = AssertUnwindSafe(bounded(&guard, request, next)).catch_unwind().await;
     let mut response = answered.unwrap_or_else(|_panic| error(StatusCode::INTERNAL_SERVER_ERROR));
 
+    let page = response.extensions().get::<Page>().copied();
     let headers = response.headers_mut();
     if guard.https {
         headers.insert(header::STRICT_TRANSPORT_SECURITY, HeaderValue::from_static("max-age=31536000"));
     }
+    let (policy, cache) = match page {
+        Some(Page { immutable }) => (PAGE_POLICY, if immutable { "public, max-age=31536000, immutable" } else { "no-store" }),
+        None => ("default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'", "no-store"),
+    };
     for (name, value) in [
-        (header::CONTENT_SECURITY_POLICY, "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"),
+        (header::CONTENT_SECURITY_POLICY, policy),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         (header::REFERRER_POLICY, "no-referrer"),
-        (header::CACHE_CONTROL, "no-store"),
+        (header::CACHE_CONTROL, cache),
+        (HeaderName::from_static("permissions-policy"), PERMISSIONS),
     ] {
         headers.insert(name, HeaderValue::from_static(value));
     }

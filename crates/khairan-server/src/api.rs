@@ -27,6 +27,7 @@ use tokio::time::Instant;
 use crate::data::Data;
 use crate::http::{self, Fault, Info, Limits, Log, guard, routes};
 use crate::oauth::Clock;
+use crate::pages::{BUILT, pages};
 
 /// The contract's bounds on the time between two periodic fetches, in seconds.
 const SYNC_INTERVAL: (u64, u64) = (1_800, 86_400);
@@ -76,7 +77,7 @@ pub fn app(info: &Info, data: Data, sign_in: Router, clock: Clock, limits: &Limi
         .with_state(api);
     // The layer goes over all of them: a router merged after it would bring a fallback of its own,
     // and unknown paths under `/api/v1` would be answered without a token.
-    let router = routes(info).merge(signed_in).merge(web::routes(web.clone())).merge(sign_in);
+    let router = pages(routes(info).merge(signed_in).merge(web::routes(web.clone())).merge(sign_in), BUILT);
     // Two doors, a layer each: the app's token opens nothing of the browser's, and the other way round.
     let router = router.layer(from_fn_with_state(data, authenticate)).layer(from_fn_with_state(web, web::session));
     guard(router, info, limits, log)
