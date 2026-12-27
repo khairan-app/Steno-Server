@@ -50,7 +50,7 @@ struct Running {
 async fn start_with(info: Info, limits: Limits, tls: Option<TlsAcceptor>) -> Running {
     let lines = Arc::new(Mutex::new(Vec::new()));
     let sink = lines.clone();
-    let log: Log = Arc::new(move |line| sink.lock().unwrap().push(line));
+    let log: Log = Arc::new(move |line| sink.lock().unwrap().push(line.to_string()));
     let router: Router = routes(&info)
         .route("/api/v1/test/panic", get(|| async { boom() }))
         .route("/api/v1/test/echo", post(|body: String| async { body }))
@@ -64,7 +64,7 @@ async fn start_with(info: Info, limits: Limits, tls: Option<TlsAcceptor>) -> Run
         .route("/api/v1/test/stuck", get(|| sleep(Duration::from_secs(60))))
         .route("/api/v1/test/large", get(|| async { "x".repeat(16 * 1024 * 1024) }))
         .route("/api/v1/test/{id}", get(|| async { "one" }));
-    let app = guard(router, &info, &limits, log);
+    let app = guard(router, &info, &limits, log, Default::default());
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let (stop, stopped) = oneshot::channel::<()>();
@@ -270,9 +270,9 @@ async fn the_log_names_the_route_pattern_and_nothing_the_client_sent() {
     let lines = server.lines.lock().unwrap().clone();
     assert_eq!(lines.len(), 3, "{lines:#?}");
     assert!(!lines.iter().any(|line| line.contains(secret)), "{lines:#?}");
-    assert!(lines[0].starts_with("request method=GET route=/api/v1/test/{id} status=200 duration_ms="), "{lines:#?}");
-    assert!(lines[1].starts_with("request method=GET route=- status=404 duration_ms="), "{lines:#?}");
-    assert!(lines[2].starts_with("request method=other route=/api/v1/test/{id} status=405 "), "{lines:#?}");
+    assert!(lines[0].contains(r#""method":"GET","route":"/api/v1/test/{id}","status":200,"duration_ms":"#), "{lines:#?}");
+    assert!(lines[1].contains(r#""method":"GET","route":null,"status":404,"duration_ms":"#), "{lines:#?}");
+    assert!(lines[2].contains(r#""method":"other","route":"/api/v1/test/{id}","status":405,"#), "{lines:#?}");
 }
 
 #[tokio::test]

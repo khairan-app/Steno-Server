@@ -29,7 +29,8 @@ impl Server {
             .unwrap();
         let mut said = String::new();
         BufReader::new(child.stderr.as_mut().unwrap()).read_line(&mut said).unwrap();
-        let address = said.strip_prefix("listening on ").and_then(|rest| rest.split(',').next()?.parse().ok());
+        let read = serde_json::from_str::<serde_json::Value>(&said).unwrap_or_default();
+        let address = read["address"].as_str().filter(|_| read["event"] == "listening").and_then(|address| address.parse().ok());
         Self(child, address.unwrap_or_else(|| panic!("the server said: {said:?}")))
     }
 

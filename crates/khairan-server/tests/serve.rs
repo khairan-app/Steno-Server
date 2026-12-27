@@ -3,7 +3,8 @@
 
 mod common;
 
-use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::fs;
+use std::io::{Read as _, Write as _};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
@@ -17,6 +18,16 @@ fn command(args: &[&str]) -> Command {
     command
 }
 
+/// The next line of the log. Byte by byte: a buffer would take the lines after it, and lose them.
+fn next_line(child: &mut Child) -> String {
+    let stderr = child.stderr.as_mut().unwrap();
+    let (mut line, mut byte) = (Vec::new(), [0]);
+    while !line.ends_with(b"\n") && stderr.read(&mut byte).unwrap() == 1 {
+        line.push(byte[0]);
+    }
+    String::from_utf8(line).unwrap()
+}
+
 /// A running server, killed if the test ends before stopping it.
 struct Server {
     child: Child,
@@ -27,9 +38,9 @@ struct Server {
 impl Server {
     fn start(config: &str) -> Self {
         let mut child = command(&["serve", "--config", config]).stderr(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
-        let mut said = String::new();
-        BufReader::new(child.stderr.as_mut().unwrap()).read_line(&mut said).unwrap();
-        let address = said.strip_prefix("listening on ").and_then(|rest| rest.split(',').next()?.parse().ok());
+        let said = next_line(&mut child);
+        let read = serde_json::from_str::<serde_json::Value>(&said).unwrap_or_default();
+        let address = read["address"].as_str().filter(|_| read["event"] == "listening").and_then(|address| address.parse().ok());
         let address = address.unwrap_or_else(|| panic!("the server said: {said:?}"));
         Self { child, address, said }
     }
@@ -78,7 +89,7 @@ fn it_serves_stops_cleanly_and_keeps_its_id() {
     let folder = Folder::new();
     let config = folder.site("127.0.0.1:0");
     let server = Server::start(&config);
-    assert_eq!(server.said, format!("listening on {}, reached at https://khairan.orbis.example\n", server.address));
+    assert!(server.said.ends_with("\"public_url\":\"https://khairan.orbis.example\"}\n"), "{}", server.said);
     let first = server_id(&server.get("/api/v1/server"));
     assert_eq!(first.len(), 36);
     // The sign-in routes are there: asked for nothing, they answer their own page.
@@ -92,11 +103,14 @@ fn it_serves_stops_cleanly_and_keeps_its_id() {
     assert_eq!(again.stop().0.code(), Some(0));
 }
 
+/// One line of the log, an error with its sentence.
 fn fails_in_one_sentence(config: &str, start_of_it: &str) {
     let out = command(&["serve", "--config", config]).output().unwrap();
     assert_eq!(out.status.code(), Some(1));
     let said = String::from_utf8(out.stderr).unwrap();
-    assert!(said.starts_with(start_of_it) && said.lines().count() == 1, "{said}");
+    let read: serde_json::Value = serde_json::from_str(&said).unwrap_or_else(|_| panic!("{said}"));
+    assert_eq!((said.lines().count(), read["level"].as_str(), read["event"].as_str()), (1, Some("error"), Some("start_failed")));
+    assert!(read["why"].as_str().is_some_and(|why| why.starts_with(start_of_it)), "{said}");
 }
 
 #[test]
@@ -216,8 +230,8 @@ fn health_says_whether_the_server_answers() {
     let server = Server::start(&folder.site("127.0.0.1:0"));
     // The port the system gave: `health` reads it from the configuration.
     let config = folder.site(&format!("0.0.0.0:{}", server.address.port()));
-    let proxy = std::fs::read_to_string(&config).unwrap() + "[reverse_proxy]\naddresses = [\"127.0.0.1\"]\n";
-    std::fs::write(&config, proxy).unwrap();
+    let proxy = fs::read_to_string(&config).unwrap() + "[reverse_proxy]\naddresses = [\"127.0.0.1\"]\n";
+    fs::write(&config, proxy).unwrap();
     let health = || command(&["health", "--config", &config]).output().unwrap();
 
     let out = health();
@@ -226,4 +240,28 @@ fn health_says_whether_the_server_answers() {
     let out = health();
     let said = String::from_utf8(out.stderr).unwrap();
     assert!(out.status.code() == Some(1) && said.starts_with("not healthy at 127.0.0.1:"), "{said}");
+}
+
+/// Without its table, no line says that anything else listens; with it, a second port answers
+/// `/metrics` and the server's own does not.
+#[test]
+fn the_metrics_have_their_own_port_when_they_are_asked_for() {
+    let folder = Folder::new();
+    let config = folder.site("127.0.0.1:0");
+    let (_, said) = Server::start(&config).stop();
+    assert!(!said.contains("metrics"), "{said}");
+
+    let with = fs::read_to_string(&config).unwrap() + "[metrics]\nlisten = \"127.0.0.1:0\"\n";
+    let mut server = Server::start(&folder.file("metrics.toml", &with, 0o600).display().to_string());
+    let line = next_line(&mut server.child);
+    assert!(server.get("/metrics").starts_with("HTTP/1.1 404"));
+    let read: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(read["event"], "metrics_listening", "{line}");
+    let at: SocketAddr = read["address"].as_str().unwrap().parse().unwrap();
+    assert!(at.ip().is_loopback() && at.port() != server.address.port(), "{line}");
+    let server_port = std::mem::replace(&mut server.address, at);
+    let answer = server.get("/metrics");
+    assert!(answer.starts_with("HTTP/1.1 200") && answer.contains("khairan_free_bytes "), "{answer}");
+    server.address = server_port;
+    assert_eq!(server.stop().0.code(), Some(0));
 }

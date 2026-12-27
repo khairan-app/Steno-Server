@@ -184,7 +184,7 @@ later migration.
 
 **Beside a running server**, the operator's commands use a narrow handle: it takes no lock, asks for
 exactly this version of the schema, migrates and sweeps nothing, and creates nothing in the data
-directory. Content leaves through it in one way, a backup. Its one write to the database, the first
+directory but `last-backup`, the time of the last backup that ended, which the metrics say. Content leaves through it in one way, a backup. Its one write to the database, the first
 administrator and its audit event, is one SQLite transaction, serialised with the server's, so the
 chain keeps one head. It tries often for the write lock: a busy server leaves only short moments
 between two commits.
@@ -714,6 +714,38 @@ the table it reserves, `[company_ai]`; its own policies (transcripts allowed, sy
   event.
 - Exportable as JSON lines, so that a company can send it to its own log system.
 
+### The server's own log and metrics
+
+**The rule** (#94): a log line holds ids, rule names, counts, durations and statuses. Never a title,
+the name of a person or of a project, an e-mail address, a searched text, a token, a code, a cookie,
+a query string or a header. Besides these it holds the server's own sentences, its own address and
+public URL, the source position of a panic, and, when it does not start, what is wrong with the
+configuration or the system, which may name the configuration's keys and paths.
+
+- A line is one JSON object on standard error, with `time`, `level` (`info`, `warn`, `error`) and
+  `event`. The server keeps and rotates no file, and pushes nothing anywhere. The operator's commands
+  answer in plain sentences.
+- The sink takes a `Line` (`log.rs`), not text: a line has methods for numbers, ids, words written in
+  the code and the matched route's pattern, and none for what a request carried. `said`, the one that
+  takes a string, is for sentences the server makes.
+- `logs_hold_no_content` reads every `.route(` of the server's sources and calls each with a made-up
+  marker in the path, the query, the headers, the cookies, the body and the method, without
+  credentials, with real ones and with marked ones. A route added later is called without anybody
+  thinking of it. The test refuses the other ways of declaring a route (`nest`, `route_service`), and
+  fails for a route that wrote no line. The marker must be in no line and in no metric.
+
+**Readiness.** `GET /healthz` says that the process answers. `GET /readyz` says that it can work:
+the database is there and answers, the shared files can be written, and there is room for one above
+the reserve (section 4). It asks for no token, so it answers `ok` or `503` and nothing of why, and it
+looks at the store once a second at most, whoever asks. The image's health check asks `/healthz`: a
+restart repairs neither a full disk nor damaged data, and a server short of room still serves reads.
+
+**Metrics** are off unless `[metrics]` is in the configuration. They have a listener of their own,
+on loopback unless the operator writes another address, in plain HTTP with no sign-in, with the one
+path `/metrics` in Prometheus's text form. Its requests are not logged. A label is a route's pattern,
+a status or a word of the code. The list is in [`operating.md`](operating.md). Refused shares by rule
+come with the upload (#43).
+
 ## 10. MCP server and the company's AI
 
 **Decided**: a read-only MCP server on the server, filtered by each person's rights; the company's
@@ -800,7 +832,7 @@ puts those files in the binary (`pages.rs`): no path of the disk is made from a 
   what tells the two apart, not a variable that a build for installing could forget.
 - `index.html` answers every path that no route names, and is never cached. The other files are under
   `/assets/` with a hash of their content in their name, kept a year. `/api/`, `/web/api/`,
-  `/oauth/`, `/healthz` and a missing asset are `404`, never the application.
+  `/oauth/`, `/healthz`, `/readyz`, `/metrics` and a missing asset are `404`, never the application.
 - Files are compressed (gzip) when the application is built; the server compresses nothing.
 - Their `Content-Security-Policy` is `default-src 'none'`, with scripts, styles, images, fonts,
   connections and forms from the server's own origin, `base-uri 'none'` and `frame-ancestors 'none'`.
@@ -905,7 +937,7 @@ HTTP/1.1 only, TLS 1.2 and 1.3 with `aws-lc-rs`. Before a handler runs:
 | Requests in progress when stopping | 10 s |
 
 `GET /healthz` answers `ok`, for the operator. The log has one line per request: method, route
-pattern, status and duration, nothing the client wrote. A refusal made before a request is read
+pattern, status and duration, nothing the client wrote (section 9). A refusal made before a request is read
 (unreadable or too long headers) is the HTTP library's bare `400` or `431`, without the headers the
 other answers carry, and is not logged.
 

@@ -26,6 +26,7 @@ use tokio::time::Instant;
 
 use crate::data::Data;
 use crate::http::{self, Fault, Info, Limits, Log, guard, routes};
+use crate::metrics::{Metrics, Reached};
 use crate::oauth::Clock;
 use crate::pages::{BUILT, pages};
 
@@ -56,7 +57,7 @@ struct Api {
 
 /// The whole service: the public routes, these, those of `sign_in`, which ask for no token, and the
 /// bounds every request goes through.
-pub fn app(info: &Info, data: Data, sign_in: Router, clock: Clock, limits: &Limits, log: Log) -> Router {
+pub fn app(info: &Info, data: Data, sign_in: Router, clock: Clock, limits: &Limits, log: Log, metrics: Arc<Metrics>) -> Router {
     let web = web::Web::new(info, data.clone(), clock);
     let api = Arc::new(Api {
         everyone_creates_projects: info.everyone_creates_projects,
@@ -77,10 +78,38 @@ pub fn app(info: &Info, data: Data, sign_in: Router, clock: Clock, limits: &Limi
         .with_state(api);
     // The layer goes over all of them: a router merged after it would bring a fallback of its own,
     // and unknown paths under `/api/v1` would be answered without a token.
-    let router = pages(routes(info).merge(signed_in).merge(web::routes(web.clone())).merge(sign_in), BUILT);
+    let readiness = Router::new()
+        .route("/readyz", get(ready))
+        .with_state(Arc::new(Readiness { data: data.clone(), last: tokio::sync::Mutex::default() }));
+    let router = routes(info).merge(readiness).merge(signed_in).merge(web::routes(web.clone())).merge(sign_in);
+    let router = pages(router, BUILT);
     // Two doors, a layer each: the app's token opens nothing of the browser's, and the other way round.
     let router = router.layer(from_fn_with_state(data, authenticate)).layer(from_fn_with_state(web, web::session));
-    guard(router, info, limits, log)
+    guard(router, info, limits, log, metrics)
+}
+
+/// How long an answer about readiness is given again.
+const READY_FOR: Duration = Duration::from_secs(1);
+
+/// The last look at the store, and when. Held while looking: whoever asks meanwhile gets that look.
+struct Readiness {
+    data: Data,
+    last: tokio::sync::Mutex<Option<(Instant, bool)>>,
+}
+
+/// Whether the server can work, to anybody: yes or no, and nothing of why. No token is asked, so
+/// the store is looked at once a second at most, however many ask.
+async fn ready(State(readiness): State<Arc<Readiness>>) -> Response {
+    let mut last = readiness.last.lock().await;
+    let ready = match *last {
+        Some((at, ready)) if at.elapsed() < READY_FOR => ready,
+        _ => {
+            let ready = readiness.data.run(|store| Ok(store.ready())).await.unwrap_or(false);
+            *last = Some((Instant::now(), ready));
+            ready
+        }
+    };
+    if ready { "ok".into_response() } else { http::error(StatusCode::SERVICE_UNAVAILABLE) }
 }
 
 /// The one place that reads `Authorization`. Handlers get the [`Actor`] it leaves, and none when
@@ -137,7 +166,11 @@ impl IntoResponse for Refusal {
             Error::InvalidInput(_) => (StatusCode::BAD_REQUEST, "invalid_request", "the request cannot be read"),
             fault => return server_fault(fault),
         };
-        http::refusal(status, code, message)
+        let mut response = http::refusal(status, code, message);
+        if matches!(self.0, Error::LimitReached) {
+            response.extensions_mut().insert(Reached("store_count"));
+        }
+        response
     }
 }
 
@@ -156,6 +189,9 @@ pub(crate) fn kind_of(error: &Error) -> Fault {
 fn server_fault(error: &Error) -> Response {
     let mut response = http::error(StatusCode::INTERNAL_SERVER_ERROR);
     response.extensions_mut().insert(kind_of(error));
+    if matches!(error, Error::NoRoom) {
+        response.extensions_mut().insert(Reached("disk_reserve"));
+    }
     response
 }
 
@@ -407,6 +443,7 @@ impl Listed {
 fn too_large(person: Id) -> Response {
     let mut response = Refusal(Error::LimitReached).into_response();
     response.extensions_mut().insert(Fault(format!("the manifest of person {person} is past the contract's limits")));
+    response.extensions_mut().insert(Reached("manifest_size"));
     response
 }
 
@@ -416,6 +453,7 @@ async fn sync(State(api): State<Arc<Api>>, Extension(actor): Extension<Actor>, h
     let taken = api.syncs.lock().unwrap_or_else(PoisonError::into_inner).take(device, Instant::now());
     if let Err(wait) = taken {
         let mut response = http::error(StatusCode::TOO_MANY_REQUESTS);
+        response.extensions_mut().insert(Reached("sync_interval"));
         response.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from(wait));
         return Ok(response);
     }

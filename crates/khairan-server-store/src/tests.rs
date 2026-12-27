@@ -173,3 +173,19 @@ fn an_update_cut_halfway_leaves_the_previous_schema() {
     }
     Store::open(&data).unwrap();
 }
+
+#[test]
+fn a_store_is_ready_while_it_reaches_what_it_keeps_and_has_room() {
+    let mut server = Server::new();
+    assert!(server.store.ready());
+    server.store.reserve = u64::MAX;
+    assert!(!server.store.ready(), "no room");
+    server.store.reserve = 0;
+    let files = server.root.0.join("data").join("files");
+    fs::set_permissions(&files, fs::Permissions::from_mode(0o500)).unwrap();
+    assert!(!server.store.ready(), "files that cannot be written");
+    fs::set_permissions(&files, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(server.store.ready());
+    fs::rename(server.root.0.join("data").join("server.db"), server.root.0.join("gone.db")).unwrap();
+    assert!(!server.store.ready(), "a database that is no longer there");
+}

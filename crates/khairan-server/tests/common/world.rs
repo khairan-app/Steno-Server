@@ -15,6 +15,7 @@ use khairan_server::api::app;
 use khairan_server::config::load;
 use khairan_server::data::Data;
 use khairan_server::http::{Info, Limits, Log, serve};
+use khairan_server::metrics::Metrics;
 use khairan_server::oauth::{self, Clock};
 use khairan_server::sign_in::{Provider, outbound};
 use khairan_server_outbound::Resolve;
@@ -49,6 +50,7 @@ pub(crate) struct World {
     /// Seconds since [`NOW`].
     pub(crate) passed: Arc<AtomicU64>,
     pub(crate) lines: Arc<Mutex<Vec<String>>>,
+    pub(crate) metrics: Arc<Metrics>,
     pub(crate) _folder: Folder,
 }
 
@@ -93,7 +95,7 @@ ca_file = "{}"
     let clock: Clock = Arc::new(move || UNIX_EPOCH + Duration::from_secs(NOW + since.load(Ordering::SeqCst)));
     let lines = Arc::new(Mutex::new(Vec::new()));
     let sink = lines.clone();
-    let log: Log = Arc::new(move |line| sink.lock().unwrap().push(line));
+    let log: Log = Arc::new(move |line| sink.lock().unwrap().push(line.to_string()));
     let info = Info {
         server_id: store.server_id().to_string(),
         name: config.name.clone(),
@@ -104,11 +106,12 @@ ca_file = "{}"
     let data = Data::new(store);
     let sign_in = oauth::router(&config, Provider::new(&config, client), data.clone(), log.clone(), clock.clone());
     let limits = Limits::default();
-    let app = app(&info, data.clone(), sign_in, clock, &limits, log);
+    let metrics = Arc::new(Metrics::default());
+    let app = app(&info, data.clone(), sign_in, clock, &limits, log, metrics.clone());
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     tokio::spawn(serve(listener, app, None, limits, std::future::pending()));
-    World { fake, address, data, server_id: info.server_id, passed, lines, _folder: folder }
+    World { fake, address, data, server_id: info.server_id, passed, lines, metrics, _folder: folder }
 }
 
 pub(crate) struct Answer {
@@ -166,6 +169,26 @@ impl Answer {
 }
 
 impl World {
+    /// What the metrics port answers to one request.
+    pub(crate) async fn scrape(&self, path: &str) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let router = khairan_server::metrics::router(self.metrics.clone(), self.data.clone());
+        let server = tokio::spawn(serve(listener, router, None, Limits::default(), std::future::pending()));
+        let mut stream = TcpStream::connect(address).await.unwrap();
+        let request = format!("GET {path} HTTP/1.1\r\nHost: khairan.orbis.example\r\nConnection: close\r\n\r\n");
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).await.unwrap();
+        server.abort();
+        answer
+    }
+
+    /// The test's own folder, which holds `data`.
+    pub(crate) fn folder(&self) -> &std::path::Path {
+        &self._folder.0
+    }
+
     pub(crate) async fn send(&self, method: &str, target: &str, headers: &[(&str, &str)], body: &str) -> Answer {
         let mut request = format!("{method} {target} HTTP/1.1\r\nHost: khairan.orbis.example\r\nConnection: close\r\n");
         for (name, value) in headers {

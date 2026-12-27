@@ -43,7 +43,10 @@ fn check_config_and_serve_print_every_problem_and_fail() {
         assert_eq!(out.status.code(), Some(1));
         let said = String::from_utf8(out.stderr).unwrap();
         for key in ["nmae: ", "data_dir: ", "public_url: ", "identity_provider.issuer: "] {
-            assert!(said.lines().any(|line| line.starts_with(key)), "{command}, {key}: {said}");
+            // A command says a plain sentence; the server's start writes it to its log.
+            let start = if command == "serve" { format!("\"why\":\"{key}") } else { key.to_owned() };
+            let found = said.lines().any(|line| if command == "serve" { line.contains(&start) } else { line.starts_with(&start) });
+            assert!(found, "{command}, {key}: {said}");
         }
     }
 }

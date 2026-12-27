@@ -11,7 +11,8 @@ use std::time::{Duration, SystemTime};
 use khairan_server::api::app;
 use khairan_server::config::{self, Config, SECRET_VARIABLE};
 use khairan_server::data::{Data, maintain_daily};
-use khairan_server::http::{Info, Limits, Log, panic_report, serve, stop_signal};
+use khairan_server::http::{Info, Limits, Line, Log, panic_report, serve, stop_signal};
+use khairan_server::metrics::{self, Metrics};
 use khairan_server::oauth;
 use khairan_server::sign_in::{Provider, outbound};
 use khairan_server_outbound::ask_own_health;
@@ -130,13 +131,40 @@ fn with_folder<'a>(
     Ok((command(PathBuf::from(folder), file), rest))
 }
 
-/// The configuration, or every problem it has, printed.
-fn load(file: PathBuf) -> Option<Config> {
+/// `eprintln` panics when standard error is closed.
+fn write_line(line: Line) {
+    let _ = writeln!(io::stderr(), "{line}");
+}
+
+/// The server's start. It writes to the log like the rest of its run, not the sentences of the
+/// operator's commands.
+fn start_from(file: PathBuf) -> ExitCode {
+    let failed = |why: &str| write_line(Line::error("start_failed").said("why", why));
+    let config = match read(file) {
+        Ok(config) => config,
+        Err(problems) => {
+            problems.iter().for_each(|problem| failed(problem));
+            return ExitCode::FAILURE;
+        }
+    };
+    match start(config) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(why) => {
+            failed(&why);
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn read(file: PathBuf) -> Result<Config, Vec<String>> {
     // A relative file is one typed on the command line, unlike the paths written inside it.
     let file = std::path::absolute(&file).unwrap_or(file);
     config::load(&file, std::env::var_os(SECRET_VARIABLE))
-        .map_err(|problems| problems.iter().for_each(|problem| eprintln!("{problem}")))
-        .ok()
+}
+
+/// The configuration, or every problem it has, printed.
+fn load(file: PathBuf) -> Option<Config> {
+    read(file).map_err(|problems| problems.iter().for_each(|problem| eprintln!("{problem}"))).ok()
 }
 
 /// Serves until the stop signal. The store opens before the port does: nothing listens for a
@@ -162,20 +190,28 @@ async fn listen(config: Config, info: Info, data: Data, updated: bool) -> Result
     let listener = TcpListener::bind(config.listen).await.map_err(cannot)?;
     let address = listener.local_addr().map_err(cannot)?;
     // `eprintln` panics when standard error is closed.
-    let log: Log = Arc::new(|line| {
-        let _ = writeln!(io::stderr(), "{line}");
-    });
-    log(format!("listening on {address}, reached at {}", info.public_url));
+    let log: Log = Arc::new(write_line);
+    log(Line::info("listening").address("address", address).said("public_url", &info.public_url));
     if updated {
-        log("the database was updated: it is kept as it was for 30 days, as server.db.before-update in the data directory".to_owned());
+        let kept = "the database is kept as it was for 30 days, as server.db.before-update in the data directory";
+        log(Line::info("database_updated").said("why", kept));
     }
+    let metrics = Arc::new(Metrics::default());
     let limits = Limits::default();
+    if let Some(at) = config.metrics {
+        let cannot = |e: io::Error| format!("metrics: cannot listen on {at}: {e}");
+        let listener = TcpListener::bind(at).await.map_err(cannot)?;
+        log(Line::info("metrics_listening").address("address", listener.local_addr().map_err(cannot)?));
+        // Plain HTTP and no sign-in, as a scraper speaks. It ends with the process.
+        let router = metrics::router(metrics.clone(), data.clone());
+        tokio::spawn(serve(listener, router, None, Limits { connections: 16, ..limits }, std::future::pending()));
+    }
     let client = outbound(&config, khairan_server_outbound::Limits::default()).map_err(|e| format!("identity_provider: {e}"))?;
     let provider = Provider::new(&config, client);
     let clock: oauth::Clock = Arc::new(SystemTime::now);
     let sign_in = oauth::router(&config, provider, data.clone(), log.clone(), clock.clone());
-    let app = app(&info, data.clone(), sign_in, clock, &limits, log.clone());
-    tokio::spawn(maintain_daily(data, config.audit_retention_days, log));
+    let app = app(&info, data.clone(), sign_in, clock, &limits, log.clone(), metrics.clone());
+    tokio::spawn(maintain_daily(data, config.audit_retention_days, log, metrics));
     serve(listener, app, config.tls.map(TlsAcceptor::from), limits, stop).await;
     Ok(())
 }
@@ -300,7 +336,7 @@ fn with(file: PathBuf, run: impl FnOnce(Config) -> Result<(), String>) -> ExitCo
 }
 
 fn main() -> ExitCode {
-    std::panic::set_hook(Box::new(|panic| eprintln!("{}", panic_report(panic))));
+    std::panic::set_hook(Box::new(|panic| write_line(panic_report(panic))));
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     match parse(&args) {
         Ok(Command::Version) => println!("khairan-server {}", env!("CARGO_PKG_VERSION")),
@@ -309,7 +345,7 @@ fn main() -> ExitCode {
             Some(_) => println!("the configuration is valid"),
             None => return ExitCode::FAILURE,
         },
-        Ok(Command::Serve(file)) => return with(file, start),
+        Ok(Command::Serve(file)) => return start_from(file),
         Ok(Command::ListPeople(file)) => return with(file, |config| list_people(&config)),
         Ok(Command::Bootstrap(person, file)) => return with(file, |config| bootstrap(&config, person)),
         Ok(Command::VerifyAudit(file)) => return with(file, |config| verify_audit(&config)),

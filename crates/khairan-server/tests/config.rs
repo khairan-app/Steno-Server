@@ -437,3 +437,15 @@ fn a_sign_in_lasts_a_week_unless_said_otherwise_and_ninety_days_at_most() {
         with(bad).refused(&["access.sign_in_days"]);
     }
 }
+
+#[test]
+fn the_metrics_are_off_until_their_table_is_there() {
+    assert_eq!(Site::new().load().unwrap().metrics, None);
+    let on = Site::new().with("[access]", "[metrics]\n[access]").load().unwrap();
+    assert_eq!(on.metrics, Some("127.0.0.1:9090".parse().unwrap()), "loopback unless another is written");
+    let written = Site::new().with("[access]", "[metrics]\nlisten = \"10.0.0.5:9100\"\n[access]").load().unwrap();
+    assert_eq!(written.metrics, Some("10.0.0.5:9100".parse().unwrap()));
+    Site::new().with("[access]", "[metrics]\nlisten = \"0.0.0.0:8080\"\n[access]").refused(&["metrics.listen"]);
+    Site::new().with("[access]", "[metrics]\nlisten = \"everywhere\"\n[access]").refused(&["metrics.listen"]);
+    Site::new().with("[access]", "[metrics]\npath = \"/m\"\n[access]").refused(&["metrics.path"]);
+}
