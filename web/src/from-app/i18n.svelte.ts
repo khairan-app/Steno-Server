@@ -42,9 +42,21 @@ export function setLang(pref: LangPref): void {
   }
 }
 
+/** A « de » or « De » of its own before a value. */
+const DE = /(?<![\p{L}\p{M}])([Dd])e \{(\w+)\}/gu;
+
+/** Not « h » nor « y »: whether one elides before them depends on the name. */
+const startsWithVowel = (value: string | number) => /^[aeiouœæ]/i.test(String(value).normalize('NFD'));
+
+/** « de Emma » is written « d’Emma ». */
+function elided(fr: string, vars: Record<string, string | number>): string {
+  return fr.replace(DE, (m, d: string, k: string) => (k in vars && startsWithVowel(vars[k]) ? `${d}’{${k}}` : m));
+}
+
 /** A text in the interface's language. What `vars` holds is put in as it is. */
 export function t(fr: string, vars?: Record<string, string | number>): string {
-  const s = i18n.lang === 'fr' ? unbreakable(fr) : ((en as Record<string, string>)[fr] ?? fr);
+  let s = i18n.lang === 'fr' ? unbreakable(fr) : ((en as Record<string, string>)[fr] ?? fr);
+  if (vars && i18n.lang === 'fr') s = elided(s, vars);
   return vars ? s.replace(/\{(\w+)\}/g, (m, k: string) => (k in vars ? String(vars[k]) : m)) : s;
 }
 

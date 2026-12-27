@@ -15,7 +15,7 @@ brought here by hand, when it is worth it. Only what the pages use is copied.
 | `Logo.svelte` | `lib/Logo.svelte`, `lib/appIcons.ts` | The mark only, in the current colour, without a `style` attribute. |
 | `icon.svg` | `lib/appIcons.ts` | The default (`classic`) tile, as a file. |
 | `Icon.svelte` | `lib/components/Icon.svelte` | Only the icons in use. |
-| `i18n.svelte.ts` | `lib/i18n.svelte.ts` | The translations come from this application; the choice has its own key and nothing is stored while it follows the browser; French is always shown with unbreakable spaces. `tn` and `locale` as in the application. |
+| `i18n.svelte.ts` | `lib/i18n.svelte.ts` | The translations come from this application; the choice has its own key and nothing is stored while it follows the browser; French is always shown with unbreakable spaces, and « de » before a value that starts with a vowel is written « d’ » (the application does not). `tn` and `locale` as in the application. |
 | `unbreakable.ts` | `lib/unbreakable.ts` | As it is. |
 | `unbreakable.test.ts` | `lib/__tests__/unbreakable.test.ts` | The cases about the function itself. |
 | `contrast.ts` | `lib/__tests__/themeContrast.ts`, `themeTokens.ts` | The WCAG ratio, and a reader of this folder's `tokens.css`; the pairs checked are the server's (`contrast.test.ts`). |

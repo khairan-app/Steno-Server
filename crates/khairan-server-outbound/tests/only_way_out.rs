@@ -43,10 +43,92 @@ fn assert_absent(sources: &[(String, String)], words: &[&str]) {
     }
 }
 
+/// What an address of the project holds. `khairan-app` alone is the app's public OAuth client.
+const PROJECT_HOSTS: [&str; 4] = ["khairan.app", "khairan-app.", "github.com/khairan", "githubusercontent"];
+
+/// The other absolute addresses the web application may hold, each with why. One ending in `/`
+/// allows what is under it, any other only itself. None is ever asked for: the pages' policy
+/// allows their own origin only.
+const ADDRESSES: [(&str, &str); 5] = [
+    ("http://www.w3.org/2000/svg", "the name of the SVG namespace"),
+    ("http://www.w3.org/1999/xhtml", "the name of the HTML namespace"),
+    ("http://www.w3.org/1999/xlink", "the name of the XLink namespace"),
+    ("https://svelte.dev/e/", "written in the messages of Svelte's errors"),
+    ("https://github.com/sveltejs/svelte/", "in the licence of Svelte, which travels with the build"),
+];
+
+/// The web application: what is compiled into the pages (not their tests nor the notes beside them)
+/// and, when the pages were built, what the binary holds.
+fn web() -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    let web = root().join("web");
+    let mut paths = vec![web.join("index.html"), web.join("src")];
+    let built = web.join("dist/index.html").is_file();
+    // Where the pages were just built, their not being looked at would be a check skipped.
+    assert!(built || std::env::var_os("REQUIRE_WEB_BUILD").is_none(), "web/dist is not there to be checked");
+    if built {
+        paths.push(web.join("dist"));
+    }
+    while let Some(path) = paths.pop() {
+        if path.is_dir() {
+            paths.extend(fs::read_dir(path).unwrap().map(|entry| entry.unwrap().path()));
+            continue;
+        }
+        let name = path.file_name().unwrap().to_str().unwrap();
+        // A `.gz` is the same file again, packed.
+        if [".test.ts", ".md", ".gz"].iter().any(|end| name.ends_with(end)) {
+            continue;
+        }
+        found.push((path.display().to_string(), String::from_utf8_lossy(&fs::read(&path).unwrap()).into_owned()));
+    }
+    assert!(found.iter().any(|(path, _)| path.ends_with("App.svelte")), "the web sources were not found");
+    found
+}
+
+/// The addresses in `text`: with a scheme, or with `//` where an attribute or a string starts.
+fn addresses(text: &str) -> Vec<String> {
+    let end = |c: char| c.is_whitespace() || "\"'`<>()[]{}\\,;".contains(c);
+    let lower = text.to_ascii_lowercase();
+    let mut found = Vec::new();
+    for (at, _) in lower.match_indices("//") {
+        let before = &lower[..at];
+        let scheme = ["http:", "https:", "ws:", "wss:", "ftp:"].into_iter().filter(|s| before.ends_with(s)).max_by_key(|s| s.len());
+        let relative = before.ends_with(['"', '\'', '`', '(', '=']) && lower[at + 2..].starts_with(|c: char| c.is_ascii_alphanumeric());
+        let start = match scheme {
+            Some(scheme) => at - scheme.len(),
+            None if relative => at,
+            None => continue,
+        };
+        let rest = &text[at + 2..];
+        let length = rest.find(end).unwrap_or(rest.len());
+        found.push(text[start..at + 2 + length].to_owned());
+    }
+    found
+}
+
+fn allowed(address: &str) -> bool {
+    ADDRESSES.iter().any(|&(known, _why)| address == known || (known.ends_with('/') && address.starts_with(known)))
+}
+
 #[test]
 fn no_project_host_in_sources() {
-    // `khairan-app` alone is the app's public OAuth client, not an address.
-    assert_absent(&sources(), &["khairan.app", "khairan-app.", "github.com/khairan", "githubusercontent"]);
+    assert_absent(&sources(), &PROJECT_HOSTS);
+    let web = web();
+    assert_absent(&web, &PROJECT_HOSTS);
+    for (path, text) in &web {
+        for address in addresses(text) {
+            assert!(allowed(&address), "{address} in {path}: not an address the pages may hold (ADDRESSES)");
+        }
+    }
+}
+
+#[test]
+fn the_addresses_of_a_page_are_seen() {
+    let text = r#"<script src="//cdn.example/a.js"></script> fetch('HTTPS://Example.com/x?y') url(//fonts.example) new WebSocket(`wss://${host}`)"#;
+    assert_eq!(addresses(text), ["//cdn.example/a.js", "HTTPS://Example.com/x?y", "//fonts.example", "wss://$"]);
+    // Neither a comment nor the test of a path is an address.
+    assert_eq!(addresses("// a comment\n!path.startsWith('//')"), Vec::<String>::new());
+    assert!(!allowed("http://www.w3.org/2000/svg.example.com") && !allowed("https://svelte.dev.example/e/x"));
 }
 
 #[test]

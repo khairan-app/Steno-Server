@@ -1,3 +1,4 @@
+import { i18n, t } from '../from-app/i18n.svelte';
 import { sameName, sentence } from './projects';
 import { describe, expect, it } from 'vitest';
 import { failureOf, explain } from './failure';
@@ -79,5 +80,30 @@ describe('the history of a project', () => {
     expect(said('project_archived')).toBe('Léa Martin a archivé le projet.');
     expect(said('project_reopened')).toBe('Léa Martin a rouvert le projet.');
     expect(said('meeting_removed')).toBe('Léa Martin a retiré une réunion partagée par Bruno Petit.');
+  });
+});
+
+describe('a French « de » before a name', () => {
+  const of = (name: string) => t('Rôle de {name}', { name });
+
+  it('is « d’ » before a vowel, accents and capitals included', () => {
+    for (const name of ['Emma Leroy', 'Émile Roux', 'inès', 'Ôdilon', 'Œdipe', 'Ursule']) {
+      expect(of(name), name).toBe(`Rôle d’${name}`);
+    }
+  });
+
+  it('stays before anything else', () => {
+    for (const name of ['Bruno', 'Hugo', 'Yann', '', '« Atlas »', '3e étage', '@atelier']) {
+      expect(of(name), name).toBe(`Rôle de ${name}`);
+    }
+  });
+
+  it('is left alone in English', () => {
+    i18n.lang = 'en';
+    try {
+      expect(of('Emma Leroy')).toBe('Role of Emma Leroy');
+    } finally {
+      i18n.lang = 'fr';
+    }
   });
 });
