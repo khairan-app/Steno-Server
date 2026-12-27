@@ -142,6 +142,8 @@ fn rotation_does_not_extend_the_maximum_lifetime() {
     assert!(store.directory_answered(at(week - 2), Held::Device(first.device), word).unwrap());
     let second = rotated(store.refresh(at(week - 1), &first.refresh_token).unwrap());
     assert!(matches!(store.refresh(at(week), &second.refresh_token).unwrap(), Refresh::Refused));
+    // Nor does the access token taken in the last second live its fifteen minutes.
+    assert!(matches!(store.authenticate(at(week), &second.access_token), Err(Error::Unauthorized)));
 }
 
 #[test]

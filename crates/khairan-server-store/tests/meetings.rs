@@ -56,6 +56,17 @@ fn admin_non_member_cannot_read() {
 }
 
 #[test]
+fn what_opens_one_project_gives_no_entry_of_another() {
+    let o = Orbis::new();
+    let other = o.store.transaction(at(2), |tx| Ok(tx.create_project(&o.ada, "Sapajou")?.project())).unwrap();
+    let text = file(new_id(), 1, "made-up minutes of another project");
+    let shared = o.store.transaction(at(3), |tx| tx.authorize(&o.ada, other, Right::Contribute)?.share(&text)).unwrap();
+    // Cleo reads the first project, and asks it for the entry of the other.
+    let asked = o.store.transaction(at(4), |tx| tx.authorize(&o.cleo, o.project, Right::Read)?.meeting(shared.id).map(|_| ()));
+    assert!(matches!(asked, Err(Error::NotFound)), "{asked:?}");
+}
+
+#[test]
 fn a_removed_person_reads_nothing_more() {
     let o = Orbis::new();
     let entry = o.share(&o.bob, new_id(), 1, "made-up minutes").unwrap().id;
