@@ -7,13 +7,18 @@ mod common;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::process::Command;
 use std::sync::mpsc::channel;
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use common::*;
 use khairan_server_store::{Damage, Error, Id, Operator, check_backup, restore};
 
+/// The tests of this file take their turn, for the same reason.
+static TURN: Mutex<()> = Mutex::new(());
+
 #[test]
 fn a_pipe_or_a_link_in_place_of_a_database_file_is_refused_at_once() {
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
     let orbis = Orbis::new();
     let folder = orbis.tmp.0.join("backup");
     Operator::open(&orbis.tmp.data()).unwrap().backup(at(100), &folder).unwrap();
@@ -57,6 +62,7 @@ fn a_pipe_or_a_link_in_place_of_a_database_file_is_refused_at_once() {
 
 #[test]
 fn a_pipe_in_place_of_the_marker_the_key_or_a_meeting_does_not_hold_the_command() {
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
     let orbis = Orbis::new();
     orbis.share(&orbis.bob, Id::random().unwrap(), 10, "made-up minutes").unwrap();
     let folder = orbis.tmp.0.join("backup");
