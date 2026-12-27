@@ -49,8 +49,9 @@ struct Api {
     syncs: Mutex<Syncs>,
 }
 
-/// The whole service: the public routes, these, and the bounds every request goes through.
-pub fn app(info: &Info, data: Data, limits: &Limits, log: Log) -> Router {
+/// The whole service: the public routes, these, those of `sign_in`, which ask for no token, and the
+/// bounds every request goes through.
+pub fn app(info: &Info, data: Data, sign_in: Router, limits: &Limits, log: Log) -> Router {
     let api = Arc::new(Api {
         data: data.clone(),
         server_id: info.server_id.clone(),
@@ -67,7 +68,9 @@ pub fn app(info: &Info, data: Data, limits: &Limits, log: Log) -> Router {
         // There are none yet, which is what the contract's `not_found` says.
         .route("/api/v1/team-settings", get(|| async { Refusal(Error::NotFound) }))
         .with_state(api);
-    let router = routes(info).merge(signed_in).layer(from_fn_with_state(data, authenticate));
+    // The layer goes over all of them: a router merged after it would bring a fallback of its own,
+    // and unknown paths under `/api/v1` would be answered without a token.
+    let router = routes(info).merge(signed_in).merge(sign_in).layer(from_fn_with_state(data, authenticate));
     guard(router, info, limits, log)
 }
 
@@ -126,17 +129,21 @@ impl IntoResponse for Refusal {
     }
 }
 
-/// `500` with no detail for the client. The log gets the kind of failure: a database or system
-/// error's own words can hold a path.
-fn server_fault(error: &Error) -> Response {
-    let what = match error {
+/// What the log may say of a failure of the store: a database or system error's own words can hold
+/// a path.
+pub(crate) fn kind_of(error: &Error) -> Fault {
+    Fault(match error {
         Error::Database(e) => format!("database: {:?}", e.sqlite_error_code()),
         Error::Io(e) => format!("storage: {}", e.kind()),
         // The rest are this code's own sentences.
         other => other.to_string(),
-    };
+    })
+}
+
+/// `500` with no detail for the client.
+fn server_fault(error: &Error) -> Response {
     let mut response = http::error(StatusCode::INTERNAL_SERVER_ERROR);
-    response.extensions_mut().insert(Fault(what));
+    response.extensions_mut().insert(kind_of(error));
     response
 }
 

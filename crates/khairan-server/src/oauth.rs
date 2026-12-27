@@ -1,0 +1,509 @@
+//! The app signs in (docs/design.md, section 7; the app's contract, section 13): the server is the
+//! OAuth authorization server of the public client `khairan-app`, sends the person to the company's
+//! identity provider, and issues its own tokens.
+//!
+//! Everything a request holds is untrusted. A client or a redirect address that is not the app's is
+//! never redirected to. The log gets causes, never a code, a state, a token, a cookie or a person.
+
+mod waiting;
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use aws_lc_rs::digest::{SHA256, digest};
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::{Extension, RawQuery, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse as _, Response};
+use axum::routing::{get, post};
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use khairan_server_store::{ACCESS_LIFETIME, Error, Id, Refresh, SignIn, Time, Tokens};
+use serde_json::{Value, json};
+
+use crate::api::kind_of;
+use crate::config::Config;
+use crate::data::Data;
+use crate::http::{Log, Peer};
+use crate::sign_in::{CALLBACK_PATH, Provider, Return, Trip, encoded, random, same};
+use waiting::{Codes, Presented, Rate, Trips, client, declared};
+
+/// The one client there is: the app, which holds no secret.
+const APP: &str = "khairan-app";
+/// Ties a trip to the browser that started it. `__Host-`: only this origin, over HTTPS, can set it.
+const COOKIE: &str = "__Host-khairan-sign-in";
+/// Longer than any the app makes.
+const LONGEST_STATE: usize = 1024;
+/// Sign-ins a client address may start each minute. A whole office can share one address.
+const STARTS: u32 = 300;
+/// Codes and tokens this server never made that a client address may present each minute, before the
+/// answer says to wait. What is right is never refused for them.
+const WRONG: u32 = 20;
+
+/// Where the time comes from, so that a test can move it.
+pub type Clock = Arc<dyn Fn() -> SystemTime + Send + Sync>;
+
+/// What the app asked for, kept until its code is made.
+struct Asked {
+    redirect_uri: String,
+    state: String,
+    challenge: String,
+}
+
+struct Pending {
+    trip: Trip,
+    /// The SHA-256 of the browser's cookie.
+    cookie: [u8; 32],
+    app: Asked,
+}
+
+/// What a code stands for. Not the groups: they can be long, and have done their work.
+struct Grant {
+    issuer: String,
+    subject: String,
+    name: Option<String>,
+    email: Option<String>,
+    administrator: bool,
+    redirect_uri: String,
+    challenge: String,
+}
+
+struct Waiting {
+    trips: Trips<Pending>,
+    codes: Codes<Grant, Id>,
+    starts: Rate,
+    wrong: Rate,
+}
+
+struct Server {
+    provider: Provider,
+    data: Data,
+    log: Log,
+    clock: Clock,
+    company: String,
+    proxies: Vec<std::net::IpAddr>,
+    /// Whether the log was told of a forwarded address from somewhere that is no declared proxy.
+    told_of_forwarder: AtomicBool,
+    groups_administer: bool,
+    lifetime: Duration,
+    waiting: Mutex<Waiting>,
+}
+
+impl Server {
+    fn waiting(&self) -> MutexGuard<'_, Waiting> {
+        // Nothing panics while holding it, and what it holds is whole at every moment.
+        self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn client(&self, peer: Peer, headers: &HeaderMap) -> std::net::IpAddr {
+        let forwarded = headers.get_all("x-forwarded-for");
+        if forwarded.iter().next().is_some() && !declared(peer.0, &self.proxies) && !self.told_of_forwarder.swap(true, Ordering::Relaxed) {
+            (self.log)(
+                "a request carried X-Forwarded-For from an address that is not in reverse_proxy.addresses: it is \
+                 ignored, and everybody who comes through that address shares its limits"
+                    .to_owned(),
+            );
+        }
+        let forwarded = forwarded.iter().filter_map(|value| value.to_str().ok());
+        client(peer.0, forwarded, &self.proxies)
+    }
+}
+
+/// The four routes under `/oauth`. Add them before [`crate::http::guard`], and serve them with
+/// [`crate::http::serve`], which says where each request comes from.
+pub fn router(config: &Config, provider: Provider, data: Data, log: Log, clock: Clock) -> Router {
+    let server = Server {
+        provider,
+        data,
+        log,
+        clock,
+        company: escaped(&config.name),
+        proxies: config.proxy_addresses.clone(),
+        told_of_forwarder: AtomicBool::new(false),
+        groups_administer: config.admin_group.is_some(),
+        lifetime: Duration::from_secs(u64::from(config.sign_in_days) * 24 * 3600),
+        waiting: Mutex::new(Waiting {
+            trips: Trips::default(),
+            codes: Codes::default(),
+            starts: Rate::new(STARTS),
+            wrong: Rate::new(WRONG),
+        }),
+    };
+    Router::new()
+        .route("/oauth/authorize", get(authorize))
+        .route(CALLBACK_PATH, get(callback))
+        .route("/oauth/token", post(token))
+        .route("/oauth/revoke", post(revoke))
+        .with_state(Arc::new(server))
+}
+
+/// The parameters of a query or of a form body.
+struct Parameters(Vec<(String, String)>);
+
+impl Parameters {
+    /// `None` when something in it is not the encoding it claims to be.
+    fn read(text: &str) -> Option<Self> {
+        let pairs = text.split('&').filter(|pair| !pair.is_empty());
+        let pairs = pairs.map(|pair| {
+            let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+            Some((decoded(name)?, decoded(value)?))
+        });
+        pairs.collect::<Option<_>>().map(Self)
+    }
+
+    /// The value of a parameter given once.
+    fn one(&self, name: &str) -> Option<&str> {
+        let mut values = self.0.iter().filter(|(n, _)| n == name);
+        values.next().filter(|_| values.next().is_none()).map(|(_, value)| value.as_str())
+    }
+
+    /// Whether any parameter is there twice, which OAuth forbids.
+    fn repeats(&self) -> bool {
+        let mut names: Vec<_> = self.0.iter().map(|(name, _)| name).collect();
+        names.sort_unstable();
+        names.windows(2).any(|two| two.first() == two.last())
+    }
+}
+
+fn decoded(text: &str) -> Option<String> {
+    let mut bytes = Vec::with_capacity(text.len());
+    let mut rest = text.bytes();
+    while let Some(byte) = rest.next() {
+        bytes.push(match byte {
+            b'+' => b' ',
+            b'%' => {
+                let mut digit = || char::from(rest.next()?).to_digit(16);
+                u8::try_from(digit()? * 16 + digit()?).ok()?
+            }
+            byte => byte,
+        });
+    }
+    String::from_utf8(bytes).ok()
+}
+
+/// `http://127.0.0.1:<port>/callback`, exactly: where the app listens, on any port.
+fn is_loopback_redirect(uri: &str) -> bool {
+    let port = uri.strip_prefix("http://127.0.0.1:").and_then(|rest| rest.strip_suffix("/callback"));
+    port.is_some_and(|port| !port.starts_with('0') && port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok())
+}
+
+fn is_base64url(text: &str) -> bool {
+    text.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+}
+
+fn sha256(text: &str) -> [u8; 32] {
+    let mut hash = [0; 32];
+    hash.copy_from_slice(digest(&SHA256, text.as_bytes()).as_ref());
+    hash
+}
+
+async fn authorize(
+    State(server): State<Arc<Server>>,
+    Extension(peer): Extension<Peer>,
+    headers: HeaderMap,
+    RawQuery(query): RawQuery,
+) -> Response {
+    let refused = || page(&server.company, &headers, StatusCode::BAD_REQUEST);
+    let Some(asked) = Parameters::read(&query.unwrap_or_default()) else { return refused() };
+    let redirect_uri = asked.one("redirect_uri").filter(|uri| is_loopback_redirect(uri));
+    let (Some(APP), Some(redirect_uri)) = (asked.one("client_id"), redirect_uri) else { return refused() };
+
+    // From here on the address is the app's, and mistakes go back to it.
+    let state = asked.one("state");
+    let state = state.filter(|s| (1..=LONGEST_STATE).contains(&s.len()) && s.bytes().all(|b| (0x20..0x7f).contains(&b)));
+    let back = |error: &str| {
+        let mut fields = vec![("error", error)];
+        fields.extend(state.map(|state| ("state", state)));
+        redirect(redirect_uri, &fields)
+    };
+    let challenge = asked.one("code_challenge").filter(|c| c.len() == 43 && is_base64url(c));
+    if asked.repeats() {
+        return back("invalid_request");
+    }
+    match asked.one("response_type") {
+        Some("code") => {}
+        Some(_) => return back("unsupported_response_type"),
+        None => return back("invalid_request"),
+    }
+    let (Some(state), Some(challenge), Some("S256")) = (state, challenge, asked.one("code_challenge_method")) else {
+        return back("invalid_request");
+    };
+
+    let from = server.client(peer, &headers);
+    let now = (server.clock)();
+    {
+        let mut waiting = server.waiting();
+        if let Some(wait) = waiting.starts.over(from, now) {
+            return later(page(&server.company, &headers, StatusCode::TOO_MANY_REQUESTS), wait);
+        }
+        waiting.starts.count(from, now);
+    }
+    let (trip, cookie) = match server.provider.begin(now).await.and_then(|trip| Ok((trip, random()?))) {
+        Ok(started) => started,
+        Err(why) => {
+            (server.log)(format!("sign-in not started: {}", why.for_log()));
+            return back("temporarily_unavailable");
+        }
+    };
+    let location = trip.url().to_owned();
+    let set = format!("{COOKIE}={cookie}; Path=/; Max-Age=600; Secure; HttpOnly; SameSite=Lax");
+    let app = Asked { redirect_uri: redirect_uri.to_owned(), state: state.to_owned(), challenge: challenge.to_owned() };
+    let pending = Pending { cookie: sha256(&cookie), app, trip };
+    server.waiting().trips.keep(pending.trip.state().to_owned(), from, now, pending);
+    ([(header::SET_COOKIE, set)], see_other(location)).into_response()
+}
+
+/// The values of our cookie the browser sent.
+fn cookies(headers: &HeaderMap) -> impl Iterator<Item = &str> {
+    let pairs = headers.get_all(header::COOKIE).iter().filter_map(|value| value.to_str().ok()).flat_map(|v| v.split(';'));
+    pairs.filter_map(|pair| pair.trim().split_once('=')).filter(|(name, _)| *name == COOKIE).map(|(_, value)| value)
+}
+
+async fn callback(State(server): State<Arc<Server>>, headers: HeaderMap, RawQuery(query): RawQuery) -> Response {
+    let refused = || page(&server.company, &headers, StatusCode::BAD_REQUEST);
+    let back = Parameters::read(&query.unwrap_or_default()).filter(|back| !back.repeats());
+    let Some((back, state)) = back.as_ref().and_then(|back| Some((back, back.one("state")?))) else { return refused() };
+    let now = (server.clock)();
+    // Only the browser that started the trip takes it; anyone else leaves it where it is.
+    let pending = server.waiting().trips.take(state, now, |pending| cookies(&headers).any(|cookie| sha256(cookie) == pending.cookie));
+    let Some(Pending { trip, app, .. }) = pending else {
+        (server.log)("sign-in refused: not one this browser started in the last ten minutes".to_owned());
+        return refused();
+    };
+    let returned = Return { state: Some(state), code: back.one("code"), error: back.one("error") };
+    let identity = server.provider.finish(trip, returned, now).await;
+    let code = identity.and_then(|identity| Ok((identity, random()?)));
+    let forget = [(header::SET_COOKIE, format!("{COOKIE}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax"))];
+    let answer = match code {
+        Ok((identity, code)) => {
+            let owner = format!("{}\0{}", identity.issuer, identity.subject);
+            let grant = Grant {
+                issuer: identity.issuer,
+                subject: identity.subject,
+                name: identity.name,
+                email: identity.email.map(|email| email.address),
+                administrator: identity.may_administer_server,
+                redirect_uri: app.redirect_uri.clone(),
+                challenge: app.challenge,
+            };
+            server.waiting().codes.keep(sha256(&code), owner, now, grant);
+            redirect(&app.redirect_uri, &[("code", &code), ("state", &app.state)])
+        }
+        Err(why) => {
+            (server.log)(format!("sign-in not completed: {}", why.for_log()));
+            let error = if why.is_temporary() { "temporarily_unavailable" } else { "access_denied" };
+            redirect(&app.redirect_uri, &[("error", error), ("state", &app.state)])
+        }
+    };
+    (forget, answer).into_response()
+}
+
+/// A form body, as the token and revocation endpoints take it.
+fn form_of(headers: &HeaderMap, body: &[u8]) -> Option<Parameters> {
+    let kind = headers.get(header::CONTENT_TYPE)?.to_str().ok()?.split(';').next()?.trim();
+    if !kind.eq_ignore_ascii_case("application/x-www-form-urlencoded") {
+        return None;
+    }
+    Parameters::read(std::str::from_utf8(body).ok()?).filter(|form| !form.repeats())
+}
+
+async fn token(State(server): State<Arc<Server>>, Extension(peer): Extension<Peer>, headers: HeaderMap, body: Bytes) -> Response {
+    let from = server.client(peer, &headers);
+    let now = (server.clock)();
+    let Some(form) = form_of(&headers, &body) else { return oauth_error(StatusCode::BAD_REQUEST, "invalid_request") };
+    if form.one("client_id").is_some_and(|id| id != APP) {
+        return oauth_error(StatusCode::BAD_REQUEST, "invalid_client");
+    }
+    let answer = match form.one("grant_type") {
+        Some("authorization_code") => exchange(&server, &form, now).await,
+        Some("refresh_token") => refresh(&server, &form, now).await,
+        Some(_) => Err(Refused::Request("unsupported_grant_type")),
+        None => Err(Refused::Request("invalid_request")),
+    };
+    match answer {
+        Ok(tokens) => tokens,
+        Err(Refused::Request(error)) => oauth_error(StatusCode::BAD_REQUEST, error),
+        Err(Refused::Dead) => oauth_error(StatusCode::BAD_REQUEST, "invalid_grant"),
+        // What was presented is looked at first: the count only chooses how to say no.
+        Err(Refused::Guess) => {
+            let mut waiting = server.waiting();
+            match waiting.wrong.over(from, now) {
+                Some(wait) => later(oauth_error(StatusCode::TOO_MANY_REQUESTS, "temporarily_unavailable"), wait),
+                None => {
+                    waiting.wrong.count(from, now);
+                    oauth_error(StatusCode::BAD_REQUEST, "invalid_grant")
+                }
+            }
+        }
+        Err(Refused::Store(why)) => faulty(StatusCode::INTERNAL_SERVER_ERROR, "server_error", &why),
+    }
+}
+
+/// Why no tokens are given.
+enum Refused {
+    /// The request is not as OAuth says.
+    Request(&'static str),
+    /// What this server never made: counted against whoever presents it.
+    Guess,
+    /// A code or a token of this server's that opens nothing any more. Not a guess.
+    Dead,
+    Store(Error),
+}
+
+fn time(now: SystemTime) -> Time {
+    let since = now.duration_since(UNIX_EPOCH).unwrap_or_default();
+    Time::from_millis(i64::try_from(since.as_millis()).unwrap_or(i64::MAX))
+}
+
+async fn exchange(server: &Arc<Server>, form: &Parameters, now: SystemTime) -> Result<Response, Refused> {
+    let (Some(APP), Some(code), Some(redirect_uri), Some(verifier), Some(device_name)) = (
+        form.one("client_id"),
+        form.one("code"),
+        form.one("redirect_uri"),
+        // The lengths of RFC 7636.
+        form.one("code_verifier").filter(|v| (43..=128).contains(&v.len())),
+        form.one("device_name").filter(|name| (1..=200).contains(&name.chars().count())),
+    ) else {
+        return Err(Refused::Request("invalid_request"));
+    };
+    let hash = sha256(code);
+    let presented = server.waiting().codes.present(&hash, now);
+    let grant = match presented {
+        Presented::Unknown => return Err(Refused::Guess),
+        Presented::Again(None) => return Err(Refused::Dead),
+        Presented::Again(Some(device)) => {
+            server.data.run(move |store| store.code_reused(time(now), device)).await.map_err(Refused::Store)?;
+            return Err(Refused::Dead);
+        }
+        Presented::Fresh(grant) => grant,
+    };
+    let challenge = URL_SAFE_NO_PAD.encode(digest(&SHA256, verifier.as_bytes()));
+    if !same(&challenge, &grant.challenge) {
+        return Err(Refused::Guess);
+    }
+    if redirect_uri != grant.redirect_uri {
+        return Err(Refused::Dead);
+    }
+    let (server_too, device_name) = (server.clone(), device_name.to_owned());
+    // All in one call, which runs to its end even if the client goes away.
+    let signed_in = server.data.run(move |store| {
+        let server = server_too;
+        let who = SignIn {
+            issuer: &grant.issuer,
+            subject: &grant.subject,
+            name: grant.name.as_deref().unwrap_or_default(),
+            email: grant.email.as_deref(),
+            device_name: &device_name,
+            administrator_by_group: server.groups_administer.then_some(grant.administrator),
+        };
+        let (_, tokens) = store.sign_in(time(now), &who, server.lifetime)?;
+        let reused = server.waiting().codes.gave(&hash, tokens.device);
+        if reused {
+            store.code_reused(time(now), tokens.device)?;
+        }
+        Ok((!reused).then_some(tokens))
+    });
+    match signed_in.await {
+        Ok(Some(tokens)) => Ok(granted(&tokens)),
+        Ok(None) | Err(Error::AccountClosed) => Err(Refused::Dead),
+        Err(why) => Err(Refused::Store(why)),
+    }
+}
+
+async fn refresh(server: &Server, form: &Parameters, now: SystemTime) -> Result<Response, Refused> {
+    let Some(token) = form.one("refresh_token").map(str::to_owned) else { return Err(Refused::Request("invalid_request")) };
+    match server.data.run(move |store| store.refresh(time(now), &token)).await.map_err(Refused::Store)? {
+        Refresh::Rotated(tokens) => Ok(granted(&tokens)),
+        Refresh::Forged => Err(Refused::Guess),
+        Refresh::Refused => Err(Refused::Dead),
+        Refresh::AccountClosed { server_id, person_id } => Ok(answer(
+            StatusCode::BAD_REQUEST,
+            &json!({ "error": "invalid_grant", "account": "closed",
+                     "server_id": server_id.to_string(), "person_id": person_id.to_string() }),
+        )),
+    }
+}
+
+async fn revoke(State(server): State<Arc<Server>>, headers: HeaderMap, body: Bytes) -> Response {
+    let form = form_of(&headers, &body);
+    let Some(token) = form.as_ref().and_then(|form| form.one("token")).map(str::to_owned) else {
+        return oauth_error(StatusCode::BAD_REQUEST, "invalid_request");
+    };
+    let now = time((server.clock)());
+    match server.data.run(move |store| store.revoke_token(now, &token)).await {
+        Ok(()) => StatusCode::OK.into_response(),
+        Err(why) => faulty(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable", &why),
+    }
+}
+
+fn answer(status: StatusCode, body: &Value) -> Response {
+    (status, [(header::CONTENT_TYPE, "application/json")], body.to_string()).into_response()
+}
+
+fn oauth_error(status: StatusCode, error: &str) -> Response {
+    answer(status, &json!({ "error": error }))
+}
+
+/// The server's own failure, whose kind goes on the request's log line.
+fn faulty(status: StatusCode, error: &str, why: &Error) -> Response {
+    let mut response = oauth_error(status, error);
+    response.extensions_mut().insert(kind_of(why));
+    response
+}
+
+fn granted(tokens: &Tokens) -> Response {
+    let body = json!({ "access_token": tokens.access_token, "token_type": "Bearer", "expires_in": ACCESS_LIFETIME.as_secs(),
+                       "refresh_token": tokens.refresh_token, "device_id": tokens.device.to_string() });
+    answer(StatusCode::OK, &body)
+}
+
+fn later(mut response: Response, seconds: u64) -> Response {
+    response.headers_mut().insert(header::RETRY_AFTER, seconds.into());
+    response
+}
+
+fn see_other(location: String) -> Response {
+    (StatusCode::SEE_OTHER, [(header::LOCATION, location)]).into_response()
+}
+
+/// Back to the app, on the address that was checked.
+fn redirect(redirect_uri: &str, fields: &[(&str, &str)]) -> Response {
+    let query: Vec<_> = fields.iter().map(|(name, value)| format!("{name}={}", encoded(value))).collect();
+    see_other(format!("{redirect_uri}?{}", query.join("&")))
+}
+
+fn escaped(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
+}
+
+/// French when the browser prefers it to English.
+fn prefers_french(headers: &HeaderMap) -> bool {
+    let accepted = headers.get(header::ACCEPT_LANGUAGE).and_then(|value| value.to_str().ok()).unwrap_or_default();
+    let mut best = (0.0, false);
+    for choice in accepted.split(',') {
+        let mut parts = choice.split(';').map(str::trim);
+        let language = parts.next().unwrap_or_default().split('-').next().unwrap_or_default().to_ascii_lowercase();
+        let weight = parts.find_map(|p| p.strip_prefix("q=")).map_or(Some(1.0), |q| q.parse::<f32>().ok());
+        if let (Some(weight), "fr" | "en") = (weight, language.as_str())
+            && weight > best.0
+        {
+            best = (weight, language == "fr");
+        }
+    }
+    best.1
+}
+
+/// The one page of the server's own a person can see here. No script, no style, nothing loaded.
+fn page(company: &str, headers: &HeaderMap, status: StatusCode) -> Response {
+    let (language, title, before, after) = match prefers_french(headers) {
+        true => ("fr", "La connexion n'a pas abouti", "La connexion à", "n'a pas abouti. Revenez dans Khairan et réessayez."),
+        false => ("en", "Signing in did not work", "Signing in to", "did not work. Go back to Khairan and try again."),
+    };
+    let body = format!(
+        "<!doctype html>\n<html lang=\"{language}\">\n<meta charset=\"utf-8\">\n<title>{title}</title>\n\
+         <h1>{title}</h1>\n<p>{before} {company} {after}</p>\n</html>\n"
+    );
+    (status, [(header::CONTENT_TYPE, "text/html; charset=utf-8")], body).into_response()
+}

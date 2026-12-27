@@ -14,7 +14,14 @@ use khairan_server_store::{SignIn, Store, Time};
 const DAY: i64 = 24 * 3600 * 1000;
 
 fn sign_in(store: &Store, at: Time) {
-    let who = SignIn { issuer: "https://login.orbis.example", subject: "ada", name: "Ada", email: None, device_name: "Khairan (Linux)" };
+    let who = SignIn {
+        issuer: "https://login.orbis.example",
+        subject: "ada",
+        name: "Ada",
+        email: None,
+        device_name: "Khairan (Linux)",
+        administrator_by_group: None,
+    };
     store.sign_in(at, &who, Duration::from_secs(60)).unwrap();
 }
 

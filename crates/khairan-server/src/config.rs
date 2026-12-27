@@ -40,6 +40,8 @@ pub struct Config {
     pub allowed_groups: Option<Vec<String>>,
     pub policy: Policy,
     pub audit_retention_days: u32,
+    /// How long a sign-in of the app lasts before the person goes through the provider again.
+    pub sign_in_days: u32,
 }
 
 #[derive(Debug)]
@@ -185,6 +187,7 @@ fn read_config(table: Table, secret_variable: Option<OsString>) -> Result<Config
         });
         access.check(p, "allowed_groups", groups)
     });
+    let sign_in_days = access.number(p, "sign_in_days", 1, 90).and_then(|days| u32::try_from(days).ok()).unwrap_or(7);
     access.finish(p);
 
     let mut policy = root.section(p, "policy").unwrap_or_else(|| Section::empty("policy"));
@@ -225,6 +228,7 @@ fn read_config(table: Table, secret_variable: Option<OsString>) -> Result<Config
         allowed_groups,
         policy: Policy { transcripts_allowed, min_sync_interval_s, max_file_bytes },
         audit_retention_days,
+        sign_in_days,
     })
 }
 

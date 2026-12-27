@@ -54,6 +54,10 @@ client_secret_file = "/etc/khairan-server/client-secret"
 admin_group = "khairan-admins"
 # Only the members of these groups may sign in. Without the key, everyone the provider knows may.
 #allowed_groups = ["staff"]
+# Days a sign-in of the app lasts, from 1 to 90; then the person signs in with the provider again.
+# It is also how long somebody removed from the directory can still read what they had access to,
+# unless an administrator closes their account.
+#sign_in_days = 7
 
 # What the server announces to the app.
 [policy]

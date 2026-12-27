@@ -13,7 +13,9 @@ CREATE TABLE person (
     subject TEXT NOT NULL,
     name TEXT NOT NULL,
     email TEXT,
-    server_role TEXT NOT NULL DEFAULT 'member' CHECK (server_role IN ('member', 'admin')),
+    -- 'admin' was named by the operator and stays one; 'group_admin' is one while the identity
+    -- provider says so.
+    server_role TEXT NOT NULL DEFAULT 'member' CHECK (server_role IN ('member', 'admin', 'group_admin')),
     closed_at INTEGER,
     UNIQUE (issuer, subject)
 ) STRICT;

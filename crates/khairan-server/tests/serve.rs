@@ -81,6 +81,9 @@ fn it_serves_stops_cleanly_and_keeps_its_id() {
     assert_eq!(server.said, format!("listening on {}, reached at https://khairan.orbis.example\n", server.address));
     let first = server_id(&server.get("/api/v1/server"));
     assert_eq!(first.len(), 36);
+    // The sign-in routes are there: asked for nothing, they answer their own page.
+    let page = server.get("/oauth/authorize");
+    assert!(page.starts_with("HTTP/1.1 400") && page.contains("Signing in to Orbis did not work."), "{page}");
     let (status, said) = server.stop();
     assert_eq!(status.code(), Some(0), "{said}");
 
@@ -148,6 +151,7 @@ fn sign_in(store: &Store, subject: &str) -> khairan_server_store::Id {
         name: subject,
         email: Some("someone@orbis.example"),
         device_name: "Khairan (Linux)",
+        administrator_by_group: None,
     };
     store.sign_in(khairan_server_store::Time::now(), &who, Duration::from_secs(60)).unwrap().0
 }

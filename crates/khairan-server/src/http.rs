@@ -3,19 +3,20 @@
 
 use std::fmt::Write as _;
 use std::io;
+use std::net::IpAddr;
 use std::panic::{AssertUnwindSafe, PanicHookInfo};
 use std::pin::{Pin, pin};
 use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
-use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::{MatchedPath, Request, State};
 use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::get;
+use axum::{Extension, Router};
 use futures_util::FutureExt as _;
 use futures_util::future::{Either, select};
 use http_body_util::LengthLimitError;
@@ -35,6 +36,10 @@ use crate::config::Policy;
 
 /// Where the log lines go, one call each.
 pub type Log = Arc<dyn Fn(String) + Send + Sync>;
+
+/// The address a request's connection comes from, which [`serve`] adds to every request.
+#[derive(Debug, Clone, Copy)]
+pub struct Peer(pub IpAddr);
 
 /// What the server says about itself.
 #[derive(Debug, Clone)]
@@ -180,9 +185,11 @@ async fn bounded(guard: &Guard, request: Request, next: Next) -> Response {
     let response = next.run(Request::from_parts(parts, Body::from(body))).await;
 
     // What the framework refuses by itself, in plain text or with nothing, gets the contract's shape.
+    // A handler writes JSON, or a page for a person.
     let status = response.status();
-    let json = response.headers().get(header::CONTENT_TYPE).is_some_and(|kind| kind == "application/json");
-    if json || !(status.is_client_error() || status.is_server_error()) {
+    let written =
+        response.headers().get(header::CONTENT_TYPE).is_some_and(|kind| kind == "application/json" || kind == "text/html; charset=utf-8");
+    if written || !(status.is_client_error() || status.is_server_error()) {
         return response;
     }
     let mut shaped = error(status);
@@ -260,8 +267,9 @@ pub async fn serve(listener: TcpListener, app: Router, tls: Option<TlsAcceptor>,
         };
         while connections.try_join_next().is_some() {}
         match accepted {
-            Ok((stream, _)) => {
-                let task = connection(stream, tls.clone(), app.clone(), limits, closing.subscribe());
+            Ok((stream, peer)) => {
+                let app = app.clone().layer(Extension(Peer(peer.ip())));
+                let task = connection(stream, tls.clone(), app, limits, closing.subscribe());
                 connections.spawn(async move {
                     task.await;
                     drop(place);

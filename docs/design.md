@@ -1,9 +1,8 @@
 # Steno-Server design
 
-**Status: only the configuration file, the frame of the HTTP service, what the server keeps
-(`crates/khairan-server-store`: sections 4, 6, 7 for tokens, and 9) and the checks of a sign-in with
-the identity provider (section 5) are implemented**; the server serves them only in part, and no
-route signs anybody in. What the maintainer decided (decision D-009 of the app
+**Status: the configuration, the HTTP service, what the server keeps (`crates/khairan-server-store`:
+sections 4, 6, 7 for tokens, and 9), the sign-in of the app (sections 5 and 7) and the reads it asks
+for are implemented**; nothing can be shared yet, and there is no web interface. What the maintainer decided (decision D-009 of the app
 repository, the design validated on 2026-12-12, the answers of 2026-12-26 and 2026-12-27) is marked
 **Decided** or **answered**; everything else is a **Proposal** and may change. The questions that came
 before any code were answered on 2026-12-27, so the first slice (section 14) can be built. The
@@ -227,7 +226,8 @@ directory (OIDC first, then automatic provisioning).
   never leave the server. The flow, the answers and the refusals are in the
   [contract](https://github.com/khairan-app/khairan/blob/main/docs/contracts.md#13-company-server) (Finding the server and signing in); what they ask of the server is in
   section 7. The server's own choices: an access token of 15 minutes, and a maximum lifetime of the
-  refresh token (7 days proposed). Each person sees and revokes their devices; an administrator can
+  refresh token (`access.sign_in_days`, 7 by default, 90 at most), which is also how long a person
+  removed from the directory can still read. Each person sees and revokes their devices; an administrator can
   revoke all of a person's devices.
 - **The web interface** uses a server-side session: an `HttpOnly`, `Secure`, `SameSite=Lax`
   cookie, with a CSRF token on every state-changing request, an idle timeout and a maximum
@@ -238,7 +238,11 @@ directory (OIDC first, then automatic provisioning).
   administrator that the operator names on the server's host among the people who **already signed
   in** (`admin bootstrap <person id>`): no e-mail address is ever trusted to name one. A fresh server
   is not open meanwhile: nobody is an administrator until the group or this command says so. The group
-  is optional: some providers send no group.
+  is optional: some providers send no group. The database tells the two apart: the group gives and
+  takes its role at each sign-in, with an audit event for each change, and never touches the one the
+  operator named. So leaving the group takes effect at the person's next sign-in. Without
+  `access.admin_group`, a sign-in changes no role. The command is refused while anybody
+  administers, by either way.
 - **Small teams**: "adding people by hand" means granting project roles to people who signed in at
   least once, or inviting an email that is matched at first sign-in (its limits are #133). There are
   **no local password accounts** (**decided**, Q8).
@@ -251,11 +255,12 @@ What the server asks of the provider, and what it accepts from it (`sign_in.rs`)
   secret is sent as HTTP Basic, or in the form when the provider takes it no other way. Scopes
   `openid profile email`, and `groups` when the discovery document lists it.
 - `state`, `nonce` and the PKCE verifier are 256 random bits each, fresh for each trip, and serve
-  once. The routes that start and end a trip (#36) must also tie it to the browser that started it:
+  once. The routes that start and end a trip also tie it to the browser that started it (section 7):
   `state` alone does not stop someone from having another person finish their sign-in.
 - The discovery document and the keys are read at the first sign-in, kept one hour, and read again
   for an unknown key id at most once a minute. A provider that is down fails the sign-in, not the
-  server.
+  server. A reading that failed is remembered for 5 seconds, and those who arrive during one wait
+  for its answer: sign-ins do not each ask a provider that is down.
 - The identity token: signature RS, PS, ES or EdDSA with a published key; issuer exactly the
   configured one; audience this client and no other; `azp`, when there, this client; `exp` and `iat`
   present, a minute of tolerance; the trip's nonce.
@@ -358,6 +363,59 @@ server (Q19): a meeting is never shared with named people only.
   kept, so a signed token with another hash was used before, and revokes the device. The maximum
   lifetime runs **from the sign-in**: rotating does not extend it, or a person removed from the
   directory could stay signed in for ever. An access token is random and looked up by its hash.
+- **An app whose refresh lost its answer signs in again.** Its next try presents a replaced token,
+  which revokes the device. Accepting the replaced token once more, for a minute and while the new
+  pair is unused, was considered and left out: a thief who presents a stolen token just after its
+  owner refreshed, before the owner uses the new pair, would be given a pair instead of revoking the
+  device there and then, and would keep it until the owner's next request.
+
+**The routes of the sign-in** (`oauth.rs`), which ask for no token:
+
+- `GET /oauth/authorize` accepts the client `khairan-app` and, as redirect address,
+  `http://127.0.0.1:<port>/callback` and nothing else. Another client or address is never redirected
+  to: the browser gets a page. Any other mistake, `state` over 1,024 characters included, goes back to
+  the app as an OAuth error. No parameter may be given twice.
+- The trip is kept under the provider's `state` and tied to the browser by a cookie
+  (`__Host-khairan-sign-in`, `Secure`, `HttpOnly`, `SameSite=Lax`), of which the server keeps the
+  SHA-256. `GET /oauth/callback` takes it only with that cookie; without it the trip stays where it
+  is. A browser holds one such cookie, so of two sign-ins started side by side only the last ends.
+- A sign-in that the provider or `access.allowed_groups` refuses, or whose identity token does not
+  verify, goes back to the app as `access_denied`. A provider that fails (network, `5xx`, `408`,
+  `429`, an answer that cannot be read) goes back as `temporarily_unavailable`: nobody was refused.
+  No person and no device is recorded before the app has shown its verifier.
+- The server's code lasts a minute and serves once; presented wrongly it is spent, presented again it
+  revokes what it gave.
+- The page is plain HTML, in French or English by `Accept-Language`, with the company's name, and no
+  script, style or outside resource.
+
+**What waits** is in memory, so a restart only means signing in again:
+
+| | Bound |
+|---|---|
+| Unfinished sign-ins | 10 minutes; 512 for an address, 4,096 in all |
+| Codes | 1 minute; 5 for a person, 1,024 in all |
+| Sign-ins started, per client address | 300 a minute |
+| Codes and tokens this server never made, per client address | 20 a minute |
+
+A client address is an IPv4 address or an IPv6 /64, the forwarded one only from `proxy_addresses`; a
+refusal is `429` with `Retry-After`. The limits are sized for a whole office behind one gateway that
+signs in on the same morning.
+
+**A right code or token is never refused because of what others presented**: 256 random bits and a
+signature cannot be guessed, so the last limit is only there against the load. What is presented is
+looked at first, and the count only chooses between `400` and `429` for what this server never made:
+a token without its signature, an unknown code, a wrong verifier. A token or a code of its own that
+ended, was replaced or was revoked is not a guess and is not counted. Refusing one writes nothing
+and takes no write lock on the database (a few microseconds), except the one time a replaced token
+revokes its device.
+
+When all 4,096 places are taken, the oldest trip of the network (/24, /48) that holds the most goes,
+so whoever floods from a few networks pushes out their own. Residual: a flood from many networks,
+each holding less than an office does, pushes out that office's oldest sign-ins (about twenty
+networks against 200 under way, thousands against a single person).
+
+A request that carries `X-Forwarded-For` from an address that is not in `proxy_addresses` is said
+once in the log, without the address: behind an undeclared proxy, everyone is counted as one.
 
 **Sync**
 
@@ -606,7 +664,7 @@ start when:
   file can be written by everyone.
 
 `[reverse_proxy].addresses` lists where the proxy connects from: a forwarded client address is to be
-believed from those only, which the rate limits will rest on.
+believed from those only, which the rate limits rest on.
 
 HTTP/1.1 only, TLS 1.2 and 1.3 with `aws-lc-rs`. Before a handler runs:
 

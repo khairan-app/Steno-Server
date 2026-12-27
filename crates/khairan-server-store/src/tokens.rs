@@ -11,7 +11,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use hmac::{Hmac, KeyInit, Mac};
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
@@ -102,6 +102,9 @@ pub struct SignIn<'a> {
     pub name: &'a str,
     pub email: Option<&'a str>,
     pub device_name: &'a str,
+    /// Whether the person is in the group whose members administer the server. `None` when no such
+    /// group is configured: the sign-in then leaves the role as it is.
+    pub administrator_by_group: Option<bool>,
 }
 
 /// Names stay out: what is printed may end up in a log.
@@ -128,7 +131,9 @@ impl std::fmt::Debug for Tokens {
 #[derive(Debug)]
 pub enum Refresh {
     Rotated(Tokens),
-    /// Forged, expired, reused or revoked: the app signs in again and deletes nothing.
+    /// Not signed by this server: whoever sends it is guessing, or has another server's.
+    Forged,
+    /// Signed here, and expired, reused or revoked: the app signs in again and deletes nothing.
     Refused,
     /// The one refusal that makes the app delete its copies.
     AccountClosed {
@@ -213,6 +218,9 @@ impl Store {
                         id
                     }
                 };
+                if let Some(member) = who.administrator_by_group {
+                    tx.follow_admin_group(person, member)?;
+                }
                 let device = Id::random()?;
                 tx.db.execute(
                     "INSERT INTO device (id, person_id, name, created_at, last_seen_at) VALUES (?1, ?2, ?3, ?4, ?4)",
@@ -246,41 +254,51 @@ impl Store {
     /// Replaces a refresh token. A token that was replaced before revokes its device: two holders
     /// of one token cannot both go on.
     pub fn refresh(&self, now: Time, refresh_token: &str) -> Result<Refresh, Error> {
-        let Some(device) = self.key.signed_device(refresh_token) else { return Ok(Refresh::Refused) };
+        let Some(device) = self.key.signed_device(refresh_token) else { return Ok(Refresh::Forged) };
+        let hash = token_hash(refresh_token);
+        // Anybody who kept an old token can send it without end: a dead one is answered from a
+        // read, and takes no turn among the writers.
+        if let Standing::Dead(answer) = self.read(|db| standing(db, self.server_id, device, &hash, now))? {
+            return Ok(answer);
+        }
         // A refusal is a value, not an error, so that the revocation it causes is committed.
         self.transaction(now, |tx| {
-            tx.change(|| {
-                let known: Option<(Id, bool, bool)> = tx
-                    .db
-                    .query_row(
-                        "SELECT p.id, p.closed_at IS NOT NULL, d.revoked_at IS NOT NULL
-                         FROM device d JOIN person p ON p.id = d.person_id WHERE d.id = ?1",
-                        [device],
-                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-                    )
-                    .optional()?;
-                let Some((person, closed, revoked)) = known else { return Ok(Refresh::Refused) };
-                if closed {
-                    return Ok(Refresh::AccountClosed { server_id: self.server_id, person_id: person });
-                }
-                if revoked {
-                    return Ok(Refresh::Refused);
-                }
-                let (hash, expires_at): (Vec<u8>, Time) =
-                    tx.db.query_row("SELECT hash, expires_at FROM token WHERE device_id = ?1 AND kind = 'refresh'", [device], |r| {
-                        Ok((r.get(0)?, r.get(1)?))
-                    })?;
-                if !bool::from(hash.ct_eq(&token_hash(refresh_token))) {
+            tx.change(|| match standing(&tx.db, self.server_id, device, &hash, now)? {
+                Standing::Dead(answer) => Ok(answer),
+                Standing::Replaced { person } => {
                     tx.revoke(device)?;
                     tx.record(&Record::by(Action::TokenReused, &Actor { person, device: Some(device), interface: Interface::App }))?;
-                    return Ok(Refresh::Refused);
+                    Ok(Refresh::Refused)
                 }
-                if expires_at <= now {
-                    return Ok(Refresh::Refused);
+                Standing::Current { ends } => {
+                    tx.db.execute("UPDATE device SET last_seen_at = ?2 WHERE id = ?1", params![device, now])?;
+                    // The same end as the token it replaces: rotating never makes a sign-in last longer.
+                    Ok(Refresh::Rotated(tx.new_tokens(device, ends)?))
                 }
-                tx.db.execute("UPDATE device SET last_seen_at = ?2 WHERE id = ?1", params![device, now])?;
-                // The same end as the token it replaces: rotating never makes a sign-in last longer.
-                Ok(Refresh::Rotated(tx.new_tokens(device, expires_at)?))
+            })
+        })
+    }
+
+    fn is_signed_in(&self, device: Id) -> Result<bool, Error> {
+        self.read(|db| {
+            let sql = "SELECT EXISTS (SELECT 1 FROM device WHERE id = ?1 AND revoked_at IS NULL)";
+            Ok(db.query_row(sql, [device], |r| r.get(0))?)
+        })
+    }
+
+    /// The code a device signed in with was presented again: somebody else holds it, so what the
+    /// first use gave is not to be trusted.
+    pub fn code_reused(&self, now: Time, device: Id) -> Result<(), Error> {
+        if !self.is_signed_in(device)? {
+            return Ok(());
+        }
+        self.transaction(now, |tx| {
+            tx.change(|| {
+                if tx.revoke(device)? {
+                    let person = tx.db.query_row("SELECT person_id FROM device WHERE id = ?1", [device], |r| r.get(0))?;
+                    tx.record(&Record::by(Action::CodeReused, &Actor { person, device: Some(device), interface: Interface::App }))?;
+                }
+                Ok(())
             })
         })
     }
@@ -288,6 +306,9 @@ impl Store {
     /// Signs a device out (RFC 7009). A token this server did not sign changes nothing.
     pub fn revoke_token(&self, now: Time, refresh_token: &str) -> Result<(), Error> {
         let Some(device) = self.key.signed_device(refresh_token) else { return Ok(()) };
+        if !self.is_signed_in(device)? {
+            return Ok(());
+        }
         self.transaction(now, |tx| {
             tx.change(|| {
                 if tx.revoke(device)? {
@@ -298,6 +319,45 @@ impl Store {
             })
         })
     }
+}
+
+/// What a signed refresh token is worth now.
+enum Standing {
+    /// Nothing, and nothing is to be written about it.
+    Dead(Refresh),
+    /// It was replaced, and its device is still signed in.
+    Replaced { person: Id },
+    /// The one its device may use.
+    Current { ends: Time },
+}
+
+fn standing(db: &Connection, server_id: Id, device: Id, hash: &[u8; 32], now: Time) -> Result<Standing, Error> {
+    let known: Option<(Id, bool, bool)> = db
+        .query_row(
+            "SELECT p.id, p.closed_at IS NOT NULL, d.revoked_at IS NOT NULL
+             FROM device d JOIN person p ON p.id = d.person_id WHERE d.id = ?1",
+            [device],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let Some((person, closed, revoked)) = known else { return Ok(Standing::Dead(Refresh::Refused)) };
+    if closed {
+        return Ok(Standing::Dead(Refresh::AccountClosed { server_id, person_id: person }));
+    }
+    if revoked {
+        return Ok(Standing::Dead(Refresh::Refused));
+    }
+    let (current, ends): (Vec<u8>, Time) =
+        db.query_row("SELECT hash, expires_at FROM token WHERE device_id = ?1 AND kind = 'refresh'", [device], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?;
+    Ok(if !bool::from(current.ct_eq(hash)) {
+        Standing::Replaced { person }
+    } else if ends <= now {
+        Standing::Dead(Refresh::Refused)
+    } else {
+        Standing::Current { ends }
+    })
 }
 
 impl Tx<'_> {

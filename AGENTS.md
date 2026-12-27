@@ -28,10 +28,9 @@ Where things are:
   tokens, who may read a project). It knows nothing of HTTP;
 - `crates/khairan-server-outbound`: the only crate that opens a connection (guarantee G9).
 
-**Status**: `serve` opens the store and answers `GET /api/v1/server` and, to a token, the app's reads
-(projects, subscriptions, manifest, files, withdrawal). The checks of a sign-in with the identity
-provider are written, but no route signs anybody in, so only tests make tokens. The operator's
-commands (`admin`, `audit`) work on the host. The maintainer answered the questions that came before
+**Status**: `serve` opens the store, signs the app in with the identity provider (`/oauth/…`) and
+answers `GET /api/v1/server` and, to a token, the app's reads (projects, subscriptions, manifest,
+files, withdrawal). The operator's commands (`admin`, `audit`) work on the host. The maintainer answered the questions that came before
 any code on 2026-12-27: the first slice (`docs/design.md`, section 14) can be built. A part whose
 question is still open waits for its answer.
 
@@ -157,6 +156,8 @@ Do not settle these in code, in a pull request or in documentation. Write them u
 - A route under `/api/v1` asks for a token without doing anything: one layer in `api::app` sees to
   it, and `/server` is the one exception. A handler takes the `Actor` it leaves; it never reads
   `Authorization` itself. Errors become a status and a code in one place (`api::Refusal`).
+- A router that asks for no token goes into `api::app` as its `sign_in` argument, under the layer
+  that asks for tokens: merged outside it, its fallback would answer unknown `/api/v1` paths.
 - A route is added to the router **before** `http::guard`: one added after it has no bounds, no
   security headers and no log line. A JSON error a handler writes itself passes the guard unchanged.
 - Tests that need a data directory write under `CARGO_TARGET_TMPDIR`: the system's temporary
