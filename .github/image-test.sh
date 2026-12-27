@@ -40,6 +40,24 @@ chmod 400 "$work/client-secret"
 mkdir -m 700 "$work/backup"
 if linux; then sudo chown 65532:65532 "$work/client-secret" "$work/backup"; fi
 
+# A folder that others can write to is refused (Q51), and accepted when its mount is read-only, as
+# Kubernetes mounts a ConfigMap: the server asks the mount, not the mode alone.
+mkdir "$work/open"
+cp "$work/config.toml" "$work/open"
+# Written again, not copied: on Linux the first one is the image's user's already.
+printf 'made-up-secret\n' >"$work/open/client-secret"
+chmod 400 "$work/open/client-secret"
+if linux; then sudo chown 65532:65532 "$work/open/client-secret"; fi
+chmod 777 "$work/open"
+check_open() {
+    docker run --rm --network none -v "$work/open:/etc/khairan-server:$1" khairan-server \
+        check-config --config /etc/khairan-server/config.toml 2>&1
+}
+echo "check-config, under a folder of mode 0777:"
+said=$(check_open rw) && { echo "accepted: $said"; exit 1; }
+grep -q 'which others can write to: chmod o-w /etc/khairan-server$' <<<"$said"
+check_open ro | grep -qx 'the configuration is valid'
+
 compose up --detach
 id=$(compose ps --quiet server)
 
@@ -65,6 +83,16 @@ echo
 echo "GET /, the web application that the binary holds:"
 curl --fail --silent --show-error --cacert "$work/tls/certificate.pem" \
     --connect-to "meetings.orbis.example:443:127.0.0.1:${port##*:}" https://meetings.orbis.example/ | grep -q '<div id="app">'
+
+# Another container of the same network is not the proxy: the server closes its connection (Q50). The
+# proxy's own image has the client, and is here already.
+echo "GET /api/v1/server, from another address than the proxy's:"
+if docker run --rm --network khairan-image-test_inside --entrypoint wget caddy:2.10-alpine \
+    -q -T 5 -O - http://server:8080/api/v1/server; then
+    echo "the server answered somebody who is not its proxy"
+    exit 1
+fi
+docker logs "$id" 2>&1 | grep -q '"event":"connection_refused"'
 
 exec_server() { docker exec "$id" /khairan-server "$@" --config /etc/khairan-server/config.toml; }
 exec_server backup /backup/first

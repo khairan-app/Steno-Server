@@ -148,6 +148,8 @@ pub struct AdminProject {
     pub name: String,
     pub members: i64,
     pub owners: i64,
+    /// What it holds of the project's limit, when one is set.
+    pub storage: Option<crate::Holding>,
     pub meetings: i64,
     pub archived: bool,
 }
@@ -408,10 +410,11 @@ impl Administration<'_> {
                     owners: r.get(3)?,
                     meetings: r.get(4)?,
                     archived: r.get(5)?,
+                    storage: None,
                 })
             })?
-            .collect::<Result<_, _>>()?;
-        Ok(projects)
+            .collect::<Result<Vec<_>, _>>()?;
+        projects.into_iter().map(|p| Ok(AdminProject { storage: self.tx.project_holding(p.id)?, ..p })).collect()
     }
 }
 

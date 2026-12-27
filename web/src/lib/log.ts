@@ -3,6 +3,7 @@
 import { t } from '../from-app/i18n.svelte';
 import { moment } from './dates';
 import { groupSentence, nameOf, opening, roleSentence, roleName, type Named, type Role, type Source, type Who } from './projects';
+import { size } from './size';
 
 /** The server's kinds of event, in its order. */
 export const KINDS = ['sign_ins', 'projects', 'sharing', 'reading', 'administration', 'log'] as const;
@@ -53,6 +54,9 @@ export const UNKNOWN = () => t('Un événement que cette page ne connaît pas en
 const creators = (word: string | null) =>
   word === 'everyone' ? t('tout le monde') : word === 'administrators' ? t('les administrateurs') : t('les administrateurs et certains groupes');
 
+/** A storage limit as an event says it: a number of bytes, or `none`. */
+const limit = (value: string | null) => (value === null || value === 'none' ? t('aucune') : size(Number(value)));
+
 /** A rule of the configuration that was not what it is when the server started. */
 function policy(by: string, { policy, policy_was, policy_now }: LogEvent): string {
   const vars = { by, was: policy_was ?? '', now: policy_now ?? '' };
@@ -87,6 +91,12 @@ function policy(by: string, { policy, policy_was, policy_now }: LogEvent): strin
       return t('{by} a changé la durée d’une connexion, en jours : {was} avant, {now} maintenant.', vars);
     case 'max_file_bytes':
       return t('{by} a changé la taille maximale d’un fichier partagé, en octets : {was} avant, {now} maintenant.', vars);
+    case 'max_project_bytes':
+      return t('{by} a changé la limite d’un projet : {was} avant, {now} maintenant.', { by, was: limit(policy_was), now: limit(policy_now) });
+    case 'max_person_bytes':
+      return t('{by} a changé la limite d’une personne : {was} avant, {now} maintenant.', { by, was: limit(policy_was), now: limit(policy_now) });
+    case 'max_server_bytes':
+      return t('{by} a changé la limite du serveur : {was} avant, {now} maintenant.', { by, was: limit(policy_was), now: limit(policy_now) });
     default:
       return t('{by} a changé la configuration.', vars);
   }
@@ -169,6 +179,8 @@ function said(event: LogEvent): string {
       return t('L’application de {by} a reçu une réunion.', vars);
     case 'everything_exported':
       return t('{by} a exporté tout ce qui était partagé sur le serveur.', vars);
+    case 'backup_made':
+      return t('{by} a fait une sauvegarde de tout ce que le serveur garde.', vars);
     case 'events_deleted':
       return t('Les événements jusqu’au numéro {number} ont été effacés, leur durée de conservation passée.', { number: event.deleted_up_to ?? '' });
     case 'restored':

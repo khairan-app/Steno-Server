@@ -70,10 +70,13 @@ describe('the audit log, said', () => {
   it('says every rule the server keeps, and what it was', () => {
     const rules = readFileSync(new URL('../../../crates/khairan-server-store/src/policy.rs', import.meta.url), 'utf8');
     const named = [...new Set([...rules.matchAll(/(?:plain|listed)\(\s*"([a-z_]+)"/g)].map((found) => found[1]))];
-    expect(named).toHaveLength(9);
+    expect(named).toHaveLength(12);
     const said = (policy: string, policy_was: string, policy_now: string) =>
       sentence(event('policy_changed', { by: null, interface: 'admin', policy, policy_was, policy_now }));
     for (const rule of named) expect(said(rule, '7', '30'), rule).not.toBe(said('not_a_rule', '7', '30'));
+    for (const rule of ['max_project_bytes', 'max_person_bytes', 'max_server_bytes']) {
+      expect(said(rule, 'none', '2147483648').replace(/\s/g, ' '), rule).toMatch(/aucune avant, 2 Go maintenant/);
+    }
     expect(said('transcripts_allowed', 'yes', 'no')).toContain('les transcriptions ne peuvent plus être partagées');
     expect(said('project_creators', 'everyone', 'some_groups')).toMatch(/tout le monde avant, les administrateurs et certains groupes maintenant/);
     expect(said('project_creators', 'some_groups', 'some_groups')).toContain('la liste des groupes');

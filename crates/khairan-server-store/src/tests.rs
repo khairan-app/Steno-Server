@@ -202,3 +202,26 @@ fn a_directory_given_back_is_free_even_while_a_program_is_being_started() {
     assert!(Store::open(&data).is_ok());
     drop(copy);
 }
+
+/// The default: no limit, and nothing added up for a share.
+#[test]
+fn with_no_limit_set_the_statement_that_counts_is_never_run() {
+    let mut server = Server::new();
+    let share_id = Id::random().unwrap();
+    let counted = || limits::COUNTED.with(Cell::get);
+    let before = counted();
+    server.share(share_id, 1, "made-up minutes").unwrap();
+    server.share(share_id, 2, "longer made-up minutes").unwrap();
+    server
+        .store
+        .transaction(Time::now(), |tx| {
+            assert_eq!(tx.authorize(&server.ada, server.project, Right::Read)?.storage()?, None);
+            assert_eq!(tx.my_storage(&server.ada)?, None);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(counted(), before);
+    server.store.limit_storage(StorageLimits { server: Some(1000), ..StorageLimits::default() });
+    server.share(Id::random().unwrap(), 1, "one more").unwrap();
+    assert_eq!(counted(), before + 1);
+}

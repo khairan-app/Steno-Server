@@ -34,6 +34,7 @@ const CODES: &[(&str, u16)] = &[
     ("conflict", 409),
     ("outdated", 409),
     ("limit_reached", 409),
+    ("storage_full", 409),
     ("archived", 409),
     ("not_shared", 412),
     ("too_large", 413),
@@ -55,6 +56,7 @@ const CODES: &[(&str, u16)] = &[
 const NOT_YET: &[&str] = &[
     "conflict",
     "outdated",
+    "storage_full",
     "archived",
     "not_shared",
     "invalid_file",

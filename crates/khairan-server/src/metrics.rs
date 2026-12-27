@@ -79,7 +79,7 @@ impl Metrics {
         self.seen().audit = Some((intact, Time::now()));
     }
 
-    fn written(&self, usage: Option<Usage>) -> String {
+    fn written(&self, usage: Option<Usage>, stored: Option<u64>, limit: Option<u64>) -> String {
         let seen = self.seen();
         let mut out = String::new();
         family(&mut out, "khairan_requests_total", "counter");
@@ -105,6 +105,13 @@ impl Metrics {
         if let Some((intact, at)) = seen.audit {
             gauge(&mut out, "khairan_audit_chain_intact", u64::from(intact));
             gauge(&mut out, "khairan_audit_chain_checked_timestamp_seconds", at.millis() / 1000);
+        }
+        // What the storage limits count: each entry's size, two of the same bytes twice.
+        if let Some(stored) = stored {
+            gauge(&mut out, "khairan_stored_bytes", stored);
+        }
+        if let Some(limit) = limit {
+            gauge(&mut out, "khairan_stored_limit_bytes", limit);
         }
         if let Some(usage) = usage {
             gauge(&mut out, "khairan_database_bytes", usage.database_bytes);
@@ -136,5 +143,7 @@ pub fn router(metrics: Arc<Metrics>, data: Data) -> Router {
 async fn scrape(State((metrics, data)): State<(Arc<Metrics>, Data)>) -> Response {
     // The counts are still worth having when the disk cannot be looked at.
     let usage = data.run(|store| store.usage()).await.ok();
-    ([(header::CONTENT_TYPE, "text/plain; version=0.0.4; charset=utf-8")], metrics.written(usage)).into_response()
+    let held = data.run(|store| Ok((store.stored_bytes()?, store.storage_limits().server))).await.ok();
+    let (stored, limit) = held.map_or((None, None), |(stored, limit)| (Some(stored), limit));
+    ([(header::CONTENT_TYPE, "text/plain; version=0.0.4; charset=utf-8")], metrics.written(usage, stored, limit)).into_response()
 }

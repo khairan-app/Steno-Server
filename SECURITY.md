@@ -141,12 +141,14 @@ The company that hosts the server is responsible for the host, its disk encrypti
 TLS in front of the server or its certificate, the identity provider's configuration, who can write
 the configuration file, and applying updates. In particular:
 
-- **Behind a proxy**, the server listens in plain HTTP and serves whoever reaches that port: let only
-  the proxy reach it. Declare the proxy's addresses, or every client shares the sign-in limit of one.
+- **Behind a proxy**, the server listens in plain HTTP. Declare the proxy's addresses: it then closes a
+  connection from any other, and this computer gets the health routes only. Without them it serves
+  whoever reaches that port, and every client shares the sign-in limit of one. In both cases what
+  passes between the proxy and the server is in clear: keep that network yours.
 - **The metrics port** asks for no sign-in: keep it where only your monitoring reaches it.
-- **The configuration, the client secret and the folders that hold them** must be writable by you
-  alone. The server refuses a configuration file that anybody can write; it accepts one its group can
-  write, and does not look at the folders above.
+- **The configuration, the client secret, `identity_provider.ca_file` and the folders that hold them**
+  must be writable by you alone. The server does not start when a group or others can write to the
+  configuration or the authority file, or others to a folder above any of the three.
 - **Restore only your own backups.** The server refuses a damaged or altered one; a backup made to pass
   is taken whole, with its roles and its key.
 
@@ -196,8 +198,14 @@ The residual risks, in one place. Nothing in the server prevents these.
   day, within the bounds of `docs/design.md`, section 6.
 - An administrator can join a project (it shows to its owners), remove its owners, or close their
   accounts and then delete it. The log holds each step.
-- `backup` takes all there is and writes no event in the log; `export-all` writes one.
+- `backup` and `export-all` each write their event in the log before anything leaves. Somebody with
+  root on the host can copy the data directory without either, and leave no trace.
 - A backup holds every shared meeting.
+- A member of a group that can write to a folder above the configuration, the client secret or the
+  authority file can put another file in its place: the server does not refuse such a folder.
+- Inside a container, the server cannot see who may write to a folder on the host: a read-only mount of
+  a host folder that everybody can write to passes. Check it on the host
+  ([`docs/operating.md`](docs/operating.md#who-can-write-the-configuration)).
 - Connections held from one machine are not bounded, and requests to the app's or the pages' routes with a credential that opens nothing
   are not counted for anybody.
 - The time the server takes to refuse has not been measured: it may tell two refusals apart.

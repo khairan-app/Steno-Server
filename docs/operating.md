@@ -36,6 +36,40 @@ of its team. The machine was a 14-core Apple laptop with an SSD, running macOS a
 - Add, for each backup you keep on the host, as much again; for an update, the database once more for
   30 days (section 6); and 1 GiB the server keeps free, under which it takes no new meeting.
 
+#### Storage limits
+
+The server can also stop before the disk is short: how much **a project**, **a person** and **the whole
+server** hold, in megabytes (1,048,576 bytes), under `[policy]`. None is set by default.
+
+```toml
+[policy]
+max_project_mb = 2048
+max_person_mb = 1024
+max_server_mb = 20480
+```
+
+Where to start, for files of 100 kB a meeting and about a year ahead. Each is several times what the table
+above expects, so that nobody meets it in ordinary use and a script does:
+
+| People | `max_project_mb` | `max_person_mb` | `max_server_mb` |
+|---|---|---|---|
+| 50 | 512 | 256 | 5120 |
+| 500 | 1024 | 512 | 40960 |
+| 5,000 | 2048 | 1024 | 409600 |
+
+- Give `max_server_mb` less than the disk: the database, the backups kept on the host and the reserve of
+  1 GiB need their room too.
+- A limit counts the shared files, not the database. Two meetings of the same bytes count twice.
+- A limit that could not take one file of the largest size (`max_file_bytes`) is refused at the start.
+- **What a person meets**: a share or an update that would pass a limit is refused, nothing is stored, and the
+  app is told which limit (`storage_full`, with `project`, `person` or `server`). Reading, syncing,
+  withdrawing and the log go on. They make room by withdrawing a meeting; an owner of a full project can
+  remove meetings there; a full server is yours to raise, or to empty of old projects.
+- Lowering a limit deletes nothing: it only stops what is new. An update no larger than what it replaces is
+  always taken.
+- Each person sees what they hold on « Mon compte », who may share in a project what it holds, and the
+  administrators what each project holds. Nobody sees what another person holds.
+
 ### Memory and processor
 
 | People | Memory at rest | Memory, 16 requests at once | What there is, asked by every computer at once | Meetings received a second |
@@ -239,14 +273,46 @@ each with its key; they are changed here only. Every key is in [`khairan-server.
 start on an unknown key or an unsafe setting, and says all that is wrong at once. A change takes a
 restart (`docker compose restart server`).
 
+### Who can write the configuration
+
+The server does not start, and says what to type, when:
+
+- the client secret can be reached by others than its owner (`chmod 600`);
+- a group or others can write to the configuration file or to `identity_provider.ca_file` (`chmod go-w`);
+- others can write to a folder above any of these three files (`chmod o-w`, or for a shared folder such
+  as `/tmp`, move the file).
+
+A group that can write to such a folder is accepted, and its members can replace the file: check that you
+trust them. **In a container the server sees only its mounts**: a read-only mount passes whatever the
+folder's mode, and who may write to it on the host is for you to check, there:
+
+```sh
+namei -l /srv/khairan/config.toml    # the owner and mode of every folder above, and of the file
+```
+
+No `w` should show for others, nor for a group you do not trust.
+
+**Kubernetes**: a `ConfigMap` or `Secret` mounted read-only, the default, is accepted. A `Secret` with
+`fsGroup` is readable by the group, which the rule of the client secret refuses: give the secret in
+`KHAIRAN_OIDC_CLIENT_SECRET` instead. **systemd's `LoadCredential` was not tried.**
+
 **TLS** ends in one of two places:
 
 - **at a reverse proxy**, as in the Compose example: `[reverse_proxy].addresses` lists where the proxy
-  connects from, so that the server knows who calls. If your network already uses
-  `172.30.57.0/24`, change the subnet in `compose.yaml` and that address together;
+  connects from, so that the server knows who calls, **and serves nobody else**. If your network already
+  uses `172.30.57.0/24`, change the subnet in `compose.yaml` and that address together;
 - **at the server**, with `[tls]` and no `[reverse_proxy]`.
 
 Certificates are read at start: restart after renewing them.
+
+**With addresses in `[reverse_proxy]`**, list every address the proxy connects from, IPv4 and IPv6, each
+on its own (no range). A connection from another address is closed without an answer, the proxy shows
+`502`, and the log says `connection_refused`. In a container network, give the proxy a fixed address, as
+`compose.yaml` does: a proxy whose address changes is refused until the new one is listed. From the
+computer itself (`127.0.0.1`, `::1`), an address that is not listed gets `/healthz` and `/readyz` only, so
+a proxy on the same computer is listed too. A check made from elsewhere (a load balancer, a probe of an
+orchestrator) goes through the proxy, comes from a listed address, or runs `khairan-server health` inside.
+The metrics port is not concerned. Without `addresses` the server serves whoever reaches it.
 
 **Certificate authorities**, to trust the identity provider's certificate. The image has none. The
 Compose example mounts the host's bundle, `/etc/ssl/certs/ca-certificates.crt` (on Red Hat and its
@@ -328,6 +394,9 @@ docker compose exec server /khairan-server check /backup/$day --config /etc/khai
 ```
 
 With the binary alone, the folder is, for instance, `/var/backups/khairan-server/<date>`.
+
+The audit log says `backup_made` as soon as a backup starts, whether it then ends or not: without
+that event there is no backup. One an hour adds about 1.3 MB a year to the database.
 
 Copy it off the host, and treat it as the data itself: **it holds every shared meeting**. It signs
 nobody in. The client secret and the configuration are not in it: keep them too.
@@ -461,7 +530,9 @@ title or a token. The server keeps no log file: keeping and rotating them is you
 | `directory_not_asked` | `why`: the provider did not renew a sign-in (unreachable, refused, or a token that did not pass). One person: they left or lost access. Everybody: check the provider, its keys and the client secret, within the day |
 | `sign_in_ended` | The provider's refusal, or its silence for a day, ended a device or a browser's session |
 | `sign_in_refused` | Somebody came back from the provider to a sign-in their browser did not start, or too late; or pressed on a page already answered, left more than five minutes, or that was not this server's |
+| `request` with a `fault` about room or a storage limit | A share was refused (`409`): the fault says which limit, or that the disk is short |
 | `limit_reached` | Somebody, or a script, went past `limit` (one line a window): `person` or `device` says who. One person often: look at their computers. `sign_in_starts` from a whole company: the proxy is not declared. `sign_ins`: one person signed in more than 10 times in a minute or 100 in a day, which a script does |
+| `connection_refused` | With `reverse_proxy.addresses`, something that is not listed connected (`family`: `ipv4` or `ipv6`). If nobody can reach the server, it is your proxy: list its address, in that family (section 3). One line a minute at most |
 | `forwarded_address_ignored` | A proxy that is not in `reverse_proxy.addresses` sent `X-Forwarded-For`. Put its address there; until then everybody behind it shares one sign-in limit |
 | `database_updated` | An update changed the schema (section 6) |
 | `update_copy_removed` | 30 days passed since an update |
@@ -472,8 +543,8 @@ title or a token. The server keeps no log file: keeping and rotating them is you
 
 A change to a rule of the configuration is in the audit log, not only here: when the server starts
 with another value than the last time for `transcripts_allowed`, `min_sync_interval_s`,
-`project_creators`, `allowed_groups`, `admin_group`, `retention_days`, `sign_in_days` or
-`max_file_bytes`, or when the team settings handed out are added, removed or changed, it writes one event for
+`project_creators`, `allowed_groups`, `admin_group`, `retention_days`, `sign_in_days`,
+`max_file_bytes` or one of the three storage limits, or when the team settings handed out are added, removed or changed, it writes one event for
 each. Lowering `retention_days` is written before the older events are deleted.
 
 ## 9. Health and metrics
@@ -481,7 +552,7 @@ each. Lowering `retention_days` is written before the older events are deleted.
 - `GET /healthz` answers `ok` while the process answers. The image's health check asks it:
   `docker compose ps` says `unhealthy` when it does not.
 - `GET /readyz` answers `ok` when the server can also work (database, shared files, free room), and
-  `503` when it cannot. Point your monitoring at it. Do not let a proxy stop sending requests on a
+  `503` when it cannot. Point your monitoring at it, through the proxy or from the computer itself. Do not let a proxy stop sending requests on a
   `503`: a server short of room still serves reads.
 
 Metrics are off by default. To have them, add to the configuration:
@@ -503,6 +574,8 @@ one of the internal network, never a published port). The counts start again wit
 | `khairan_limits_reached_total{limit}` | See which limit people or a script run into |
 | `khairan_database_bytes`, `khairan_files_bytes` | Plan the disk and the backups |
 | `khairan_free_bytes` | Alert before the reserve of 1 GiB is reached |
+| `khairan_stored_bytes` | What the storage limits count: the shared files, each meeting's own |
+| `khairan_stored_limit_bytes` | Alert before the limit of the server is reached; absent when none is set |
 | `khairan_last_backup_timestamp_seconds` | Alert when backups stopped; absent until one was made |
 | `khairan_audit_chain_intact` | Alert on `0`: the audit log did not verify |
 | `khairan_audit_chain_checked_timestamp_seconds` | Know how old that answer is (checked at start and daily) |

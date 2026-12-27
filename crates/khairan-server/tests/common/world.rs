@@ -120,7 +120,8 @@ ca_file = "{}"
     let config = load(&folder.file("config.toml", &text, 0o600), Some(SECRET.into())).unwrap();
     let loopback: Resolve = Arc::new(|_host: &str, port| Ok(vec![SocketAddr::from(([127, 0, 0, 1], port))]));
     let client = outbound(&config, khairan_server_outbound::Limits::default()).unwrap().resolving_with(loopback);
-    let store = Store::open(&config.data_dir).unwrap();
+    let mut store = Store::open(&config.data_dir).unwrap();
+    store.limit_storage(config.storage);
 
     let passed = Arc::new(AtomicU64::new(0));
     let since = passed.clone();

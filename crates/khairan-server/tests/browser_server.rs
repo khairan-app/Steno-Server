@@ -141,6 +141,26 @@ fn orbis(seed: &Seed<'_>) {
     seed.store.sign_in(Time::now(), &app, Duration::from_secs(7 * 24 * 3600)).unwrap();
 }
 
+/// The world of Orbis under the three storage limits, with one meeting that weighs something.
+fn limits(seed: &Seed<'_>) {
+    orbis(seed);
+    let (_, lea) = seed.person("lea", "Léa Martin", "lea.martin@orbis.example");
+    let facts = MeetingFacts {
+        share_id: Id::parse("00000000-0000-4000-8000-999999999999").unwrap(),
+        exported_at: Time::now(),
+        transcript: false,
+        started_at: None,
+        ended_at: None,
+    };
+    let file = CheckedMeeting::for_tests(facts, vec![b'm'; 5 * 1024 * 1024]);
+    let share = |tx: &khairan_server_store::Tx<'_>| {
+        let mine = tx.my_access(&lea)?.projects;
+        let site = mine.iter().find(|p| p.name == "Refonte du site").unwrap().project;
+        tx.authorize(&lea, site, Right::Contribute)?.share(&file)
+    };
+    seed.store.transaction(Time::now(), share).unwrap();
+}
+
 /// What the lists have to hold up to: 2,000 people, 500 projects, all of which `lea` owns.
 fn large(seed: &Seed<'_>) {
     let (_, lea) = seed.person("lea", "Léa Martin", "lea.martin@orbis.example");
@@ -209,7 +229,9 @@ async fn serve_for_browsers() {
                         [privacy]\naudio_retention_days = 30\n";
         format!("[policy]\nteam_settings_file = \"{}\"\n", folder.file("team-settings.toml", settings, 0o600).display())
     });
-    let policy = policy.unwrap_or_default();
+    let storage =
+        (seed_name == "limits").then(|| "[policy]\nmax_project_mb = 2048\nmax_person_mb = 1024\nmax_server_mb = 102400\n".to_owned());
+    let policy = policy.or(storage).unwrap_or_default();
     let text = format!(
         "data_dir = \"{}\"\npublic_url = \"https://{address}\"\nname = \"Orbis\"\n\
          listen = \"{address}\"\n[identity_provider]\nissuer = \"{}\"\nclient_id = \"{CLIENT_ID}\"\nca_file = \"{}\"\n\
@@ -221,12 +243,14 @@ async fn serve_for_browsers() {
     let config = load(&folder.file("config.toml", &text, 0o600), Some(SECRET.into())).unwrap();
     let loopback: Resolve = Arc::new(|_host: &str, port| Ok(vec![SocketAddr::from(([127, 0, 0, 1], port))]));
     let client = outbound(&config, khairan_server_outbound::Limits::default()).unwrap().resolving_with(loopback);
-    let store = Store::open(&config.data_dir).unwrap();
+    let mut store = Store::open(&config.data_dir).unwrap();
+    store.limit_storage(config.storage);
     let seed = Seed { store: &store, issuer: &fake.issuer };
     match seed_name.as_str() {
         "orbis" => orbis(&seed),
         "large" => large(&seed),
         "crowd" => crowd(&seed),
+        "limits" => limits(&seed),
         other => panic!("no world is called {other}"),
     }
 

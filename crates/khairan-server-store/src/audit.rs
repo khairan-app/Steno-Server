@@ -10,7 +10,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use rusqlite::types::Value;
-use rusqlite::{Connection, OpenFlags, Row, Statement, params, params_from_iter};
+use rusqlite::{Connection, OpenFlags, Row, Statement, TransactionBehavior, params, params_from_iter};
 use sha2::{Digest, Sha256};
 
 use crate::policy::PolicyChange;
@@ -158,6 +158,9 @@ actions! {
     FileFetched "file_fetched" Reading,
     /// The operator asked for every shared file and who may read it (`export-all`).
     EverythingExported "everything_exported" Reading,
+    /// The operator asked for a copy of all the server keeps (`backup`). Of the log's own kind, so
+    /// that one an hour does not fill what was read.
+    BackupMade "backup_made" Log,
     EventsDeleted "events_deleted" Log,
     /// The data directory was filled from a backup.
     Restored "restored" Log,
@@ -333,6 +336,14 @@ pub(crate) fn append(db: &Connection, now: Time, record: &Record) -> Result<(), 
     let marks = vec!["?"; values.len()].join(", ");
     db.execute(&format!("INSERT INTO audit_event ({}, prev, hash) VALUES ({marks})", COLUMNS.join(", ")), params_from_iter(values))?;
     db.execute("UPDATE audit_head SET last_seq = ?1, last_hash = ?2", params![last + 1, hash])?;
+    Ok(())
+}
+
+/// An event of the operator that is written by itself, before the command does what it says.
+pub(crate) fn append_alone(db: &mut Connection, now: Time, action: Action) -> Result<(), Error> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    append(&tx, now, &Record::new(action, Interface::Admin))?;
+    tx.commit()?;
     Ok(())
 }
 

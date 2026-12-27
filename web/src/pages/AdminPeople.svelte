@@ -39,10 +39,10 @@
     };
     announce(done[asked.what]);
     await list.load();
-    const { what, person } = asked;
+    const { person } = asked;
     asked = null;
-    // The button that asked is gone with what it ended: back on the line.
-    if (what !== 'reopen') await focusLine(person);
+    // The button that asked is gone with what it changed: back on the line.
+    await focusLine(person);
   }
 
   async function focusLine({ id }: Person) {

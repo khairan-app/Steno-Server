@@ -2,7 +2,8 @@
 #
 #   khairan-server check-config --config /etc/khairan-server/config.toml
 #
-# This file must not be writable by everyone. An unknown key is an error. A line starting with `#` and no space is an optional key.
+# Only its owner may write this file, and others must not be able to write to the folders above it.
+# An unknown key is an error. A line starting with `#` and no space is an optional key.
 
 # Where the database and the shared files are kept. It must exist, belong to the server's user with
 # mode 700, and have no world-writable directory above it.
@@ -23,8 +24,9 @@ listen = "127.0.0.1:8080"
 
 # A reverse proxy ends TLS in front of the server. Remove this table to end TLS here with [tls].
 [reverse_proxy]
-# The addresses the proxy connects from. A forwarded client address is believed from those only;
-# without them, forwarded addresses are ignored.
+# The addresses the proxy connects from, IPv4 and IPv6, each on its own (no range). With them, the
+# server serves those only (this computer keeps /healthz and /readyz), and believes a forwarded client
+# address from them. Without them it serves whoever reaches it, and ignores forwarded addresses.
 addresses = ["127.0.0.1"]
 
 # TLS ended by the server itself (PEM files). The key must be readable by its owner only. Both are
@@ -46,7 +48,7 @@ client_secret_file = "/etc/khairan-server/client-secret"
 # from another host needs it listed here, as "host" or "host:port".
 #other_hosts = ["keys.orbis.example"]
 # Authorities of the company that sign the provider's certificate, besides the system's (PEM). No
-# option turns the check of certificates off. Read once, at start.
+# option turns the check of certificates off. Read once, at start. Only its owner may write it.
 #ca_file = "/etc/khairan-server/company-authorities.pem"
 
 [access]
@@ -65,13 +67,19 @@ admin_group = "khairan-admins"
 # (docs/operating.md).
 #sign_in_days = 7
 
-# What the server announces to the app.
+# The rules of sharing: what the server announces to the app, and how much it keeps.
 [policy]
 #transcripts_allowed = true
 # Seconds between two periodic fetches, 1800 at least.
 #min_sync_interval_s = 1800
 # Largest shared file, in bytes, 33554432 (32 MB) at most.
 #max_file_bytes = 33554432
+# How much the shared files of one project, of one person (every project) and of the whole server may
+# take, in megabytes of 1048576 bytes. None by default. A share that would pass one is refused and
+# nothing is deleted (docs/operating.md). Each must take at least one file of the largest size.
+#max_project_mb = 2048
+#max_person_mb = 1024
+#max_server_mb = 20480
 # Team settings handed to every connected app, a file made with the app itself (docs/operating.md).
 #team_settings_file = "/etc/khairan-server/team-settings.toml"
 

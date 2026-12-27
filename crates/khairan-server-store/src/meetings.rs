@@ -37,6 +37,11 @@ impl CheckedMeeting {
     pub fn for_tests(facts: MeetingFacts, bytes: Vec<u8>) -> Self {
         Self { facts, bytes }
     }
+
+    /// As the database holds it: a file is at most 32 MB.
+    fn size(&self) -> i64 {
+        i64::try_from(self.bytes.len()).unwrap_or(i64::MAX)
+    }
 }
 
 impl std::fmt::Debug for CheckedMeeting {
@@ -131,6 +136,7 @@ struct Entry {
     shared_by: Id,
     project: Id,
     file: FileHash,
+    size: u64,
     exported_at: Time,
 }
 
@@ -161,7 +167,7 @@ impl<'t> Tx<'t> {
     }
 
     fn find_entry(&self, filter: &str, params: impl rusqlite::Params) -> Result<Option<Entry>, Error> {
-        let sql = format!("SELECT id, share_id, shared_by, project_id, file_hash, exported_at FROM shared_meeting WHERE {filter}");
+        let sql = format!("SELECT id, share_id, shared_by, project_id, file_hash, exported_at, size FROM shared_meeting WHERE {filter}");
         Ok(self
             .db
             .query_row(&sql, params, |r| {
@@ -172,6 +178,7 @@ impl<'t> Tx<'t> {
                     project: r.get(3)?,
                     file: r.get(4)?,
                     exported_at: r.get(5)?,
+                    size: r.get::<_, i64>(6)?.unsigned_abs(),
                 })
             })
             .optional()?)
@@ -251,13 +258,14 @@ impl Proof<'_> {
                 if count >= PROJECT_ENTRIES {
                     return Err(Error::LimitReached);
                 }
+                self.within_limits(meeting.bytes.len().try_into().unwrap_or(u64::MAX), None, true)?;
                 let id = Id::random()?;
                 self.tx.change(|| {
                     let file = self.tx.write_file(&meeting.bytes)?;
                     self.tx.db.execute(
                         "INSERT INTO shared_meeting
-                         (id, share_id, shared_by, project_id, file_hash, exported_at, uploaded_at, transcript, started_at, ended_at)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                         (id, share_id, shared_by, project_id, file_hash, exported_at, uploaded_at, transcript, started_at, ended_at, size)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                         params![
                             id,
                             facts.share_id,
@@ -268,7 +276,8 @@ impl Proof<'_> {
                             self.tx.now,
                             facts.transcript,
                             facts.started_at,
-                            facts.ended_at
+                            facts.ended_at,
+                            meeting.size()
                         ],
                     )?;
                     let record = self.record(Action::MeetingShared);
@@ -289,6 +298,9 @@ impl Proof<'_> {
         } else {
             Status::Updated
         };
+        if status == Status::Updated {
+            self.within_limits(meeting.bytes.len().try_into().unwrap_or(u64::MAX), Some(old.size), old.shared_by == self.actor.person)?;
+        }
         self.tx.change(|| {
             let mut action = Action::MeetingUnchanged;
             if status == Status::Updated {
@@ -297,8 +309,17 @@ impl Proof<'_> {
                 self.tx.write_file(&meeting.bytes)?;
                 self.tx.db.execute(
                     "UPDATE shared_meeting SET file_hash = ?2, exported_at = ?3, uploaded_at = ?4, transcript = ?5,
-                     started_at = ?6, ended_at = ?7 WHERE id = ?1",
-                    params![old.id, file, facts.exported_at, self.tx.now, facts.transcript, facts.started_at, facts.ended_at],
+                     started_at = ?6, ended_at = ?7, size = ?8 WHERE id = ?1",
+                    params![
+                        old.id,
+                        file,
+                        facts.exported_at,
+                        self.tx.now,
+                        facts.transcript,
+                        facts.started_at,
+                        facts.ended_at,
+                        meeting.size()
+                    ],
                 )?;
             }
             self.tx.record(&Record { entry: Some(old.id), share_id: Some(old.share_id), ..self.record(action) })?;

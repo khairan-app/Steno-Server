@@ -690,7 +690,7 @@ async fn administrators_alone_see_everybody_and_close_accounts() {
     let projects = zoe.get("/web/api/admin/projects").await.json();
     assert_eq!(
         projects["projects"],
-        json!([{ "id": project, "name": "Tamarin API", "members": 3, "owners": 1, "meetings": 0, "archived": false }])
+        json!([{ "id": project, "name": "Tamarin API", "members": 3, "owners": 1, "meetings": 0, "archived": false, "storage": null }])
     );
     assert_eq!(zoe.get("/web/api/me").await.json()["role"], "admin");
 
@@ -1681,6 +1681,9 @@ async fn an_administrator_reads_the_rules_the_server_runs_with_and_nothing_else(
             "audit_retention_days": 90,
             "min_sync_interval_s": 1800,
             "max_file_bytes": 33_554_432,
+            "max_project_bytes": null,
+            "max_person_bytes": null,
+            "max_server_bytes": null,
             "old_after_days": 120,
             "team_settings": { "text": "steno_format = 1\n\n[privacy]\n\n[team]\nname = \"Orbis\"\n", "left_out": ["privacy.audio_retention_days"] },
         })
@@ -1926,4 +1929,62 @@ async fn signing_devices_out_and_closing_leave_nothing_connected() {
     let erased = listed(&zoe, &ada.id).await;
     assert_eq!(signed(&zoe, &ada.id).await, (0, 0, Value::Null));
     assert_eq!((&erased["name"], &erased["groups"]), (&Value::Null, &json!([])), "{erased}");
+}
+
+/// Each person is told what they hold themselves, who may share what the project holds, and an
+/// administrator what each project holds. What another person holds is told to nobody, and nothing
+/// is said of a limit that is not set.
+#[tokio::test]
+async fn what_is_held_of_a_limit_is_said_to_those_it_concerns_and_only_of_a_limit_that_is_set() {
+    let access = "admin_group = \"khairan-admins\"\n[policy]\nmax_project_mb = 64\nmax_person_mb = 32";
+    let world = world_with(Setup { access, ..USUAL }).await;
+    let (ada, bob, cleo, dan, zoe, project) = people(&world).await;
+    let (at, author, issuer) = (world.now(), bob.id.clone(), world.fake.issuer.clone());
+    let minutes = world.data.run(move |store| {
+        let who = SignIn {
+            issuer: &issuer,
+            subject: "s-bob",
+            name: "Bob",
+            email: Some("bob@orbis.example"),
+            device_name: "Khairan",
+            administrator_by_group: None,
+            project_creator: false,
+            groups: &[],
+        };
+        let (_, tokens) = store.sign_in(Time::now(), &who, std::time::Duration::from_secs(3600))?;
+        let actor = store.authenticate(Time::now(), &tokens.access_token)?;
+        assert_eq!(actor.person.to_string(), author);
+        let facts = MeetingFacts { share_id: Id::random()?, exported_at: at, transcript: false, started_at: None, ended_at: None };
+        let file = CheckedMeeting::for_tests(facts, vec![b'm'; 1000]);
+        store.transaction(Time::now(), |tx| {
+            let project = tx.member_projects(&actor)?.remove(0).info()?.id;
+            tx.authorize(&actor, project, Right::Contribute)?.share(&file)
+        })
+    });
+    minutes.await.unwrap();
+
+    let path = format!("/web/api/projects/{project}");
+    let of_project = json!({ "bytes": 1000, "limit": 67_108_864 });
+    assert_eq!(ada.get(&path).await.json()["storage"], of_project);
+    assert_eq!(bob.get(&path).await.json()["storage"], of_project);
+    assert_eq!(cleo.get(&path).await.json()["storage"], Value::Null, "a reader");
+    assert_eq!(zoe.get(&path).await.json()["storage"], Value::Null, "an administrator who is no member");
+    assert_eq!(zoe.get("/web/api/admin/projects").await.json()["projects"][0]["storage"], of_project);
+
+    let limit = 33_554_432;
+    assert_eq!(bob.get("/web/api/me/storage").await.json(), json!({ "storage": { "bytes": 1000, "limit": limit } }));
+    for other in [&ada, &cleo, &dan, &zoe] {
+        assert_eq!(other.get("/web/api/me/storage").await.json(), json!({ "storage": { "bytes": 0, "limit": limit } }));
+    }
+    let people = zoe.get("/web/api/admin/people").await.body;
+    assert!(!people.contains("storage") && !people.contains("bytes"), "{people}");
+}
+
+#[tokio::test]
+async fn without_a_limit_nothing_is_said_of_what_is_held() {
+    let world = world().await;
+    let (ada, _, _, _, zoe, project) = people(&world).await;
+    assert_eq!(ada.get(&format!("/web/api/projects/{project}")).await.json()["storage"], Value::Null);
+    assert_eq!(ada.get("/web/api/me/storage").await.json(), json!({ "storage": null }));
+    assert_eq!(zoe.get("/web/api/admin/projects").await.json()["projects"][0]["storage"], Value::Null);
 }

@@ -107,14 +107,110 @@ fn a_build_is_called_old_only_when_the_operator_says_after_how_long() {
 }
 
 #[test]
-fn a_configuration_file_that_anybody_can_write_is_refused() {
+fn a_configuration_file_that_a_group_or_others_can_write_is_refused() {
     // Whoever writes it chooses the identity provider, so who is signed in as whom.
     let site = Site::new();
-    let path = site.folder.file("khairan.toml", &site.text, 0o646);
-    let problems = load(&path, None).expect_err("a world-writable configuration was accepted");
-    assert!(problems[0].contains("anybody can write"), "{problems:#?}");
-    chmod(&path, 0o644);
-    load(&path, None).unwrap();
+    let path = site.folder.file("khairan.toml", &site.text, 0o600);
+    for mode in [0o620, 0o602, 0o664, 0o646] {
+        chmod(&path, mode);
+        let problems = load(&path, None).expect_err("a configuration that others can write was accepted");
+        let shown = path.display();
+        assert_eq!(problems, [format!("{shown}: a group or others can write to it: chmod go-w {shown}")], "{mode:o}");
+    }
+    for mode in [0o600, 0o640, 0o644] {
+        chmod(&path, mode);
+        load(&path, None).unwrap();
+    }
+}
+
+#[test]
+fn an_authority_file_that_a_group_or_others_can_write_is_refused() {
+    // Whoever writes it chooses whom the server believes.
+    for mode in [0o620, 0o602, 0o664] {
+        let site = Site::new();
+        let path = authority(&site, "authority.pem", mode);
+        let problems = site.with("client_id = ", &ca_file(&path)).refused(&["identity_provider.ca_file"]);
+        let shown = path.display();
+        assert_eq!(problems, [format!("identity_provider.ca_file: a group or others can write to it: chmod go-w {shown}")]);
+    }
+}
+
+/// A made-up authority in a file of `site`.
+fn authority(site: &Site, name: &str, mode: u32) -> std::path::PathBuf {
+    let made = rcgen::generate_simple_self_signed(vec!["id.orbis.example".to_owned()]).unwrap();
+    site.folder.file(name, &made.cert.pem(), mode)
+}
+
+fn ca_file(path: &std::path::Path) -> String {
+    format!("ca_file = \"{}\"\nclient_id = ", path.display())
+}
+
+/// What loading says of a file in a folder: how the problem starts, the folder, and the outcome.
+type Said = (String, std::path::PathBuf, Result<(), Vec<String>>);
+
+/// Each file the server believes, in the folder `above` of a new site.
+fn from_folder(above: &str, mode: u32) -> Vec<Said> {
+    let load_of = |site: Site| site.load().map(|_config| ());
+    let mut said = Vec::new();
+
+    let site = Site::new();
+    let folder = site.folder.dir(above, mode);
+    let file = site.folder.file(&format!("{above}/khairan.toml"), &site.text, 0o600);
+    let problems = load(&file, None).map(|_config| ());
+    said.push((format!("{}: ", file.display()), folder, problems));
+
+    let site = Site::new();
+    let folder = site.folder.dir(above, mode);
+    let file = site.folder.file(&format!("{above}/secret"), SECRET, 0o600);
+    let line = format!("{above}/secret\"");
+    let site = site.with("/secret\"", &format!("/{line}"));
+    said.push((format!("identity_provider.client_secret_file: {} ", file.display()), folder, load_of(site)));
+
+    let site = Site::new();
+    let folder = site.folder.dir(above, mode);
+    let file = authority(&site, &format!("{above}/authority.pem"), 0o644);
+    let site = site.with("client_id = ", &ca_file(&file));
+    said.push((format!("identity_provider.ca_file: {} ", file.display()), folder, load_of(site)));
+    said
+}
+
+#[test]
+fn a_file_in_a_folder_that_others_can_write_is_refused_with_what_to_do() {
+    for (above, mode) in [("open", 0o777), ("open", 0o707), ("shared", 0o1777)] {
+        for (start, folder, said) in from_folder(above, mode) {
+            let shown = folder.display();
+            let todo = match mode & 0o1000 {
+                // Never advise to close a folder such as /tmp.
+                0 => format!("chmod o-w {shown}"),
+                _ => "move it to a folder of its own".to_owned(),
+            };
+            let expected = format!("{start}is inside {shown}, which others can write to: {todo}");
+            assert_eq!(said.expect_err("accepted"), [expected], "{mode:o}");
+        }
+    }
+}
+
+/// Q51 refuses the folders that others can write to, not a group's.
+#[test]
+fn a_file_in_a_folder_that_a_group_can_write_is_accepted() {
+    for (_, _, said) in from_folder("team", 0o775) {
+        said.unwrap();
+    }
+}
+
+#[test]
+fn a_link_does_not_hide_where_a_file_is() {
+    // The link sits in a closed folder and leads into an open one, then the other way round.
+    let site = Site::new();
+    site.folder.dir("open", 0o777);
+    site.folder.file("open/secret", SECRET, 0o600);
+    std::os::unix::fs::symlink(site.folder.0.join("open/secret"), site.folder.0.join("link")).unwrap();
+    site.with("/secret\"", "/link\"").refused(&["identity_provider.client_secret_file"]);
+
+    let site = Site::new();
+    let open = site.folder.dir("open", 0o777);
+    std::os::unix::fs::symlink(site.folder.0.join("secret"), open.join("link")).unwrap();
+    site.with("/secret\"", "/open/link\"").refused(&["identity_provider.client_secret_file"]);
 }
 
 #[test]
@@ -463,4 +559,30 @@ fn the_metrics_are_off_until_their_table_is_there() {
     Site::new().with("[access]", "[metrics]\nlisten = \"0.0.0.0:8080\"\n[access]").refused(&["metrics.listen"]);
     Site::new().with("[access]", "[metrics]\nlisten = \"everywhere\"\n[access]").refused(&["metrics.listen"]);
     Site::new().with("[access]", "[metrics]\npath = \"/m\"\n[access]").refused(&["metrics.path"]);
+}
+
+#[test]
+fn no_storage_limit_is_set_unless_the_operator_sets_one_in_megabytes() {
+    let none = Site::new().load().unwrap().storage;
+    assert_eq!((none.project, none.person, none.server), (None, None, None));
+    let site = Site::new().with("[access]", "[policy]\nmax_project_mb = 2048\nmax_person_mb = 32\nmax_server_mb = 100000\n\n[access]");
+    let set = site.load().unwrap().storage;
+    assert_eq!((set.project, set.person, set.server), (Some(2_147_483_648), Some(33_554_432), Some(104_857_600_000)));
+}
+
+#[test]
+fn a_storage_limit_that_cannot_hold_one_file_of_the_largest_size_is_refused_and_says_why() {
+    for key in ["max_project_mb", "max_person_mb", "max_server_mb"] {
+        for value in ["31", "0", "-1", "\"1 GB\""] {
+            let site = Site::new().with("[access]", &format!("[policy]\n{key} = {value}\n\n[access]"));
+            let problems = site.refused(&[&format!("policy.{key}")]);
+            assert!(problems.iter().any(|p| p.contains("32 MB") || p.contains("whole number")), "{problems:#?}");
+        }
+        let site = Site::new().with("[access]", &format!("[policy]\n{key} = 31\n\n[access]"));
+        let problems = site.refused(&[&format!("policy.{key}")]);
+        assert!(problems.iter().any(|p| p.contains("cannot hold one file of the largest size")), "{problems:#?}");
+        // The largest size is the operator's: under a smaller one, less is enough.
+        let site = Site::new().with("[access]", &format!("[policy]\nmax_file_bytes = 1048576\n{key} = 1\n\n[access]"));
+        site.load().unwrap();
+    }
 }

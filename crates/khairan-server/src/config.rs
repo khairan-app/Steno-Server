@@ -10,7 +10,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use khairan_server_store::{Creators, Rules, is_unclean};
+use khairan_server_store::{Creators, Rules, StorageLimits, is_read_only, is_unclean};
 use tokio_rustls::rustls::pki_types::pem::PemObject as _;
 use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use tokio_rustls::rustls::{self, ServerConfig};
@@ -45,6 +45,8 @@ pub struct Config {
     /// everyone, an empty list only the administrators.
     pub project_creators: Option<Vec<String>>,
     pub policy: Policy,
+    /// How much a project, a person and the server may hold (`[policy] max_…_mb`); none by default.
+    pub storage: StorageLimits,
     /// Read by `serve` and `check-config` only, so that a broken file stops no other command.
     pub team_settings_file: Option<PathBuf>,
     pub audit_retention_days: u32,
@@ -70,6 +72,7 @@ impl Config {
             audit_retention_days: self.audit_retention_days,
             sign_in_days: self.sign_in_days,
             max_file_bytes: self.policy.max_file_bytes,
+            storage: self.storage,
             allowed_groups: self.allowed_groups.clone(),
             admin_group: self.admin_group.clone(),
             team_settings: team_settings.map(TeamSettings::digest),
@@ -132,11 +135,10 @@ pub fn tls_config(certificates: Vec<CertificateDer<'static>>, key: PrivateKeyDer
 /// [`SECRET_VARIABLE`]. Each problem starts with the key it is about.
 pub fn load(path: &Path, secret_variable: Option<OsString>) -> Result<Config, Vec<String>> {
     // Whoever can write this file chooses the identity provider.
-    let writable = fs::metadata(path).is_ok_and(|file| file.permissions().mode() & 0o002 != 0);
-    let text = match writable {
-        true => Err("anybody can write to it: chmod o-w".to_owned()),
-        false => read_file(path, 64 * 1024, false).and_then(text_of),
-    };
+    let text = only_its_owner_writes(path)
+        .and_then(|()| read_file(path, 64 * 1024, false))
+        .and_then(|bytes| closed_above(path).map(|()| bytes))
+        .and_then(text_of);
     let text = text.map_err(|why| vec![format!("{}: {why}", path.display())])?;
     let table = text.parse::<Table>().map_err(|error| {
         // Not the parser's own report: it quotes the line at fault, which may hold a secret.
@@ -241,6 +243,12 @@ fn read_config(table: Table, secret_variable: Option<OsString>) -> Result<Config
     let transcripts_allowed = policy.boolean(p, "transcripts_allowed").unwrap_or(true);
     let min_sync_interval_s = policy.number(p, "min_sync_interval_s", 1800, 86_400).unwrap_or(1800);
     let max_file_bytes = policy.number(p, "max_file_bytes", 1, LARGEST_FILE).unwrap_or(LARGEST_FILE);
+    let largest = max_file_bytes;
+    let storage = StorageLimits {
+        project: storage_limit(p, &mut policy, "max_project_mb", largest),
+        person: storage_limit(p, &mut policy, "max_person_mb", largest),
+        server: storage_limit(p, &mut policy, "max_server_mb", largest),
+    };
     let team_settings_file = policy.string(p, "team_settings_file").map(PathBuf::from);
     policy.finish(p);
 
@@ -292,12 +300,32 @@ fn read_config(table: Table, secret_variable: Option<OsString>) -> Result<Config
         allowed_groups,
         project_creators,
         policy: Policy { transcripts_allowed, min_sync_interval_s, max_file_bytes },
+        storage,
         team_settings_file,
         audit_retention_days,
         sign_in_days,
         metrics,
         old_after_days,
     })
+}
+
+/// The unit of the storage limits, the one of "32 MB".
+const MEGABYTE: u64 = 1024 * 1024;
+
+/// A limit written in megabytes, in bytes. One that could not take the largest file the server
+/// accepts is a mistake, of unit as often as not.
+fn storage_limit(p: &mut Vec<String>, policy: &mut Section, key: &str, largest_file: u64) -> Option<u64> {
+    // Up to a petabyte: far past any disk, and far from what a number can hold.
+    let bytes = policy.number(p, key, 0, 1_000_000_000)?.saturating_mul(MEGABYTE);
+    let enough = match bytes < largest_file {
+        true => Err(format!(
+            "cannot hold one file of the largest size the server takes ({} MB): give at least {}, or remove the key for no limit",
+            largest_file.div_ceil(MEGABYTE),
+            largest_file.div_ceil(MEGABYTE)
+        )),
+        false => Ok(bytes),
+    };
+    policy.check(p, key, enough)
 }
 
 fn read_tls(p: &mut Vec<String>, mut table: Section) -> Option<Arc<ServerConfig>> {
@@ -328,10 +356,9 @@ fn certificate_file(path: &Path) -> Result<Vec<CertificateDer<'static>>, String>
 
 /// The company's own authorities. Whoever writes this file chooses whom the server believes.
 fn authority_file(path: &Path) -> Result<Vec<CertificateDer<'static>>, String> {
-    if fs::metadata(path).is_ok_and(|file| file.permissions().mode() & 0o002 != 0) {
-        return Err("anybody can write to it: chmod o-w".to_owned());
-    }
+    only_its_owner_writes(path)?;
     let all = certificate_file(path)?;
+    closed_above(path).map_err(|why| format!("{} {why}", path.display()))?;
     let mut roots = rustls::RootCertStore::empty();
     for certificate in &all {
         roots.add(certificate.clone()).map_err(|_error| "holds a certificate that cannot be used".to_owned())?;
@@ -481,7 +508,12 @@ fn client_secret(file: Option<String>, variable: Option<OsString>) -> Result<Sec
     let value = match (file, variable) {
         (Some(_), Some(_)) => return Err(format!("the secret is given twice: here and in {SECRET_VARIABLE}")),
         (None, None) => return Err(format!("is missing: give it, or set {SECRET_VARIABLE}")),
-        (Some(file), None) => text_of(read_file(Path::new(&file), 4096, true)?)?,
+        (Some(file), None) => {
+            let file = Path::new(&file);
+            let bytes = read_file(file, 4096, true)?;
+            closed_above(file).map_err(|why| format!("{} {why}", file.display()))?;
+            text_of(bytes)?
+        }
         (None, Some(variable)) => variable.into_string().map_err(|_value| format!("{SECRET_VARIABLE} is not text"))?,
     };
     let value = value.trim_end_matches(['\n', '\r']);
@@ -518,6 +550,47 @@ pub(crate) fn read_file(path: &Path, most: u64, private: bool) -> Result<Vec<u8>
     Ok(bytes)
 }
 
+/// A file whose content the server believes is its owner's to change. A file that is not there is
+/// said by who reads it.
+fn only_its_owner_writes(path: &Path) -> Result<(), String> {
+    match fs::metadata(path) {
+        Ok(file) if file.permissions().mode() & 0o022 != 0 => {
+            Err(format!("a group or others can write to it: chmod go-w {}", path.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Nor can others put another file in its place, from a folder above it. A group that can write
+/// there still can (Q51).
+fn closed_above(file: &Path) -> Result<(), String> {
+    let unreadable = |error: std::io::Error| format!("cannot be read: {error}");
+    // As written and as resolved: a link may sit in one place and lead to another.
+    let resolved = fs::canonicalize(file).map_err(unreadable)?;
+    for folder in file.ancestors().skip(1).chain(resolved.ancestors().skip(1)) {
+        if folder.as_os_str().is_empty() {
+            continue;
+        }
+        let mode = fs::metadata(folder).map_err(unreadable)?.permissions().mode();
+        // Asked for each folder: a mount may start at any of them.
+        if mode & 0o002 != 0 && others_write(mode, is_read_only(folder).map_err(unreadable)?) {
+            // A sticky folder is a shared one, as /tmp: closing it would break the system.
+            let todo = match mode & 0o1000 {
+                0 => format!("chmod o-w {}", folder.display()),
+                _ => "move it to a folder of its own".to_owned(),
+            };
+            return Err(format!("is inside {}, which others can write to: {todo}", folder.display()));
+        }
+    }
+    Ok(())
+}
+
+/// Whether others can write into a folder. On a read-only mount nobody can, whatever its mode says:
+/// Kubernetes mounts a `ConfigMap` or a `Secret` as a folder of mode 0777 or 1777.
+fn others_write(mode: u32, read_only: bool) -> bool {
+    mode & 0o002 != 0 && !read_only
+}
+
 /// The data directory must exist, be its owner's alone, and sit where nobody can swap it.
 fn data_directory(dir: &str) -> Result<PathBuf, String> {
     let dir = PathBuf::from(dir);
@@ -540,4 +613,20 @@ fn data_directory(dir: &str) -> Result<PathBuf, String> {
         }
     }
     Ok(dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn others_write_into_a_folder_by_its_mode_unless_its_mount_is_read_only() {
+        for mode in [0o700, 0o755, 0o775, 0o2775, 0o1755] {
+            assert!(!others_write(mode, false), "{mode:o}");
+        }
+        for mode in [0o777, 0o707, 0o1777, 0o2777, 0o3777] {
+            assert!(others_write(mode, false), "{mode:o}");
+            assert!(!others_write(mode, true), "{mode:o} on a read-only mount");
+        }
+    }
 }
