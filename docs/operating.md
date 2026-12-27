@@ -275,8 +275,8 @@ docker tag khairan-server:previous khairan-server
 
 The server calls nobody, so it cannot tell you, and the project cannot either. Watch this
 repository's releases and security advisories (`SECURITY.md` says how). `khairan-server version`
-gives the date of the sources it was built from. To have the administrators told when that is far
-back (`GET /web/api/admin/server`), add:
+gives the date of the sources it was built from, and the administration pages show the version and
+that date. To have those pages tell the administrators when the date is far back, add:
 
 ```toml
 [version]

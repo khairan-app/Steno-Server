@@ -123,3 +123,42 @@ test('an owner sees who read what, and nobody else does', async ({ page }) => {
   await expect(page.getByRole('heading', { name: 'Membres' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Afficher les lectures' })).toHaveCount(0);
 });
+
+test('a download that is refused leaves the person in the pages, and says why', async ({ page }) => {
+  await signIn(page, 'lea', '/admin/log');
+  // The server refuses it for real: the form reaches it with a token that is not this page's.
+  await page.route('**/web/api/admin/log/export', (route) => route.continue({ postData: 'csrf=&from=&until=' }));
+  await page.getByRole('button', { name: 'Télécharger' }).click();
+  await expect(page.getByRole('alert')).toHaveText('Le fichier n’a pas été téléchargé. Réessayez.');
+  await expect(page).toHaveURL(/\/admin\/log$/);
+  await expect(heading(page)).toHaveText('Journal');
+
+  await page.goto('/admin/log?download=busy');
+  await expect(page.getByRole('alert')).toContainText('deux téléchargements du journal sont déjà en cours');
+  await page.goto('/admin/log?download=<b>anything</b>');
+  await expect(lines(page).first()).toBeVisible();
+  await expect(page.getByRole('alert')).toHaveCount(0);
+
+  await page.context().clearCookies({ name: '__Host-khairan-session' });
+  await page.goto('/admin/log?download=signed-out');
+  await expect(page.getByRole('alert')).toHaveText('Le fichier n’a pas été téléchargé : votre connexion avait pris fin.');
+});
+
+test('the administration says which version runs, and when it is older than the company set', async ({ page }) => {
+  await signIn(page, 'lea', '/admin/people');
+  await expect(page.getByText(/^Version \d+\.\d+\.\d+, construite le /)).toBeVisible();
+  await expect(page.getByText(/Vérifiez s’il en existe une plus récente/)).toHaveCount(0);
+
+  // This build is of today's sources: the server's answer is made old, its age is tested in Rust.
+  await page.route('**/web/api/admin/server', (route) =>
+    route.fulfill({ json: { version: '0.1.0', built_at: '2026-03-03T12:00:00Z', old_after_days: 90, older_than_set: true } }),
+  );
+  await page.getByRole('link', { name: 'Journal' }).click();
+  await expect(page.getByText('Cette version a été construite le 3 mars 2026. Vérifiez s’il en existe une plus récente.')).toBeVisible();
+  await expect(page.getByRole('link', { name: 'les versions publiées' })).toHaveAttribute('href', 'https://github.com/khairan-app/khairan-server/releases');
+  await expect(page.getByText(/Ce serveur n’a rien demandé à internet/)).toBeVisible();
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    await checked(page, width);
+  }
+});

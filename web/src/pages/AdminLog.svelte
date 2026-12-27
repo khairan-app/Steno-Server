@@ -8,7 +8,7 @@
   import { change, get, token } from '../lib/api';
   import { moment } from '../lib/dates';
   import type { Failure } from '../lib/failure';
-  import { called, dayBounds, KINDS, kindName, short, type LogPage } from '../lib/log';
+  import { called, dayBounds, KINDS, kindName, refusedDownload, short, type LogPage } from '../lib/log';
   import { lookup } from '../lib/lookup.svelte';
   import type { Named } from '../lib/projects';
   import { Remote } from '../lib/remote.svelte';
@@ -96,6 +96,10 @@
     verifying = false;
   }
 
+  /** The address the server sent a refused download back to, until another is asked. */
+  let sentBack = $state(location.search);
+  const refusal = $derived(refusedDownload(sentBack));
+
   let exportFrom = $state('');
   let exportUntil = $state('');
 
@@ -103,6 +107,7 @@
   async function download(event: SubmitEvent) {
     event.preventDefault();
     const form = event.currentTarget as HTMLFormElement;
+    sentBack = '';
     if (!(await recheck())) return void (session.ended = true);
     const bounds = dayBounds(exportFrom, exportUntil);
     const set = (name: string, value = '') => ((form.elements.namedItem(name) as HTMLInputElement).value = value);
@@ -115,12 +120,18 @@
   onMount(() => {
     // Asked from the line of a person, on another page.
     [asked, lookup.person] = [lookup.person, null];
+    // Said once: a reload or a shared address says nothing of it.
+    if (location.search) history.replaceState(history.state, '', location.pathname);
   });
 </script>
 
 <svelte:head><title>{t('Journal')} · {t('Administration')} · {session.server || 'Khairan'}</title></svelte:head>
 
 <AdminHead title={t('Journal')} here="log" />
+
+{#if refusal}
+  <div class="note warn" role="alert"><p>{refusal}</p></div>
+{/if}
 
 <section class="section" aria-labelledby="events">
   <h2 id="events" tabindex="-1" bind:this={heading}>

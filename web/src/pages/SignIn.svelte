@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { refusedDownload } from '../lib/log';
   import { signInAddress } from '../lib/routes';
   import { session } from '../lib/session.svelte';
   import Icon, { type IconName } from '../from-app/Icon.svelte';
@@ -14,6 +15,10 @@
     },
     { icon: 'lock', title: tk('Réservé aux membres'), text: tk('Les réunions d’un projet sont ouvertes à ses membres.') },
   ];
+
+  // A download of the log that the end of the connection refused comes back here.
+  const sentBack = location.search;
+  const refusal = $derived(refusedDownload(sentBack));
 </script>
 
 <svelte:head><title>{t('Connexion')} · {session.server || 'Khairan'}</title></svelte:head>
@@ -24,6 +29,7 @@
     <p class="kind">{t('Serveur de réunions')}</p>
     <h1><bdi title={session.server}>{session.server || 'Khairan'}</bdi></h1>
     <p class="lead">{t('Retrouvez les comptes rendus de réunion que vos collègues ont choisi de partager, projet par projet.')}</p>
+    {#if refusal}<div class="note warn" role="alert"><p>{refusal}</p></div>{/if}
     <a class="btn primary lg" href={signInAddress(location.pathname)}>{t('Se connecter')}</a>
     <p class="hint">{t('Avec le compte de votre entreprise : aucun nouveau mot de passe.')}</p>
   </section>

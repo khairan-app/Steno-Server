@@ -129,3 +129,13 @@ export function dayBounds(from: string, until: string): { from?: string; until?:
   };
   return { ...(from && { from: midnight(from, 0) }), ...(until && { until: midnight(until, 1) }) };
 }
+
+/** Why the server sent a refused download of the log back to the pages (`?download=…`). */
+export function refusedDownload(search: string): string | null {
+  const why = new URLSearchParams(search).get('download');
+  if (why === 'busy') return t('Le fichier n’a pas été téléchargé : deux téléchargements du journal sont déjà en cours. Réessayez dans une minute.');
+  if (why === 'limit') return t('Le fichier n’a pas été téléchargé : vous avez fait trop de demandes en une minute. Réessayez dans une minute.');
+  if (why === 'signed-out') return t('Le fichier n’a pas été téléchargé : votre connexion avait pris fin.');
+  if (why === 'failed') return t('Le fichier n’a pas été téléchargé. Réessayez.');
+  return null;
+}
