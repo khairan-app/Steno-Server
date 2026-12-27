@@ -150,6 +150,8 @@ actions! {
     /// An owner removed what someone else had shared.
     MeetingRemoved "meeting_removed" Sharing,
     FileFetched "file_fetched" Reading,
+    /// The operator asked for every shared file and who may read it (`export-all`).
+    EverythingExported "everything_exported" Reading,
     EventsDeleted "events_deleted" Log,
     /// The data directory was filled from a backup.
     Restored "restored" Log,
@@ -355,7 +357,7 @@ pub enum Verification {
     },
 }
 
-fn json_string(out: &mut String, text: &str) {
+pub(crate) fn json_string(out: &mut String, text: &str) {
     out.push('"');
     for c in text.chars() {
         match c {

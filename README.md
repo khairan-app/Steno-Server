@@ -70,6 +70,38 @@ Each guarantee gets an automated test when it is implemented ([`AGENTS.md`](AGEN
   project, removes it.
 - **Work with several identity providers**, in the first version: one server, one company directory.
 
+## Leaving
+
+What the server stores are the `.khairan` files the app wrote, unchanged, and the MIT app opens them
+without any server. Whoever runs the server gets them all with one command, beside a running server
+or not:
+
+```sh
+khairan-server export-all <new folder> --config <file>
+```
+
+**What you get**: one folder per project, `projects/<project id>/`, holding one `.khairan` file for
+each shared meeting, and `export.json`, which says for each project its name, who was in it with which
+role, and who shared each meeting and when.
+
+**How to open them, with the app alone**
+([its guide](https://github.com/khairan-app/khairan/blob/main/docs/guide/projects-and-sharing.md)):
+
+- **One meeting**: double-click the file (macOS and Linux), or in the app, Meetings → « Import » →
+  « A Khairan file (.khairan, .zip)… ». The app offers a new meeting, in a project or not, or to merge
+  it with one of yours.
+- **Many at once**: compress the files into a `.zip`, for instance those of one project's folder, and
+  open it the same way. The window lists every meeting it holds, marks those already there, and imports
+  the new ones in one click, into one project of your choice or none. The app takes at most 500 files
+  and 32 MB in one `.zip`: split a larger folder into several. Double-clicking a `.zip` opens the
+  system's archive tool, not the app.
+
+**What does not come with it**: the projects themselves (create them in the app: their names are in
+`export.json`), who could read what (`export.json` is a file to read, for people and scripts, not one
+to import), the audit log (`khairan-server audit export` prints it), sign-ins and devices. The app
+rebuilds its own search index as it imports. The server keeps no file beside a project, such as its
+template.
+
 ## Planned architecture
 
 > **A proposal, not a decision.** The drawing follows [`docs/design.md`](docs/design.md), with the

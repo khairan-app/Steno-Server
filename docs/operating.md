@@ -300,6 +300,27 @@ An administrator also reads, verifies and downloads the log in the pages. A down
 when its last line holds `"action":"audit_exported"`; otherwise it was cut, and must be downloaded
 again.
 
+### Export everything
+
+To leave the server, or to hand over what it holds, into a folder that does not exist yet:
+
+```sh
+docker compose exec server /khairan-server export-all /backup/export-$(date +%F) --config /etc/khairan-server/config.toml
+```
+
+It writes every shared meeting as the `.khairan` file the app sent, one folder per project, and
+`export.json` (projects, members and roles, who shared what; [`design.md`](design.md), section 4). The
+[README](../README.md#leaving) says how the app opens them. It takes the room of the shared files
+again, and of a copy of the database while it runs.
+
+**It is not a backup**: `restore` does not take it, and it holds no role, account or log that a server
+could be filled from. **Protect it as a backup**, for it holds everything that was shared, with names
+and addresses, readable by whoever has the files. It is written for its owner alone.
+
+A command that fails removes its folder. A folder without `export.json`, left by a crash or a kill,
+is not whole, and **may hold a copy of the database**: delete it. The audit log says
+`everything_exported` as soon as an export starts, whether it then ends or not.
+
 ## 6. Update
 
 Back up first.

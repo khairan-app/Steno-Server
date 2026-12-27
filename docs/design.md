@@ -215,9 +215,9 @@ later migration.
 
 **Beside a running server**, the operator's commands use a narrow handle: it takes no lock, asks for
 exactly this version of the schema, migrates and sweeps nothing, and creates nothing in the data
-directory but `last-backup`, the time of the last backup that ended, which the metrics say. Content leaves through it in one way, a backup. Its one write to the database, the first
-administrator and its audit event, is one SQLite transaction, serialised with the server's, so the
-chain keeps one head. It tries often for the write lock: a busy server leaves only short moments
+directory but `last-backup`, the time of the last backup that ended, which the metrics say. Content leaves through it in two ways, a backup and an export. Each of its writes to the database, the
+first administrator or an export, with its audit event, is one SQLite transaction, serialised with the
+server's, so the chain keeps one head. It tries often for the write lock: a busy server leaves only short moments
 between two commits.
 
 ### Backup, restore and check
@@ -277,6 +277,42 @@ What a person sees after it (contract, sync):
 folder: rows against files and hashes, files that nothing references, the database's own integrity,
 the key and the audit chain. One line per damage, by id or number, never a title or a name; exit code
 1. It changes nothing.
+
+### Export
+
+**`khairan-server export-all <new folder>`**, beside a running server or not, is how a company takes
+with it what it shared (#119): files the app opens without any server. The folder is made as a backup's
+is. It holds:
+
+- `projects/<project id>/<entry id>.khairan`, each stored file byte for byte, checked against its hash
+  while it is copied. The entry's id and not the share id: two people may have shared the same file into
+  one project. No title and no name is in a path;
+- `export.json`, **written last**: what says that the export is whole. It starts with `version` (1),
+  `made_at`, `server_version` and `server_name`, then `projects`: `id`, `name`, `archived`; `groups`
+  (the groups of the directory with a role there: `id`, `name`, `role`); `members` (`id`, `name`,
+  `email`, `account_closed`, `role`, the one they have; `direct_role`, the one given by name or `null`;
+  `through_groups`); `meetings` (`entry_id`, `share_id`, `file`, `shared_by`, `uploaded_at`, when this
+  version was sent, `exported_at`, `started_at`, `ended_at`, `transcript`). Times are RFC 3339 in UTC.
+  It is **for people and scripts to read, not a format to import**: nothing reads it back.
+
+It holds no audit log (`audit export` does that), no device, sign-in, key or token: it is made from a
+snapshot signed out as a backup is, which is removed before `export.json` is written. No file is kept
+beside a project today.
+
+The log gets `everything_exported`, by the operator, **before the first file is written**: if it cannot
+be written, nothing is exported (G7). The event stays when the export then fails. The administrator role
+has no button for it: it is for who already has the host.
+
+No lock is held while the files are copied. A meeting withdrawn or a project deleted while the command
+runs is not in the result, `export.json` included, and one updated meanwhile is copied as it is now:
+the live database is asked about each one again as the list is written. A file that is missing or does
+not match its hash, or a full disk, fails the command, which removes the folder.
+
+It is not a backup: `restore` does not take it.
+
+Measured by `measure.rs` on a 14-core ARM laptop with an SSD (release build, macOS, where each file
+waits for the drive): **100,000 meetings of 100 kB, 10 GB, in 14 minutes**, with a memory peak of
+15 MB, as for 2,000 meetings (14 MB). `export.json` is then 42 MB. Not measured on Linux.
 
 ### Updates
 
@@ -580,8 +616,9 @@ Project roles (a person's role is the highest of their own grant and their group
   inputs, so no code path can turn it into read access. Rights are never cached in tokens. When the
   answer is yes, it returns a **proof**, a value only it can build, bound to the database transaction
   that answered: what gives content or changes a project is a method of that proof, so an interface
-  cannot forget to ask (it would not compile). The bytes of a meeting have one way out, which asks,
-  writes the audit event and returns them once the event is on disk.
+  cannot forget to ask (it would not compile). The bytes of a meeting have one way out to a person,
+  which asks, writes the audit event and returns them once the event is on disk. The operator's backup
+  and export are apart (section 4).
 - **The administrator role has its own proof**, which manages memberships, accounts and devices and
   gives no content.
 - **An owner removes, and does not change, what someone else shared** (**decided on 2026-12-27**, Q12). The
@@ -862,7 +899,7 @@ today's rule.
 **Proposal**:
 
 - Events: sign-in and sign-out, device created or revoked; meeting shared, updated, moved, withdrawn, taken over by an owner; account closed or opened again; data restored from a backup;
-  file fetched by the app; meeting opened in the web view; MCP tool call returning content; AI
+  file fetched by the app; everything exported by the operator; meeting opened in the web view; MCP tool call returning content; AI
   question and the meetings it used; project archived, reopened or deleted; meeting removed by an owner
   (with who had shared it); role granted or removed;
   role gained or lost through a group;
@@ -1204,7 +1241,7 @@ interface is a web one, for browsers, with nothing to install).
 
 `khairan-server serve`, `check-config`, `admin list`, `admin bootstrap <person id>`, `audit verify`
 (exit code 1 when the chain does not hold), `audit export` (JSON lines), `backup`, `restore`,
-`check` (section 4) and `health` (section 12), each with
+`check`, `export-all` (section 4) and `health` (section 12), each with
 `--config <file>`; run them as the server's user. `serve` opens the store before the port, and
 applies the audit log's retention at start and once a day. One TOML file, shown with
 its keys in [`khairan-server.example.toml`](khairan-server.example.toml). The client secret comes

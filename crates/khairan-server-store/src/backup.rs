@@ -189,18 +189,18 @@ pub(crate) fn drop_old_update_copy(data: &Path, now: SystemTime) -> Result<bool,
 }
 
 /// A new private file.
-fn create(path: &Path) -> Result<File, Error> {
+pub(crate) fn create(path: &Path) -> Result<File, Error> {
     Ok(OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?)
 }
 
-fn new_folder(path: &Path) -> Result<(), Error> {
+pub(crate) fn new_folder(path: &Path) -> Result<(), Error> {
     DirBuilder::new().mode(0o700).create(path).map_err(|e| match e.kind() {
         io::ErrorKind::AlreadyExists => Error::Exists,
         _ => e.into(),
     })
 }
 
-fn sync_directory(path: &Path) -> Result<(), Error> {
+pub(crate) fn sync_directory(path: &Path) -> Result<(), Error> {
     Ok(File::open(path)?.sync_all()?)
 }
 
@@ -218,8 +218,8 @@ enum Copied {
     Altered,
 }
 
-/// Reads the file named `hash` in `from`, writing it to `to` when there is one, and says whether its
-/// bytes are those of its name.
+/// Reads the file named `hash` in `from`, writing it to the new file `to` when there is one, and
+/// says whether its bytes are those of its name.
 fn copy_file(from: &Path, hash: FileHash, to: Option<&Path>) -> Result<Copied, Error> {
     let mut source = match open_plain(&from.join(hash.to_string())) {
         Ok(file) => file,
@@ -228,7 +228,7 @@ fn copy_file(from: &Path, hash: FileHash, to: Option<&Path>) -> Result<Copied, E
         Err(e) => return Err(e.into()),
     };
     let mut target = match to {
-        Some(dir) => Some(create(&dir.join(hash.to_string()))?),
+        Some(path) => Some(create(path)?),
         None => None,
     };
     let (mut digest, mut piece) = (Sha256::new(), vec![0; 64 * 1024]);
@@ -269,31 +269,45 @@ fn key(path: &Path) -> Result<Option<[u8; 32]>, Error> {
     Ok(bytes.try_into().ok())
 }
 
-/// Copies the files the snapshot names. A meeting may have been withdrawn or replaced since the
-/// snapshot: the live database says so, and the copy follows it. A file that is missing while its
-/// entry still names it is a damage.
+/// Copies the file of an entry of the snapshot, to where `to` says for its hash, or nowhere when
+/// it says it is there already. A meeting may have been withdrawn or replaced since the snapshot:
+/// the live database says so, and the copy follows it. A file that is missing while its entry still
+/// names it is a damage. Gives the hash of the version now in the copy, `None` when the entry left.
+pub(crate) fn copy_entry(
+    live: &Connection,
+    copy: &Connection,
+    from: &Path,
+    (entry, mut hash): (Id, FileHash),
+    to: impl Fn(FileHash) -> Option<PathBuf>,
+) -> Result<Option<FileHash>, Error> {
+    while let Some(target) = to(hash) {
+        match copy_file(from, hash, Some(&target))? {
+            Copied::Whole => break,
+            Copied::Altered => return Err(Error::Damaged(vec![Damage::AlteredFile { entry }])),
+            Copied::Missing => match live_row(live, entry)? {
+                None => {
+                    copy.execute("DELETE FROM shared_meeting WHERE id = ?1", [entry])?;
+                    return Ok(None);
+                }
+                // Replaced since the snapshot: the copy takes the row and, next, its file.
+                Some(row) if row.0 != hash => {
+                    follow(copy, entry, &row)?;
+                    hash = row.0;
+                }
+                Some(_) => return Err(Error::Damaged(vec![Damage::MissingFile { entry }])),
+            },
+        }
+    }
+    Ok(Some(hash))
+}
+
+/// Copies the files the snapshot names, one for each hash.
 fn copy_files(live: &Connection, copy: &Connection, from: &Path, to: &Path) -> Result<(), Error> {
     let mut done = HashSet::new();
-    for (entry, mut hash) in entries(copy)? {
-        while !done.contains(&hash) {
-            match copy_file(from, hash, Some(to))? {
-                Copied::Whole => {
-                    done.insert(hash);
-                }
-                Copied::Altered => return Err(Error::Damaged(vec![Damage::AlteredFile { entry }])),
-                Copied::Missing => match live_row(live, entry)? {
-                    None => {
-                        copy.execute("DELETE FROM shared_meeting WHERE id = ?1", [entry])?;
-                        break;
-                    }
-                    // Replaced since the snapshot: the copy takes the row and, next, its file.
-                    Some(row) if row.0 != hash => {
-                        follow(copy, entry, &row)?;
-                        hash = row.0;
-                    }
-                    Some(_) => return Err(Error::Damaged(vec![Damage::MissingFile { entry }])),
-                },
-            }
+    for named in entries(copy)? {
+        let new = |hash: FileHash| (!done.contains(&hash)).then(|| to.join(hash.to_string()));
+        if let Some(hash) = copy_entry(live, copy, from, named, new)? {
+            done.insert(hash);
         }
     }
     Ok(())
@@ -304,12 +318,12 @@ const VERSION: &str = "file_hash, exported_at, uploaded_at, transcript, started_
 
 /// An entry as the server has it now. Read in one statement, so that the hash and the rest are of
 /// the same version.
-fn live_row(live: &Connection, entry: Id) -> Result<Option<(FileHash, [Value; 5])>, Error> {
+pub(crate) fn live_row(live: &Connection, entry: Id) -> Result<Option<(FileHash, [Value; 5])>, Error> {
     let sql = format!("SELECT {VERSION} FROM shared_meeting WHERE id = ?1");
     Ok(live.query_row(&sql, [entry], |r| Ok((r.get(0)?, [r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?]))).optional()?)
 }
 
-fn follow(copy: &Connection, entry: Id, (hash, rest): &(FileHash, [Value; 5])) -> Result<(), Error> {
+pub(crate) fn follow(copy: &Connection, entry: Id, (hash, rest): &(FileHash, [Value; 5])) -> Result<(), Error> {
     let [exported, uploaded, transcript, started, ended] = rest;
     copy.execute(
         &format!("UPDATE shared_meeting SET ({VERSION}) = (?2, ?3, ?4, ?5, ?6, ?7) WHERE id = ?1"),
@@ -328,22 +342,17 @@ impl Operator {
 
     /// `between` runs after the snapshot and before the files: what a running server does meanwhile.
     pub(crate) fn backup_with(&self, now: Time, to: &Path, between: impl FnOnce()) -> Result<(), Error> {
-        // Absolute, so that SQLite cannot read a folder's name as anything but a path.
-        let to = &std::path::absolute(to)?;
         let data = self.directory();
-        let parent = to.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-        if fs::canonicalize(parent)?.starts_with(fs::canonicalize(data)?) {
-            return Err(Error::InsideDataDirectory);
-        }
+        let (to, parent) = outside(data, to)?;
         let live = self.connect()?;
-        new_folder(to)?;
-        let written = write_backup(&live, data, now, to, between);
+        new_folder(&to)?;
+        let written = write_backup(&live, data, now, &to, between);
         if written.is_err() {
             // Made by this call, a moment ago: nothing of anyone else is in it.
-            let _ = fs::remove_dir_all(to);
+            let _ = fs::remove_dir_all(&to);
         }
         written?;
-        sync_directory(parent)?;
+        sync_directory(&parent)?;
         mark(data, now);
         Ok(())
     }
@@ -352,6 +361,18 @@ impl Operator {
     pub fn check(&self) -> Result<Vec<Damage>, Error> {
         inspect(self.directory(), Some(SETTLE))
     }
+}
+
+/// Where a copy of what the server keeps may be written: outside the data directory. Gives the
+/// folder to make and the one it is made in.
+pub(crate) fn outside(data: &Path, to: &Path) -> Result<(PathBuf, PathBuf), Error> {
+    // Absolute, so that SQLite cannot read a folder's name as anything but a path.
+    let to = std::path::absolute(to)?;
+    let parent = to.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")).to_owned();
+    if fs::canonicalize(&parent)?.starts_with(fs::canonicalize(data)?) {
+        return Err(Error::InsideDataDirectory);
+    }
+    Ok((to, parent))
 }
 
 fn write_backup(live: &Connection, data: &Path, now: Time, to: &Path, between: impl FnOnce()) -> Result<(), Error> {
@@ -501,7 +522,7 @@ fn write_restored(now: Time, made: Time, from: &Path, data: &Path) -> Result<(),
     for (entry, hash) in entries(&db)? {
         if copied.insert(hash) {
             // Checked again as it is read: the folder may have changed since it was checked.
-            match copy_file(&from.join("files"), hash, Some(&files))? {
+            match copy_file(&from.join("files"), hash, Some(&files.join(hash.to_string())))? {
                 Copied::Whole => {}
                 Copied::Missing => return Err(Error::Damaged(vec![Damage::MissingFile { entry }])),
                 Copied::Altered => return Err(Error::Damaged(vec![Damage::AlteredFile { entry }])),
@@ -521,19 +542,19 @@ fn write_restored(now: Time, made: Time, from: &Path, data: &Path) -> Result<(),
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{CheckedMeeting, MeetingFacts, Right, SignIn, Store};
 
-    struct Server {
-        root: PathBuf,
-        store: Store,
-        ada: crate::Actor,
-        project: Id,
+    pub(crate) struct Server {
+        pub(crate) root: PathBuf,
+        pub(crate) store: Store,
+        pub(crate) ada: crate::Actor,
+        pub(crate) project: Id,
     }
 
     impl Server {
-        fn new() -> Self {
+        pub(crate) fn new() -> Self {
             let root = std::env::temp_dir().join(format!("khairan-backup-test-{}", Id::random().unwrap()));
             fs::create_dir(&root).unwrap();
             let store = Store::open(&root.join("data")).unwrap();
@@ -553,7 +574,7 @@ mod tests {
             Self { root, store, ada, project }
         }
 
-        fn share(&self, share_id: Id, exported_at: i64, text: &str) -> Id {
+        pub(crate) fn share(&self, share_id: Id, exported_at: i64, text: &str) -> Id {
             let facts =
                 MeetingFacts { share_id, exported_at: Time::from_millis(exported_at), transcript: false, started_at: None, ended_at: None };
             let file = CheckedMeeting::for_tests(facts, text.as_bytes().to_vec());

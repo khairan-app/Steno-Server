@@ -3,9 +3,9 @@
 //!
 //! It therefore takes no lock on the data directory. It creates nothing in it, migrates nothing and
 //! sweeps nothing: it lists who signed in, names the first administrator, reads the audit log,
-//! checks the directory and copies it into a backup, the one way content leaves through it. Its one
-//! write to the database is a single SQLite transaction, which the database serialises with the
-//! server's, the head of the audit chain included.
+//! checks the directory, copies it into a backup and exports what was shared, the two ways content
+//! leaves through it. Each of its writes to the database is a single SQLite transaction, which the
+//! database serialises with the server's, the head of the audit chain included.
 
 use std::fs;
 use std::io::Write;

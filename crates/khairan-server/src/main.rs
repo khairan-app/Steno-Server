@@ -17,7 +17,7 @@ use khairan_server::oauth;
 use khairan_server::sign_in::{Provider, outbound};
 use khairan_server::version;
 use khairan_server_outbound::ask_own_health;
-use khairan_server_store::{Creators, Id, Operator, Person, Rules, Store, Time, Verification, check_backup, restore};
+use khairan_server_store::{Creators, Id, Operator, Person, Rules, ServedBy, Store, Time, Verification, check_backup, restore};
 use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
 
@@ -38,6 +38,8 @@ Commands:
                                 Fill an empty data directory from a backup, server stopped
   check [<backup folder>] --config <file>
                                 Look for damage in the data directory, or in a backup
+  export-all <new folder> --config <file>
+                                Write everything that was shared, as files the app opens alone
   health --config <file>        Ask the server running on this computer whether it answers
   version                       Print the version of this server
   help                          Print this help";
@@ -56,6 +58,7 @@ enum Command {
     Restore(PathBuf, PathBuf),
     /// Of a backup folder when there is one, of the data directory otherwise.
     Check(Option<PathBuf>, PathBuf),
+    ExportAll(PathBuf, PathBuf),
     Health(PathBuf),
     Version,
     Help,
@@ -90,6 +93,7 @@ fn parse(args: &[OsString]) -> Result<Command, String> {
         },
         Some("backup") => with_folder("backup", rest, Command::Backup)?,
         Some("restore") => with_folder("restore", rest, Command::Restore)?,
+        Some("export-all") => with_folder("export-all", rest, Command::ExportAll)?,
         Some("check") => match rest.first() {
             Some(first) if first != "--config" => with_folder("check", rest, |folder, file| Command::Check(Some(folder), file))?,
             _ => with_config("check", rest, |file| Command::Check(None, file))?,
@@ -309,6 +313,18 @@ fn restore_from(config: &Config, folder: &Path) -> Result<(), String> {
     ))
 }
 
+fn export_all(config: &Config, folder: &Path) -> Result<(), String> {
+    let server = ServedBy { name: &config.name, version: env!("CARGO_PKG_VERSION") };
+    let done = operator(config)?.export_all(Time::now(), &server, folder).map_err(|e| match e.is_disk_full() {
+        true => "cannot export: the disk is full, and nothing was left of the export".to_owned(),
+        false => format!("cannot export: {e}"),
+    })?;
+    let of = |n: u64, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
+    let (projects, meetings) = (of(done.projects, "project"), of(done.meetings, "meeting"));
+    print(format_args!("exported {projects} and {meetings} to {}", folder.display()))?;
+    print(format_args!("this folder holds everything that was shared: protect it as a backup"))
+}
+
 /// One line for each damage, on standard output, and a failure when there is any.
 fn check(config: &Config, folder: Option<&Path>) -> Result<(), String> {
     let found = match folder {
@@ -376,6 +392,7 @@ fn main() -> ExitCode {
         Ok(Command::ExportAudit(file)) => return with(file, |config| export_audit(&config)),
         Ok(Command::Backup(folder, file)) => return with(file, |config| backup(&config, &folder)),
         Ok(Command::Restore(folder, file)) => return with(file, |config| restore_from(&config, &folder)),
+        Ok(Command::ExportAll(folder, file)) => return with(file, |config| export_all(&config, &folder)),
         Ok(Command::Health(file)) => return with(file, |config| health(&config)),
         Ok(Command::Check(folder, file)) => return with(file, |config| check(&config, folder.as_deref())),
         Err(reason) => {
@@ -405,6 +422,7 @@ mod tests {
         assert_eq!(parse(&args(&["serve", "--config", "a.toml"])), Ok(Command::Serve("a.toml".into())));
         assert_eq!(parse(&args(&["backup", "b", "--config", "a"])), Ok(Command::Backup("b".into(), "a".into())));
         assert_eq!(parse(&args(&["restore", "b", "--config", "a"])), Ok(Command::Restore("b".into(), "a".into())));
+        assert_eq!(parse(&args(&["export-all", "b", "--config", "a"])), Ok(Command::ExportAll("b".into(), "a".into())));
         assert_eq!(parse(&args(&["check", "--config", "a"])), Ok(Command::Check(None, "a".into())));
         assert_eq!(parse(&args(&["check", "b", "--config", "a"])), Ok(Command::Check(Some("b".into()), "a".into())));
         let check = parse(&args(&["check-config", "--config", "a.toml"]));

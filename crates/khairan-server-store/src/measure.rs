@@ -478,3 +478,51 @@ fn a_year_of_a_company_to_measure_the_server_on() {
     fs::write(root.join("tokens"), tokens).unwrap();
     println!("a year of {people} people written in {:?}", started.elapsed());
 }
+
+/// Everything exported: 100,000 meetings of 100 kB, in 100 projects. It writes 20 GB.
+#[test]
+#[ignore = "a measure, run by hand in a release build"]
+fn how_long_an_export_of_a_hundred_thousand_meetings_takes() {
+    let world = world(100);
+    let data = world.root.0.join("data");
+    world
+        .store
+        .transaction(Time::now(), |tx| {
+            let mut project = world.project;
+            for n in 0..100_000 - MEETINGS {
+                if n % 1_000 == 0 {
+                    project = tx.create_project(&world.owner, "Made-up")?.project();
+                }
+                let mut bytes = format!("made-up minutes, exported {n} ").into_bytes();
+                bytes.resize(100_000, b'x');
+                let hash = FileHash::of(&bytes);
+                fs::write(data.join("files").join(hash.to_string()), bytes)?;
+                let id = Id::random()?;
+                tx.db.execute(
+                    "INSERT INTO shared_meeting (id, share_id, shared_by, project_id, file_hash, exported_at, uploaded_at, transcript)
+                     VALUES (?1, ?1, ?2, ?3, ?4, 0, 0, 0)",
+                    rusqlite::params![id, world.owner.person, project, hash],
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    // The first 2,000 are the small ones of `world`: made as large as the others.
+    world
+        .store
+        .transaction(Time::now(), |tx| {
+            for (n, entry) in world.entries.iter().enumerate() {
+                let mut bytes = format!("made-up minutes, grown {n} ").into_bytes();
+                bytes.resize(100_000, b'x');
+                let hash = FileHash::of(&bytes);
+                fs::write(data.join("files").join(hash.to_string()), bytes)?;
+                tx.db.execute("UPDATE shared_meeting SET file_hash = ?2 WHERE id = ?1", rusqlite::params![entry, hash])?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    let server = ServedBy { name: "Orbis", version: "measure" };
+    let start = Instant::now();
+    let done = Operator::open(&data).unwrap().export_all(Time::now(), &server, &world.root.0.join("export")).unwrap();
+    println!("{} meetings of {} projects exported in {:?}", done.meetings, done.projects, start.elapsed());
+}
