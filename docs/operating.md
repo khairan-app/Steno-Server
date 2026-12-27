@@ -109,6 +109,12 @@ groups as the one of a sign-in does: a provider that leaves them out then takes 
 at the first question. An identity token that does not pass renews nothing and the log says why
 (`directory_not_asked`): after a day of it, sign-ins end.
 
+**What a person sees when they sign in from the app**: after the provider, a page of this server asks
+them to let Khairan on their computer sign in as them, with their name as the provider gives it
+(`name`). Nothing is given until they press « Autoriser ». A proxy in front of the server must let
+`GET` and `POST /oauth/consent` through, with their cookies and the `Origin` and `Sec-Fetch-Site`
+headers as the browser sent them.
+
 ## Check what you download
 
 From the first release on, each one holds an archive per architecture, `SHA256SUMS` and its
@@ -454,8 +460,8 @@ title or a token. The server keeps no log file: keeping and rotating them is you
 | `sign_in_not_started`, `sign_in_not_completed` | `why`: the provider could not be read or reached, refused, or what it sent did not pass. Check the registration (section 1), the authorities (section 3), and `identity_provider.other_hosts` |
 | `directory_not_asked` | `why`: the provider did not renew a sign-in (unreachable, refused, or a token that did not pass). One person: they left or lost access. Everybody: check the provider, its keys and the client secret, within the day |
 | `sign_in_ended` | The provider's refusal, or its silence for a day, ended a device or a browser's session |
-| `sign_in_refused` | Somebody came back from the provider to a sign-in their browser did not start, or too late |
-| `limit_reached` | Somebody, or a script, went past `limit` (one line a window): `person` or `device` says who. One person often: look at their computers. `sign_in_starts` from a whole company: the proxy is not declared |
+| `sign_in_refused` | Somebody came back from the provider to a sign-in their browser did not start, or too late; or pressed on a page already answered, left more than five minutes, or that was not this server's |
+| `limit_reached` | Somebody, or a script, went past `limit` (one line a window): `person` or `device` says who. One person often: look at their computers. `sign_in_starts` from a whole company: the proxy is not declared. `sign_ins`: one person signed in more than 10 times in a minute or 100 in a day, which a script does |
 | `forwarded_address_ignored` | A proxy that is not in `reverse_proxy.addresses` sent `X-Forwarded-For`. Put its address there; until then everybody behind it shares one sign-in limit |
 | `database_updated` | An update changed the schema (section 6) |
 | `update_copy_removed` | 30 days passed since an update |

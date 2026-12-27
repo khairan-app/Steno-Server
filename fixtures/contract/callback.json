@@ -1,5 +1,5 @@
 {
-  "about": "The provider sends the browser back: the app gets its code.",
+  "about": "The person let the app sign in, on the server's page: the app gets its code.",
   "answer": {
     "body": null,
     "headers": {
@@ -8,10 +8,17 @@
     "status": 303
   },
   "request": {
-    "headers": {
-      "cookie": "__Host-khairan-sign-in={browser_cookie}"
+    "body": {
+      "answer": "allow",
+      "request": "{consent}"
     },
-    "method": "GET",
-    "path": "/oauth/callback?code={provider_code}&state={provider_state}"
+    "headers": {
+      "content-type": "application/x-www-form-urlencoded",
+      "cookie": "__Host-khairan-consent={consent_cookie}",
+      "origin": "https://khairan.orbis.example",
+      "sec-fetch-site": "same-origin"
+    },
+    "method": "POST",
+    "path": "/oauth/consent"
   }
 }

@@ -5,7 +5,10 @@
 //! Everything a request holds is untrusted. A client or a redirect address that is not the app's is
 //! never redirected to. The log gets causes, never a code, a state, a token, a cookie or a person.
 
+mod consent;
 pub(crate) mod waiting;
+
+use consent::{CONSENT_PATH, CONSENT_STYLE_PATH};
 
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -31,10 +34,10 @@ use crate::config::Secret;
 use crate::data::Data;
 use crate::directory::{Directory, FOR_A_DEVICE};
 use crate::http::{Line, Log, Peer};
-use crate::limits::{self, Allowance, Over, Reached};
+use crate::limits::{self, Allowance, Over, Reached, Subject};
 use crate::metrics::SignInRefused;
 use crate::sign_in::{CALLBACK_PATH, Failure, Identity, Provider, Return, Trip, encoded, random, same};
-use waiting::{Codes, Presented, Rate, Trips, client, declared};
+use waiting::{Codes, Consents, Presented, Rate, Trips, client, declared};
 
 /// The one client there is: the app, which holds no secret.
 const APP: &str = "khairan-app";
@@ -91,6 +94,7 @@ struct Grant {
 
 struct Waiting {
     trips: Trips<Pending>,
+    consents: Consents<consent::Asking>,
     codes: Codes<Grant, Id>,
     starts: Rate,
     wrong: Rate,
@@ -103,11 +107,14 @@ struct Server {
     log: Log,
     clock: Clock,
     company: String,
+    /// The server's public address: the origin its own forms come from.
+    origin: String,
     proxies: Vec<IpAddr>,
     /// Whether the log was told of a forwarded address from somewhere that is no declared proxy.
     told_of_forwarder: AtomicBool,
     groups_administer: bool,
     refreshes: Allowance,
+    sign_ins: Allowance<Subject>,
     lifetime: Duration,
     waiting: Mutex<Waiting>,
 }
@@ -130,7 +137,7 @@ impl Server {
     }
 }
 
-/// The four routes under `/oauth` and the browser's `/sign-in`. Add them before [`crate::http::guard`], and serve them with
+/// The routes under `/oauth` and the browser's `/sign-in`. Add them before [`crate::http::guard`], and serve them with
 /// [`crate::http::serve`], which says where each request comes from.
 pub fn router(config: &Config, provider: Provider, data: Data, log: Log, clock: Clock) -> SignInDoor {
     let provider = Arc::new(provider);
@@ -142,13 +149,16 @@ pub fn router(config: &Config, provider: Provider, data: Data, log: Log, clock: 
         log,
         clock,
         company: escaped(&config.name),
+        origin: config.public_url.clone(),
         proxies: config.proxy_addresses.clone(),
         told_of_forwarder: AtomicBool::new(false),
         groups_administer: config.admin_group.is_some(),
         lifetime: Duration::from_secs(u64::from(config.sign_in_days) * 24 * 3600),
         refreshes: limits::refreshes(),
+        sign_ins: limits::sign_ins(),
         waiting: Mutex::new(Waiting {
             trips: Trips::default(),
+            consents: Consents::default(),
             codes: Codes::default(),
             starts: Rate::new(STARTS),
             wrong: Rate::new(WRONG),
@@ -158,6 +168,8 @@ pub fn router(config: &Config, provider: Provider, data: Data, log: Log, clock: 
         .route("/oauth/authorize", get(authorize))
         .route("/sign-in", get(browser_sign_in))
         .route(CALLBACK_PATH, get(callback))
+        .route(CONSENT_PATH, get(consent::show).post(consent::answer))
+        .route(CONSENT_STYLE_PATH, get(consent::style))
         .route("/oauth/token", post(token))
         .route("/oauth/revoke", post(revoke))
         .with_state(Arc::new(server));
@@ -356,49 +368,10 @@ async fn callback(State(server): State<Arc<Server>>, headers: HeaderMap, RawQuer
     let identity = server.provider.finish(trip, returned, now).await;
     let forget = (header::SET_COOKIE, format!("{COOKIE}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax"));
     let answer = match journey {
-        Journey::App(app) => back_to_app(&server, identity, app, now).await,
+        Journey::App(app) => consent::ask(&server, &headers, identity, app, now).await,
         Journey::Browser { to } => into_session(&server, &headers, identity, to, now).await,
     };
     (AppendHeaders([forget]), answer).into_response()
-}
-
-/// The end of the app's trip: a code, or why there is none.
-async fn back_to_app(server: &Server, identity: Result<Identity, Failure>, app: Asked, now: SystemTime) -> Response {
-    match identity.and_then(|identity| Ok((identity, random()?))) {
-        Ok((mut identity, code)) => {
-            let said = std::mem::take(&mut identity.groups);
-            let groups = match server.data.run(move |store| store.chosen_among(said)).await {
-                Ok(groups) => groups,
-                // Not "in no group", which would take the person's roles away: no sign-in.
-                Err(why) => {
-                    let mut back = redirect(&app.redirect_uri, &[("error", "temporarily_unavailable"), ("state", &app.state)]);
-                    back.extensions_mut().insert(kind_of(&why));
-                    return back;
-                }
-            };
-            let owner = format!("{}\0{}", identity.issuer, identity.subject);
-            let grant = Grant {
-                issuer: identity.issuer,
-                subject: identity.subject,
-                name: identity.name,
-                email: identity.email.map(|email| email.address),
-                administrator: identity.may_administer_server,
-                creator: identity.in_creator_group,
-                groups,
-                provider_token: identity.refresh_token,
-                redirect_uri: app.redirect_uri.clone(),
-                challenge: app.challenge,
-            };
-            server.waiting().codes.keep(sha256(&code), owner, now, grant);
-            redirect(&app.redirect_uri, &[("code", &code), ("state", &app.state)])
-        }
-        Err(why) => {
-            (server.log)(Line::warn("sign_in_not_completed").said("why", why.for_log()));
-            let error = if why.is_temporary() { "temporarily_unavailable" } else { "access_denied" };
-            let back = redirect(&app.redirect_uri, &[("error", error), ("state", &app.state)]);
-            if why.is_temporary() { back } else { refused_sign_in(back) }
-        }
-    }
 }
 
 /// The end of a browser's trip: a new session, and the path it asked for.
@@ -414,6 +387,17 @@ async fn into_session(server: &Server, headers: &HeaderMap, identity: Result<Ide
             };
         }
     };
+    let person = match known(server, &identity.issuer, &identity.subject).await {
+        Ok(known) => known.map(|(person, _)| person),
+        Err(why) => {
+            let mut response = nowhere(StatusCode::INTERNAL_SERVER_ERROR);
+            response.extensions_mut().insert(kind_of(&why));
+            return response;
+        }
+    };
+    if let Err(over) = count_sign_in(server, &identity.issuer, &identity.subject, person, now) {
+        return over.on(too_many(&server.company, headers, over.wait));
+    }
     // The session the browser brought, if any, ends: there is one for each sign-in.
     let brought: Vec<String> = cookies(headers, SESSION_COOKIE).map(str::to_owned).collect();
     let groups_administer = server.groups_administer;
@@ -460,6 +444,20 @@ async fn into_session(server: &Server, headers: &HeaderMap, identity: Result<Ide
             response
         }
     }
+}
+
+/// Who the provider vouched for, if this server knows them, and whether their account is closed.
+async fn known(server: &Server, issuer: &str, subject: &str) -> Result<Option<(Id, bool)>, Error> {
+    let (issuer, subject) = (issuer.to_owned(), subject.to_owned());
+    server.data.run(move |store| store.known_person(&issuer, &subject)).await
+}
+
+/// Counts a completed sign-in within the person's share. `person` is who the log names past it.
+fn count_sign_in(server: &Server, issuer: &str, subject: &str, person: Option<Id>, now: SystemTime) -> Result<(), Over> {
+    server.sign_ins.take(Subject(sha256(&format!("{issuer}\0{subject}"))), now).map_err(|mut over| {
+        over.reached.by = person.map(|person| ("person", person));
+        over
+    })
 }
 
 /// A form body, as the token and revocation endpoints take it.
@@ -678,15 +676,34 @@ fn prefers_french(headers: &HeaderMap) -> bool {
     best.1
 }
 
-/// The one page of the server's own a person can see here. No script, no style, nothing loaded.
-fn page(company: &str, headers: &HeaderMap, status: StatusCode) -> Response {
-    let (language, title, before, after) = match prefers_french(headers) {
-        true => ("fr", "La connexion n'a pas abouti", "La connexion à", "n'a pas abouti. Revenez dans Khairan et réessayez."),
-        false => ("en", "Signing in did not work", "Signing in to", "did not work. Go back to Khairan and try again."),
-    };
-    let body = format!(
-        "<!doctype html>\n<html lang=\"{language}\">\n<meta charset=\"utf-8\">\n<title>{title}</title>\n\
-         <h1>{title}</h1>\n<p>{before} {company} {after}</p>\n</html>\n"
+/// A page of the server's own, for a person: no script, nothing from outside. `head` adds to the
+/// head, and `body` is markup whose every name from outside is already [`escaped`].
+fn document(headers: &HeaderMap, status: StatusCode, title: &str, head: &str, body: &str) -> Response {
+    let language = if prefers_french(headers) { "fr" } else { "en" };
+    let html = format!(
+        "<!doctype html>\n<html lang=\"{language}\">\n<meta charset=\"utf-8\">\n\
+         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
+         <meta name=\"color-scheme\" content=\"light dark\">\n<title>{title}</title>\n{head}\
+         <main>\n<h1>{title}</h1>\n{body}</main>\n</html>\n"
     );
-    (status, [(header::CONTENT_TYPE, "text/html; charset=utf-8")], body).into_response()
+    (status, [(header::CONTENT_TYPE, "text/html; charset=utf-8")], html).into_response()
+}
+
+/// A sign-in that did not happen.
+fn page(company: &str, headers: &HeaderMap, status: StatusCode) -> Response {
+    let (title, before, after) = match prefers_french(headers) {
+        true => ("La connexion n'a pas abouti", "La connexion à", "n'a pas abouti. Revenez dans Khairan et réessayez."),
+        false => ("Signing in did not work", "Signing in to", "did not work. Go back to Khairan and try again."),
+    };
+    document(headers, status, title, "", &format!("<p>{before} {company} {after}</p>\n"))
+}
+
+/// The person signed in too often, and waits `wait` seconds.
+fn too_many(company: &str, headers: &HeaderMap, wait: u64) -> Response {
+    let minutes = wait.div_ceil(60);
+    let (title, said) = match prefers_french(headers) {
+        true => ("Trop de connexions", format!("Votre compte s'est connecté trop souvent à {company}. Réessayez dans {minutes} min.")),
+        false => ("Too many sign-ins", format!("Your account signed in to {company} too often. Try again in {minutes} min.")),
+    };
+    document(headers, StatusCode::TOO_MANY_REQUESTS, title, "", &format!("<p>{said}</p>\n"))
 }

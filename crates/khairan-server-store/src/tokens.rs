@@ -229,6 +229,9 @@ fn token_hash(token: &str) -> [u8; 32] {
     Sha256::digest(token.as_bytes()).into()
 }
 
+/// Somebody whose name was erased has no issuer, and a digest for subject.
+const PERSON_OF: &str = "SELECT id, closed_at FROM person WHERE (issuer = ?1 AND subject = ?2) OR (issuer = '' AND subject = ?3)";
+
 impl Store {
     /// Records a sign-in the identity provider vouched for: the person, a new device, and its
     /// tokens. The refresh token and those that replace it stop `lifetime` after this moment.
@@ -253,6 +256,16 @@ impl Store {
                 tx.make_room_for_device(person, device)?;
                 Ok((person, tokens))
             })
+        })
+    }
+
+    /// The person a sign-in of the provider's would be, when this server knows them, and whether
+    /// their account is closed. It opens nothing and writes nothing.
+    pub fn known_person(&self, issuer: &str, subject: &str) -> Result<Option<(Id, bool)>, Error> {
+        let digest = self.key.former_member(issuer, subject)?;
+        self.read(|db| {
+            let known = db.query_row(PERSON_OF, [issuer, subject, &digest], |r| Ok((r.get(0)?, r.get::<_, Option<Time>>(1)?.is_some())));
+            Ok(known.optional()?)
         })
     }
 
@@ -407,11 +420,9 @@ fn standing(db: &Connection, server_id: Id, device: Id, hash: &[u8; 32], now: Ti
 impl Tx<'_> {
     /// Makes or updates the person who signed in. Run inside a change.
     pub(crate) fn person_signed_in(&self, who: &SignIn<'_>, interface: Interface) -> Result<Id, Error> {
-        // Somebody whose name was erased has no issuer, and a digest for subject.
-        let sql = "SELECT id, closed_at FROM person WHERE (issuer = ?1 AND subject = ?2) OR (issuer = '' AND subject = ?3)";
         let digest = self.store.key.former_member(who.issuer, who.subject)?;
         let known: Option<(Id, Option<Time>)> =
-            self.db.query_row(sql, [who.issuer, who.subject, &digest], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+            self.db.query_row(PERSON_OF, [who.issuer, who.subject, &digest], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
         let (name, email) = (one_line(who.name), who.email.map(one_line));
         let person = match known {
             Some((_, Some(_))) => return Err(Error::AccountClosed),

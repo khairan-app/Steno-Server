@@ -71,6 +71,8 @@ nothing holds it yet.
 ### Who can read what
 
 - People sign in through the company's identity provider. The server keeps no passwords.
+- Before the app gets anything, a page of the server asks the person whether Khairan on their computer
+  may sign in as them. One person signs in ten times a minute and a hundred times a day at most.
 - A browser's session ends after two hours without a request and twelve in any case. Give the server
   a host name of its own: another service on the same name, on another port, could replace the cookie.
 - While somebody uses the server, it asks the provider about them again every 15 minutes: one who was
@@ -183,9 +185,10 @@ The residual risks, in one place. Nothing in the server prevents these.
   project's owners see it; signing in as someone else shows only in the provider's own log.
 - When the provider cannot be reached, or gave nothing to ask with, somebody it removed goes on
   reading for a day at most. Signing out of the server does not sign out of the provider.
-- A program that runs as a person on their computer can start the app's sign-in through the session
-  their browser has at the provider, and get a token of theirs: the server asks no consent of its own.
-  The computer then shows in the person's list, and the sign-in in the log.
+- The server asks the person before it lets the app sign in, but cannot tell the Khairan app from
+  another program of their computer: whoever presses « Autoriser » on a request they did not make gives
+  that program a token of theirs, and a program that runs as them can drive their browser or take what
+  the app keeps. The computer then shows in the person's list, and the sign-in in the log.
 - Whoever sees the address a sign-in returns to can spend its code first and make it fail; they get
   nothing from it.
 - Cookies do not separate ports: a hostile service on the same host name can replace the session.
@@ -196,8 +199,7 @@ The residual risks, in one place. Nothing in the server prevents these.
 - `backup` takes all there is and writes no event in the log; `export-all` writes one.
 - A backup holds every shared meeting.
 - Connections held from one machine are not bounded, and requests to the app's or the pages' routes with a credential that opens nothing
-  are not counted for anybody. A person's sign-ins are counted by their address only, and each one
-  writes to the log.
+  are not counted for anybody.
 - The time the server takes to refuse has not been measured: it may tell two refusals apart.
 - The project cannot tell a company that its version has a known vulnerability: the operator watches
   for it.

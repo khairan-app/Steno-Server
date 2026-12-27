@@ -14,6 +14,10 @@ const MOST_TRIPS: usize = 8192;
 const TRIPS_OF_ONE: usize = 2048;
 const MOST_CODES: usize = 1024;
 const CODES_OF_ONE: usize = 5;
+/// As long as the app waits for the browser to come back.
+pub(super) const CONSENT_LASTS: Duration = Duration::from_secs(5 * 60);
+const MOST_CONSENTS: usize = 1024;
+const CONSENTS_OF_ONE: usize = 5;
 const MOST_RATED: usize = 10_000;
 
 /// Whether something made at `since` is still good. A clock that went back says no.
@@ -169,6 +173,57 @@ impl<G, D: Copy> Codes<G, D> {
     #[cfg(test)]
     fn len(&self) -> usize {
         self.codes.len()
+    }
+}
+
+struct Consent<T> {
+    owner: String,
+    since: SystemTime,
+    number: u64,
+    what: T,
+}
+
+/// The sign-ins that wait for the person's press, by the SHA-256 of the value their form holds.
+pub(super) struct Consents<T> {
+    waiting: HashMap<[u8; 32], Consent<T>>,
+    arrived: u64,
+}
+
+impl<T> Default for Consents<T> {
+    fn default() -> Self {
+        Self { waiting: HashMap::new(), arrived: 0 }
+    }
+}
+
+impl<T> Consents<T> {
+    /// When there is no room, the oldest of this person goes if they have their share already,
+    /// otherwise the oldest of all.
+    pub(super) fn keep(&mut self, hash: [u8; 32], owner: String, now: SystemTime, what: T) {
+        self.waiting.retain(|_, c| fresh(c.since, now, CONSENT_LASTS));
+        let theirs = self.waiting.values().filter(|c| c.owner == owner).count();
+        let full = theirs >= CONSENTS_OF_ONE;
+        if full || self.waiting.len() >= MOST_CONSENTS {
+            let among = self.waiting.iter().filter(|(_, c)| !full || c.owner == owner);
+            if let Some(oldest) = among.min_by_key(|(_, c)| c.number).map(|(hash, _)| *hash) {
+                self.waiting.remove(&oldest);
+            }
+        }
+        self.arrived += 1;
+        self.waiting.insert(hash, Consent { owner, since: now, number: self.arrived, what });
+    }
+
+    /// What waits under this value, if it is still good.
+    pub(super) fn show(&self, hash: &[u8; 32], now: SystemTime) -> Option<&T> {
+        self.waiting.get(hash).filter(|c| fresh(c.since, now, CONSENT_LASTS)).map(|c| &c.what)
+    }
+
+    /// Takes what waits under this value, if it is still good and `may` says it is the caller's.
+    /// Refused, it stays for whoever it belongs to.
+    pub(super) fn take(&mut self, hash: &[u8; 32], now: SystemTime, may: impl FnOnce(&T) -> bool) -> Option<T> {
+        if !self.show(hash, now).is_some_and(may) {
+            return None;
+        }
+        self.waiting.remove(hash).map(|c| c.what)
     }
 }
 
@@ -342,6 +397,29 @@ mod tests {
         }
         assert_eq!(codes.len(), 1 + CODES_OF_ONE);
         assert!(matches!(codes.present(&[200; 32], at(0)), Presented::Fresh(0)));
+    }
+
+    #[test]
+    fn a_consent_waits_five_minutes_and_is_taken_once_by_who_may() {
+        let mut consents = Consents::default();
+        consents.keep([1; 32], "lea".into(), at(0), 'x');
+        assert_eq!(consents.take(&[1; 32], at(1), |_| false), None, "refused, and still there");
+        assert_eq!(consents.show(&[1; 32], at(299)), Some(&'x'));
+        assert_eq!(consents.take(&[1; 32], at(299), |_| true), Some('x'));
+        assert_eq!(consents.take(&[1; 32], at(299), |_| true), None);
+        consents.keep([2; 32], "lea".into(), at(0), 'y');
+        assert_eq!(consents.take(&[2; 32], at(300), |_| true), None);
+    }
+
+    #[test]
+    fn one_person_cannot_push_out_the_consents_of_the_others() {
+        let mut consents = Consents::default();
+        consents.keep([200; 32], "lea".into(), at(0), 0);
+        for n in 0..100 {
+            consents.keep([n; 32], "max".into(), at(0), 1);
+        }
+        assert_eq!(consents.waiting.len(), 1 + CONSENTS_OF_ONE);
+        assert_eq!(consents.take(&[200; 32], at(0), |_| true), Some(0));
     }
 
     #[test]
