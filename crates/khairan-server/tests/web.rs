@@ -184,10 +184,13 @@ async fn only_a_path_of_this_server_is_followed_after_a_sign_in() {
         &long,
     ];
     for to in elsewhere {
+        // Past the person's share of sign-ins a minute: each in a minute of its own.
+        world.pass(60);
         let back = world.web_trip(to, &[]).await;
         assert_eq!((back.status, back.header("location")), (303, Some("/")), "{to:.40}");
     }
     // Twice is no answer either.
+    world.pass(60);
     let started = world.get("/sign-in?to=%2Fa&to=%2Fb", &[]).await;
     let callback = world.through_provider(&started).await;
     let back = world.get(&callback, &[("Cookie", started.cookie().unwrap())]).await;
@@ -200,7 +203,7 @@ async fn a_browsers_trip_and_an_apps_never_mix() {
     // The app's trip ends in a code and no session, whatever the browser holds.
     let started = world.authorize(&[]).await;
     let callback = world.through_provider(&started).await;
-    let back = world.get(&callback, &[("Cookie", started.cookie().unwrap())]).await;
+    let back = world.finish(&callback, &[("Cookie", started.cookie().unwrap())]).await;
     assert!(back.sent("code").is_some());
     assert_eq!(back.set_cookie(SESSION), None);
     // A browser's ends in a session and no code.

@@ -370,10 +370,7 @@ async fn the_sign_in(fixtures: &mut Fixtures) {
     let plain = changed(asked(), "code_challenge_method", "plain");
     fixtures.case(&world, "authorize-invalid-request", about, authorize(&plain), &[], &[]).await;
 
-    for (name, about, refused) in [
-        ("callback", "The provider sends the browser back: the app gets its code.", false),
-        ("callback-access-denied", "The provider refused the person: the app is told, and gets no code.", true),
-    ] {
+    for (name, refused) in [("callback", false), ("callback-access-denied", true)] {
         let started = world.authorize(&[]).await;
         let mut target = world.through_provider(&started).await;
         let parameter = |target: &str, name: &str| {
@@ -386,11 +383,24 @@ async fn the_sign_in(fixtures: &mut Fixtures) {
         }
         let cookie = started.cookie().unwrap();
         let value = cookie.split_once('=').unwrap().1;
-        let mut values = vec![("provider_state", state.as_str()), ("browser_cookie", value)];
-        if !refused {
-            values.push(("provider_code", &code));
+        if refused {
+            let about = "The provider refused the person: the app is told, and gets no code.";
+            let values = [("provider_state", state.as_str()), ("browser_cookie", value)];
+            let ask = request("GET", target).header("cookie", cookie);
+            fixtures.case(&world, name, about, ask, &values, &[("code", "sent:code")]).await;
+            continue;
         }
-        let ask = request("GET", target.clone()).header("cookie", cookie);
+        assert_ne!(code, "");
+        // The provider vouched for the person: the server's own page asks them, and the app gets its
+        // code from their press.
+        let asked = Consent::of(&world.get(&target, &[("Cookie", cookie)]).await);
+        let about = "The person let the app sign in, on the server's page: the app gets its code.";
+        let values = [("consent", asked.request.as_str()), ("consent_cookie", asked.cookie.split_once('=').unwrap().1)];
+        let ask = request("POST", "/oauth/consent")
+            .header("cookie", asked.cookie.clone())
+            .header("origin", ORIGIN)
+            .header("sec-fetch-site", "same-origin")
+            .form(&[("request", &asked.request), ("answer", "allow")]);
         fixtures.case(&world, name, about, ask, &values, &[("code", "sent:code")]).await;
     }
 }
@@ -690,7 +700,9 @@ fn app_routes() -> Vec<(&'static str, String)> {
             None => constant(path),
         };
         // `/sign-in` and `/web` are the pages' door.
-        if !path.starts_with("/api/v1") && !path.starts_with("/oauth") {
+        // And the consent page, with its style, is the person's browser's, not the app's.
+        let the_browsers = ["/oauth/consent", "/oauth/consent.css"].contains(&path);
+        if !path.starts_with("/api/v1") && !path.starts_with("/oauth") || the_browsers {
             continue;
         }
         let methods = format!(" {}", methods.trim_start());

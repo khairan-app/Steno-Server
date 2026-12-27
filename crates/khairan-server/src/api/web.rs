@@ -280,17 +280,21 @@ fn from_our_own_page(headers: &HeaderMap, origin: &str, csrf: &Csrf) -> bool {
     token && (site.is_some() || from.is_some()) && site.is_none_or(|site| site == "same-origin") && from.is_none_or(|from| from == origin)
 }
 
-/// The same for a form, whose token is its `csrf` field: a form sets no header. And since these
-/// pages send no referrer, a browser says `Origin: null` with their forms: `Sec-Fetch-Site` is then
-/// what says where it comes from. Gives the request back with its body.
-async fn from_our_own_form(request: Request, origin: &str, csrf: &Csrf) -> Result<Request, Response> {
-    let headers = request.headers();
-    let (Ok(site), Ok(from)) = (only(headers, "sec-fetch-site"), only(headers, "origin")) else { return Err(csrf_refused()) };
-    let ours = match site {
+/// Whether the browser says that a form was sent by a page of this server. A page that sends no
+/// referrer makes it say `Origin: null`: `Sec-Fetch-Site` is then what says where it comes from.
+pub(crate) fn form_from_here(headers: &HeaderMap, origin: &str) -> bool {
+    let (Ok(site), Ok(from)) = (only(headers, "sec-fetch-site"), only(headers, "origin")) else { return false };
+    match site {
         Some(site) => site == "same-origin" && from.is_none_or(|from| from == origin || from == "null"),
         None => from == Some(origin),
-    };
-    if !ours || !is_content(headers, "application/x-www-form-urlencoded") {
+    }
+}
+
+/// The same for a form, whose token is its `csrf` field: a form sets no header. Gives the request
+/// back with its body.
+async fn from_our_own_form(request: Request, origin: &str, csrf: &Csrf) -> Result<Request, Response> {
+    let headers = request.headers();
+    if !form_from_here(headers, origin) || !is_content(headers, "application/x-www-form-urlencoded") {
         return Err(csrf_refused());
     }
     let (parts, body) = request.into_parts();

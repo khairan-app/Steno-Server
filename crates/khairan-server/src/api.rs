@@ -42,7 +42,7 @@ const CHUNK: usize = 64 * 1024;
 
 mod web;
 
-pub(crate) use web::SESSION_COOKIE;
+pub(crate) use web::{SESSION_COOKIE, form_from_here};
 
 struct Api {
     everyone_creates_projects: bool,

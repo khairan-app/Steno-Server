@@ -216,10 +216,12 @@ fn routes() -> Vec<String> {
                 Some(literal) => literal.trim_end_matches('"').to_owned(),
                 None => {
                     let declared = format!("const {named}: &str = \"");
-                    let at = [include_str!("../src/api/web.rs"), include_str!("../src/oauth.rs"), include_str!("../src/sign_in.rs")]
-                        .iter()
-                        .find_map(|s| s.split_once(&declared))
-                        .unwrap_or_else(|| panic!("{named}"));
+                    let consent = include_str!("../src/oauth/consent.rs");
+                    let at =
+                        [include_str!("../src/api/web.rs"), include_str!("../src/oauth.rs"), consent, include_str!("../src/sign_in.rs")]
+                            .iter()
+                            .find_map(|s| s.split_once(&declared))
+                            .unwrap_or_else(|| panic!("{named}"));
                     at.1.split('"').next().unwrap().to_owned()
                 }
             };

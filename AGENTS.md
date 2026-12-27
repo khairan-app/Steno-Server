@@ -205,7 +205,8 @@ Do not settle these in code, in a pull request or in documentation. Write them u
   layer leaves; it never reads `Authorization` or a cookie itself. A new page route goes in
   `api::web::routes`; never make one door accept the other's credential.
 - One change is made by a form and not by a script, the download of the audit log: its CSRF token is
-  a field, checked by the same layer. Add no other.
+  a field, checked by the same layer. Add no other. (The page that lets the app sign in belongs to the
+  sign-in, under `/oauth`, not to this door: `oauth/consent.rs` checks its form itself.)
 - A `GET` under `/web/api` changes nothing: the layer asks for the CSRF token on the other methods
   only. Errors become a status and a code in one place (`api::Refusal`, wrapped by `api::web`).
 - A router that asks for neither goes into `api::app` as its `sign_in` argument, under both layers:

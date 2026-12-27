@@ -59,7 +59,7 @@ pub(crate) struct Allowance<K = Id> {
     rates: Mutex<Vec<Rate<K>>>,
 }
 
-impl<K: Copy + Eq + Hash + Into<Id>> Allowance<K> {
+impl<K: Copy + Eq + Hash + Into<Option<Id>>> Allowance<K> {
     /// Each window holds its own count: all of them must have room.
     pub(crate) fn new(name: &'static str, who: &'static str, windows: &[(Duration, u32)]) -> Self {
         let rates = windows.iter().map(|&(window, most)| Rate::per(window, most)).collect();
@@ -85,7 +85,7 @@ impl<K: Copy + Eq + Hash + Into<Id>> Allowance<K> {
         let full = rates.iter_mut().filter_map(|rate| rate.over(key, now).map(|wait| (wait, rate))).max_by_key(|(wait, _)| *wait);
         match full {
             Some((wait, rate)) => {
-                let reached = Reached { limit: self.name, first: rate.tell(key), by: Some((self.who, key.into())) };
+                let reached = Reached { limit: self.name, first: rate.tell(key), by: key.into().map(|id| (self.who, id)) };
                 Err(Over { reached, wait })
             }
             None => Ok(()),
@@ -111,6 +111,24 @@ pub(crate) struct Limited {
     pub(crate) syncs: Allowance,
     /// Each file read is an event written.
     pub(crate) files: Allowance,
+}
+
+/// A person at the identity provider, before this server may know them: the SHA-256 of who they
+/// are there. It names nobody in the log: whoever refuses them says which person it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct Subject(pub(crate) [u8; 32]);
+
+impl From<Subject> for Option<Id> {
+    fn from(_: Subject) -> Self {
+        None
+    }
+}
+
+/// Completed sign-ins of one person, the app's and the browser's together: each writes to the disk
+/// and to the audit log. Only one the provider accepted for them is counted, so nobody else can use
+/// up their share.
+pub(crate) fn sign_ins() -> Allowance<Subject> {
+    Allowance::new("sign_ins", "person", &[(MINUTE, 10), (DAY, 100)])
 }
 
 /// A rotation of tokens is a write: ten a minute, where the app makes one in a quarter of an hour.
