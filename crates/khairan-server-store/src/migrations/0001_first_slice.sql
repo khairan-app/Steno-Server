@@ -22,6 +22,8 @@ CREATE TABLE person (
     -- When they said they had read, in a browser, what the server keeps and shows. Asked once a
     -- person, not once a browser.
     notice_read_at INTEGER,
+    -- When the identity provider last said which groups they are in, at a sign-in or when asked.
+    groups_at INTEGER,
     UNIQUE (issuer, subject)
 ) STRICT;
 
@@ -133,10 +135,12 @@ CREATE INDEX group_grant_group ON group_grant (group_id);
 -- several: the highest is theirs. Whatever asks who is in a project reads this, never one of the two
 -- tables alone. It groups nothing, so that a query's filter reaches the tables' indexes.
 CREATE VIEW project_role AS
-SELECT project_id, person_id, CASE role WHEN 'owner' THEN 3 WHEN 'contributor' THEN 2 ELSE 1 END AS rank
+SELECT project_id, person_id, CASE role WHEN 'owner' THEN 3 WHEN 'contributor' THEN 2 ELSE 1 END AS rank,
+    NULL AS group_id, granted_by, granted_at, by_administrator, ends_at
 FROM project_grant
 UNION ALL
-SELECT g.project_id, m.person_id, CASE g.role WHEN 'owner' THEN 3 WHEN 'contributor' THEN 2 ELSE 1 END
+SELECT g.project_id, m.person_id, CASE g.role WHEN 'owner' THEN 3 WHEN 'contributor' THEN 2 ELSE 1 END,
+    g.group_id, g.granted_by, g.granted_at, g.by_administrator, NULL
 FROM group_grant g JOIN group_member m ON m.group_id = g.group_id;
 
 -- `id` is the contract's entry. No title: it is only needed by the search index, which comes later.

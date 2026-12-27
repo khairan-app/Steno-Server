@@ -1,4 +1,5 @@
 <script lang="ts">
+  import MemberReasons from '../components/MemberReasons.svelte';
   import { untrack } from 'svelte';
   import DeleteProject from '../components/DeleteProject.svelte';
   import Dialog from '../components/Dialog.svelte';
@@ -61,6 +62,8 @@
   const PAGE = 100;
   let typed = $state('');
   let shown = $state(PAGE);
+  /** The members whose reasons are open. */
+  let opened = $state<Record<string, boolean>>({});
   const many = $derived((project.data?.members.length ?? 0) > PAGE);
   // Those whose role ends soon come first: they are the ones to decide about.
   const sorted = $derived([...(project.data?.members ?? [])].sort((a, b) => Number(endsSoon(b.ends_at)) - Number(endsSoon(a.ends_at))));
@@ -269,6 +272,10 @@
             {#if data.may_manage || member.id === myId}
               <div class="does">
                 {#if data.may_manage}
+                  <!-- A role given by name alone is said whole on the line above. -->
+                  {#if member.through.length}
+                    <button type="button" class="btn sm" aria-label={t('Pourquoi {name} a accès', { name: member.name })} aria-expanded={!!opened[member.id]} onclick={() => (opened[member.id] = !opened[member.id])}>{t('Pourquoi ?')}</button>
+                  {/if}
                   <button type="button" class="btn sm" aria-label={t('Modifier le rôle de {name}', { name: member.name })} onclick={() => ask({ what: 'role', member })}>{t('Modifier le rôle')}</button>
                 {/if}
                 <!-- What only a group gives ends with the group's role, not by name. -->
@@ -278,6 +285,10 @@
                   <button type="button" class="btn sm danger" aria-label={t('Retirer {name}', { name: member.name })} onclick={() => ask({ what: 'remove', member })}>{t('Retirer')}</button>
                 {/if}
               </div>
+            {/if}
+            <!-- Read again when the line changes: what was open would say the old reasons. -->
+            {#if data.may_manage && member.through.length && opened[member.id]}
+              {#key member}<MemberReasons path="{base}/members/{member.id}/why" self={member.id === myId} />{/key}
             {/if}
           </li>
         {/each}

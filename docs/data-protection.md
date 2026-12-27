@@ -18,7 +18,7 @@ host, or with a backup, can read all of it**, meetings included: encrypting the 
 
 | Data | What exactly | Who sees it through the server | How long | How it goes |
 |---|---|---|---|---|
-| People | For each person who signed in once: the name and e-mail address the identity provider gave, updated at each sign-in; the provider's address and the person's id there; whether they administer or may create projects; when their account was closed | Administrators see the name, address, role and projects of everybody. Members of a project see each other's names. An owner or administrator adding somebody to a project finds them by name or address | **For ever**: nothing deletes a person | Not built |
+| People | For each person who signed in once: the name and e-mail address the identity provider gave, updated at each sign-in; the provider's address and the person's id there; whether they administer or may create projects; when the directory last said which groups they are in; when their account was closed | Administrators see the name, address, role and projects of everybody. Members of a project see each other's names. An owner or administrator adding somebody to a project finds them by name or address | **For ever**: nothing deletes a person | Not built |
 | Devices and browser sign-ins | Per computer: « Khairan (macOS) » or « Khairan (Linux) », never the computer's name, when it first and last connected, when it was signed out. Per browser: when it signed in and was last used. For both, when the identity provider was last asked about the person and last answered. Only hashes of the keys that open them | The person, in « Mon compte ». Administrators can sign somebody's devices out, without a list of them | A browser's sign-in ends after 2 hours unused and 12 hours at most, and is removed at a later sign-in. A computer's record is kept as long as its person | Signing out, or closing the account. A computer's record stays |
 | The identity provider's refresh tokens | One for each computer and each browser signed in, when the provider gives one, encrypted with the key `directory.key` kept beside the database | Nobody through the server, which only sends it back to the provider. Whoever has the host has the key too | As long as its sign-in | Deleted with the device or the session. In no backup |
 | Projects and roles | A project's name, who created it and when; who has which role, given by whom and when, and until when if it was given an end; who subscribed to it | Its members; administrators | Until removed, or until the end it was given | Removing the person from the project; its end; deleting the project |
@@ -76,7 +76,7 @@ under « Mon compte »; it does not replace what Orbis has to tell them.
 | To find | Where |
 |---|---|
 | The person's record | The « Personnes » page of the administration, or `khairan-server admin list` |
-| Their projects and roles | Each project's page |
+| Their projects and roles, and why they have them | « Projets lisibles » on their line of « Personnes »; the person sees the same under « Mon compte » |
 | What they did | The « Journal » page, « Ses actions » on their line. The request is logged |
 | Every event that names them, done by them or about them | `khairan-server audit export`, or the download on the « Journal » page: search the file for their id |
 | Their devices and browsers | Only they see the list, under « Mon compte » |

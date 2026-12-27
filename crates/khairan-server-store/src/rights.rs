@@ -520,7 +520,7 @@ mod tests {
     /// [`forget_ended_roles`], as the export does. Anywhere else a role that ended would still stand.
     #[test]
     fn the_roles_are_read_only_where_the_past_ones_are_gone() {
-        const LOOKED_AT: [&str; 6] = ["backup.rs", "export.rs", "lifecycle.rs", "meetings.rs", "members.rs", "rights.rs"];
+        const LOOKED_AT: [&str; 7] = ["access.rs", "backup.rs", "export.rs", "lifecycle.rs", "meetings.rs", "members.rs", "rights.rs"];
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         for file in std::fs::read_dir(src).unwrap() {
             let file = file.unwrap().path();

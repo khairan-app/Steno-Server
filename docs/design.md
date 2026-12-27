@@ -666,9 +666,21 @@ Project roles (a person's role is the highest of their own grant and their group
     end has passed until the next transaction; and a server whose clock is set far ahead removes roles for
     good.
   - A test lists the places of the store that may name the tables of roles, and refuses a new one.
-- **Why a person reads a project** is shown (**accepted on 2026-12-27**, #129, to build): each role that opens
-  it, given to them or to a group they are in, by whom and when, read from what the rule itself reads. It
-  shows names, roles and dates, never a title or a text of a meeting.
+- **Why a person reads a project** is shown (**accepted on 2026-12-27**, #129): the role they have and each
+  thing that gives it, their own or that of a group they are in, by whom, when, until when, and whether an
+  administrator stepped in. It shows names, roles, groups and dates, never a title or a text of a meeting,
+  and only the groups an administrator chose, the only ones the server knows.
+  - The reasons are the rows of the view the authorization takes the highest of (`project_role`), so they
+    cannot say something else than what is decided. A closed account keeps its rows and opens nothing: it
+    is said.
+  - Where: « Pourquoi ? » on a line of a project's members, for its owners and for administrators, when a
+    group gives that member a role (a role given by name alone is said whole on the line); « Projets
+    lisibles » on « Personnes » of the administration; « Mon compte », for oneself. The last two say when the
+    directory last said which groups the person is in: nothing newer is known. Where no group was chosen,
+    they say nothing of groups.
+  - One person's list stops at 500 projects, and says so.
+  - Reading it writes no event, unlike everything one person did: an administrator reads nothing there that
+    the members of each project do not already say.
 - **The history of a project** is for its owners and for administrators: who was added, changed or
   removed, its renaming, archiving and reopening, and the meetings an owner removed, with who had shared
   them and never a title; by whom, as an owner or as an administrator, newest first. It is read from the

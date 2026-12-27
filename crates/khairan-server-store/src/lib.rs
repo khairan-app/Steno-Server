@@ -1,6 +1,7 @@
 //! Everything a Khairan company server keeps: the database, the shared files, the audit log, and
 //! who may read a project. It knows nothing of HTTP.
 
+mod access;
 mod audit;
 mod backup;
 mod db;
@@ -36,6 +37,7 @@ use std::time::SystemTime;
 
 use rusqlite::{Connection, TransactionBehavior};
 
+pub use access::{Access, PersonAccess, Reason};
 pub use audit::{DEFAULT_RETENTION, Export, Interface, Kind, Verification};
 pub use backup::{Damage, check_backup, restore};
 pub use directory::{DIRECTORY_WORD_LASTS, Due, Held, Word};
