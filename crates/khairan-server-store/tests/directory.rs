@@ -157,6 +157,18 @@ fn a_provider_token_is_encrypted_and_bound_to_its_sign_in() {
 }
 
 #[test]
+fn what_is_too_long_to_be_a_provider_token_is_not_kept() {
+    let tmp = TempDir::new();
+    let store = Store::open(&tmp.data()).unwrap();
+    let held = Held::Device(sign_in(&store, "ada").1.device);
+    store.keep_provider_token(held, &"t".repeat(16 * 1024)).unwrap();
+    assert_eq!(count(&tmp, "provider_token"), 1);
+    let other = Held::Device(sign_in(&store, "bob").1.device);
+    store.keep_provider_token(other, &"t".repeat(16 * 1024 + 1)).unwrap();
+    assert_eq!(count(&tmp, "provider_token"), 1);
+}
+
+#[test]
 fn the_tokens_key_is_private_left_out_of_backups_and_may_be_lost() {
     let tmp = TempDir::new();
     let store = Store::open(&tmp.data()).unwrap();
