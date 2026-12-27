@@ -153,6 +153,9 @@ async fn guarded(State(guard): State<Guard>, request: Request, next: Next) -> Re
     line.push_str(route.as_ref().map_or("-", MatchedPath::as_str));
     // Writing to a string cannot fail.
     let _ = write!(line, " status={} duration_ms={}", response.status().as_u16(), started.elapsed().as_millis());
+    if let Some(Fault(what)) = response.extensions().get() {
+        let _ = write!(line, " fault={what:?}");
+    }
     (guard.log)(line);
     response
 }
@@ -196,8 +199,19 @@ fn refused(status: StatusCode) -> Response {
     response
 }
 
+/// What failed on the server's side, to be written on the request's log line and nowhere else.
+/// It holds no name, title, token or path: whoever makes one is bound to that.
+#[derive(Debug, Clone)]
+pub(crate) struct Fault(pub(crate) String);
+
+/// The contract's error body.
+pub(crate) fn refusal(status: StatusCode, code: &str, message: &str) -> Response {
+    let body = json!({ "error": { "code": code, "message": message } }).to_string();
+    (status, [(header::CONTENT_TYPE, "application/json")], body).into_response()
+}
+
 /// The contract's error body, with the one of its codes that fits the status.
-fn error(status: StatusCode) -> Response {
+pub(crate) fn error(status: StatusCode) -> Response {
     let (status, code, message) = match status.as_u16() {
         401 => (status, "unauthorized", "a valid token is required"),
         403 => (status, "forbidden", "not allowed"),
@@ -209,8 +223,7 @@ fn error(status: StatusCode) -> Response {
         400..=499 => (StatusCode::BAD_REQUEST, "invalid_request", "the request cannot be read"),
         _ => (StatusCode::INTERNAL_SERVER_ERROR, "server_error", "the server failed"),
     };
-    let body = json!({ "error": { "code": code, "message": message } }).to_string();
-    (status, [(header::CONTENT_TYPE, "application/json")], body).into_response()
+    refusal(status, code, message)
 }
 
 /// What the panic hook writes: where, never the message, which may hold what was being read.

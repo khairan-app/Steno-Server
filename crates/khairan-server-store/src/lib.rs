@@ -22,10 +22,10 @@ use rusqlite::{Connection, TransactionBehavior};
 
 pub use audit::{DEFAULT_RETENTION, Interface, Verification};
 pub use error::Error;
-pub use meetings::{CheckedMeeting, Meeting, MeetingFacts, Project, Shared, Status};
+pub use meetings::{CheckedMeeting, MANIFEST_ENTRIES, MANIFEST_PROJECTS, Meeting, MeetingFacts, Project, Shared, Status};
 pub use operator::{Operator, Person};
 pub use rights::{Administration, Proof, Right, Role};
-pub use tokens::{ACCESS_LIFETIME, Actor, Device, Refresh, SignIn, Tokens};
+pub use tokens::{ACCESS_LIFETIME, Account, Actor, Device, Refresh, SignIn, Tokens};
 pub use value::{FileHash, Id, Time};
 
 use files::Files;

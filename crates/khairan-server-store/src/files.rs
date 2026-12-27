@@ -49,8 +49,10 @@ impl Files {
         Ok(hash)
     }
 
-    pub(crate) fn read(&self, hash: FileHash) -> Result<Vec<u8>, Error> {
-        Ok(fs::read(self.path(hash))?)
+    /// The open file: it is sent a piece at a time, and stays readable if the entry is withdrawn
+    /// meanwhile.
+    pub(crate) fn open_read(&self, hash: FileHash) -> Result<File, Error> {
+        Ok(File::open(self.path(hash))?)
     }
 
     /// A file that cannot be removed now is unused, and goes at the next start.
@@ -112,7 +114,7 @@ mod tests {
         let hash = files.0.write(b"made-up minutes").unwrap();
         assert_eq!(files.0.write(b"made-up minutes").unwrap(), hash);
         assert_eq!(files.names(), [hash.to_string()]);
-        assert_eq!(files.0.read(hash).unwrap(), b"made-up minutes");
+        assert_eq!(io::read_to_string(files.0.open_read(hash).unwrap()).unwrap(), "made-up minutes");
         assert_eq!(fs::metadata(files.0.path(hash)).unwrap().permissions().mode() & 0o777, 0o600);
     }
 

@@ -1,5 +1,6 @@
 //! The company's server, as a library so that its tests drive it without a process or a fixed port.
 
+pub mod api;
 pub mod config;
 pub mod data;
 pub mod http;

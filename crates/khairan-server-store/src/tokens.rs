@@ -158,6 +158,20 @@ impl std::fmt::Debug for Device {
     }
 }
 
+/// The person who asks, as they see themselves.
+pub struct Account {
+    pub id: Id,
+    pub name: String,
+    pub administrator: bool,
+}
+
+/// Names stay out: what is printed may end up in a log.
+impl std::fmt::Debug for Account {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Account").field("id", &self.id).field("administrator", &self.administrator).finish_non_exhaustive()
+    }
+}
+
 /// Text shown to people: one line, cut at the 200 characters the app shows.
 fn one_line(text: &str) -> String {
     text.chars().filter(|c| !c.is_control()).take(200).collect()
@@ -300,6 +314,13 @@ impl Tx<'_> {
             )?;
         }
         Ok(tokens)
+    }
+
+    pub fn account(&self, actor: &Actor) -> Result<Account, Error> {
+        self.check_actor(actor)?;
+        Ok(self.db.query_row("SELECT name, server_role = 'admin' FROM person WHERE id = ?1", [actor.person], |r| {
+            Ok(Account { id: actor.person, name: r.get(0)?, administrator: r.get(1)? })
+        })?)
     }
 
     /// The person's devices that are still signed in, the newest first, at most the 100 the app
