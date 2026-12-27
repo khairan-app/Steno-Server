@@ -8,7 +8,23 @@ use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 use crate::Error;
 use crate::value::Id;
 
-pub(crate) const MIGRATIONS: &[&str] = &[include_str!("migrations/0001_first_slice.sql")];
+/// The actions a project's history shows, as SQL: the query and its partial index are built from
+/// this one list, without which a page would walk every event of the project. SQLite uses the
+/// index only for that exact list. After a release, a new action takes a migration that makes the
+/// index again.
+macro_rules! history_actions {
+    () => {
+        "('project_created', 'project_renamed', 'role_granted', 'role_changed', 'role_removed')"
+    };
+}
+pub(crate) use history_actions;
+
+pub(crate) const MIGRATIONS: &[&str] = &[concat!(
+    include_str!("migrations/0001_first_slice.sql"),
+    "CREATE INDEX audit_event_history ON audit_event (project, seq) WHERE action IN ",
+    history_actions!(),
+    ";"
+)];
 
 /// The version the database is at. Read before anything is changed: a database of a newer version
 /// is left as it is.

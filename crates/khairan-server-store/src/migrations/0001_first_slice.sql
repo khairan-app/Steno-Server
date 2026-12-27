@@ -118,7 +118,7 @@ CREATE TABLE audit_event (
     hash BLOB NOT NULL
 ) STRICT;
 
-CREATE INDEX audit_event_project ON audit_event (project);
+-- The index of a project's history is made in db.rs, from the list its query reads.
 
 -- Where the chain starts (retention moves it) and where it ends (so that a cut end shows).
 CREATE TABLE audit_head (
