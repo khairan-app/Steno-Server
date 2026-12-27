@@ -1,0 +1,384 @@
+//! `export-all` (docs/design.md, section 4): everything that was shared, as the files the app wrote,
+//! and a JSON file that says whose they are. The app opens them without any server.
+//!
+//! A folder: `projects/<project id>/<entry id>.khairan`, and `export.json`, written last, which
+//! says that the export is whole. No title and no name is in a path. It is no backup: nothing
+//! restores it.
+
+use std::fs;
+use std::io::{BufWriter, Write};
+use std::path::{Path, PathBuf};
+
+use rusqlite::{Connection, Row, TransactionBehavior};
+
+use crate::audit::{self, Action, Record, json_string};
+use crate::backup::{copy_entry, create, follow, live_row, new_folder, outside, sign_everyone_out, snapshot, sync_directory};
+use crate::value::Time;
+use crate::{Error, FileHash, Id, Interface, Operator, Role};
+
+/// What `export.json` says of the server it comes from.
+#[derive(Clone, Copy, Debug)]
+pub struct ServedBy<'a> {
+    pub name: &'a str,
+    pub version: &'a str,
+}
+
+/// How much was exported.
+#[derive(Clone, Copy, Debug)]
+pub struct Exported {
+    pub projects: u64,
+    pub meetings: u64,
+}
+
+impl Operator {
+    /// Writes everything that was shared into `to`, a folder that does not exist yet, while the
+    /// server runs or not. The log gets its event first: without it nothing is exported (G7). No
+    /// lock is held while it lasts, and an export that fails is removed.
+    pub fn export_all(&self, now: Time, server: &ServedBy<'_>, to: &Path) -> Result<Exported, Error> {
+        self.export_with(now, server, to, || {}, || {})
+    }
+
+    /// What a running server does meanwhile: `copying` runs after the snapshot and before the
+    /// files, `listing` after the files and before `export.json`.
+    fn export_with(
+        &self,
+        now: Time,
+        server: &ServedBy<'_>,
+        to: &Path,
+        copying: impl FnOnce(),
+        listing: impl FnOnce(),
+    ) -> Result<Exported, Error> {
+        let data = self.directory();
+        let (to, parent) = outside(data, to)?;
+        let mut live = self.connect()?;
+        new_folder(&to)?;
+        let written = log_export(&mut live, now).and_then(|()| {
+            let partial = to.join("server.db.partial");
+            let copy = snapshot(&live, &partial)?;
+            sign_everyone_out(&copy, now)?;
+            let export = Export { live: &live, copy: &copy, files: data.join("files"), to: &to };
+            copying();
+            export.files()?;
+            listing();
+            let done = export.list(now, server)?;
+            copy.close().map_err(|(_, e)| e)?;
+            fs::remove_file(&partial)?;
+            // Last: what says that all the rest is there.
+            fs::rename(to.join(LIST_PARTIAL), to.join("export.json"))?;
+            sync_directory(&to)?;
+            Ok(done)
+        });
+        if written.is_err() {
+            // Made by this call, a moment ago: nothing of anyone else is in it.
+            let _ = fs::remove_dir_all(&to);
+        }
+        let done = written?;
+        sync_directory(&parent)?;
+        Ok(done)
+    }
+}
+
+const LIST_PARTIAL: &str = "export.json.partial";
+
+fn log_export(live: &mut Connection, now: Time) -> Result<(), Error> {
+    let tx = live.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    audit::append(&tx, now, &Record::new(Action::EverythingExported, Interface::Admin))?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// The path of an entry's file, from the export's folder.
+fn file_path(project: Id, entry: Id) -> String {
+    format!("projects/{project}/{entry}.khairan")
+}
+
+/// The entries of one project, 2,000 at most: what is held in memory does not grow with the number
+/// of projects.
+fn entries_of(copy: &Connection, project: Id) -> Result<Vec<(Id, FileHash)>, Error> {
+    Ok(copy
+        .prepare("SELECT id, file_hash FROM shared_meeting WHERE project_id = ?1 ORDER BY id")?
+        .query_map([project], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?)
+}
+
+struct Export<'a> {
+    live: &'a Connection,
+    /// The snapshot: what is exported, less what leaves the server meanwhile.
+    copy: &'a Connection,
+    /// Where the server keeps the shared files.
+    files: PathBuf,
+    to: &'a Path,
+}
+
+impl Export<'_> {
+    fn copy_file(&self, project: Id, named: (Id, FileHash)) -> Result<(), Error> {
+        let target = self.to.join(file_path(project, named.0));
+        copy_entry(self.live, self.copy, &self.files, named, |_| Some(target.clone()))?;
+        Ok(())
+    }
+
+    fn files(&self) -> Result<(), Error> {
+        new_folder(&self.to.join("projects"))?;
+        let mut projects = self.copy.prepare("SELECT id FROM project ORDER BY id")?;
+        for project in projects.query_map([], |r| r.get::<_, Id>(0))? {
+            let project = project?;
+            let entries = entries_of(self.copy, project)?;
+            if !entries.is_empty() {
+                new_folder(&self.to.join("projects").join(project.to_string()))?;
+            }
+            for named in entries {
+                self.copy_file(project, named)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Follows what the server did while the files were copied: what was withdrawn or deleted
+    /// leaves the export, what was updated is copied again.
+    fn catch_up(&self, project: Id) -> Result<(), Error> {
+        for (entry, hash) in entries_of(self.copy, project)? {
+            let target = self.to.join(file_path(project, entry));
+            match live_row(self.live, entry)? {
+                None => {
+                    fs::remove_file(target)?;
+                    self.copy.execute("DELETE FROM shared_meeting WHERE id = ?1", [entry])?;
+                }
+                Some(row) if row.0 != hash => {
+                    fs::remove_file(target)?;
+                    follow(self.copy, entry, &row)?;
+                    self.copy_file(project, (entry, row.0))?;
+                }
+                Some(_) => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes `export.json` under its partial name, a project at a time.
+    fn list(&self, now: Time, server: &ServedBy<'_>) -> Result<Exported, Error> {
+        let mut out = BufWriter::new(create(&self.to.join(LIST_PARTIAL))?);
+        write!(
+            out,
+            "{{\"version\":1,\"made_at\":{},\"server_version\":{},\"server_name\":{},\"projects\":[",
+            text(&now.rfc3339()),
+            text(server.version),
+            text(server.name)
+        )?;
+        let mut done = Exported { projects: 0, meetings: 0 };
+        let mut projects = self.copy.prepare("SELECT id, name, archived_at IS NOT NULL FROM project ORDER BY id")?;
+        let mut rows = projects.query([])?;
+        while let Some(row) = rows.next()? {
+            let (id, name, archived): (Id, String, bool) = (row.get(0)?, row.get(1)?, row.get(2)?);
+            let folder = self.to.join("projects").join(id.to_string());
+            if !self.live.prepare("SELECT 1 FROM project WHERE id = ?1")?.exists([id])? {
+                if folder.try_exists()? {
+                    fs::remove_dir_all(folder)?;
+                }
+                continue;
+            }
+            self.catch_up(id)?;
+            if done.projects > 0 {
+                out.write_all(b",")?;
+            }
+            done.projects += 1;
+            write!(out, "\n{{\"id\":\"{id}\",\"name\":{},\"archived\":{archived},\"groups\":[", text(&name))?;
+            self.groups(&mut out, id)?;
+            out.write_all(b"],\"members\":[")?;
+            self.members(&mut out, id)?;
+            out.write_all(b"],\"meetings\":[")?;
+            done.meetings += self.meetings(&mut out, id)?;
+            out.write_all(b"]}")?;
+            if folder.try_exists()? {
+                // Gone when everything in it was withdrawn.
+                if fs::remove_dir(&folder).is_err() {
+                    sync_directory(&folder)?;
+                }
+            }
+        }
+        out.write_all(b"\n]}\n")?;
+        out.into_inner().map_err(std::io::IntoInnerError::into_error)?.sync_all()?;
+        sync_directory(&self.to.join("projects"))?;
+        Ok(done)
+    }
+
+    /// The groups of the directory that have a role in the project, members known or not.
+    fn groups(&self, out: &mut impl Write, project: Id) -> Result<(), Error> {
+        let sql = "SELECT d.id, d.name, g.role FROM group_grant g JOIN directory_group d ON d.id = g.group_id
+                   WHERE g.project_id = ?1 ORDER BY d.name, d.id";
+        array(self.copy, sql, project, out, |r| {
+            let (id, name, role): (Id, String, String) = (r.get(0)?, r.get(1)?, r.get(2)?);
+            Ok(format!("{{\"id\":\"{id}\",\"name\":{},\"role\":{}}}", text(&name), text(&role)))
+        })?;
+        Ok(())
+    }
+
+    fn members(&self, out: &mut impl Write, project: Id) -> Result<(), Error> {
+        let mut through = self.copy.prepare(
+            "SELECT d.id, d.name FROM group_grant g JOIN group_member m ON m.group_id = g.group_id
+             JOIN directory_group d ON d.id = g.group_id WHERE g.project_id = ?1 AND m.person_id = ?2 ORDER BY d.name, d.id",
+        )?;
+        let sql = "SELECT p.id, p.name, p.email, p.closed_at IS NOT NULL, r.rank, g.role
+                   FROM (SELECT person_id, project_id, max(rank) AS rank FROM project_role WHERE project_id = ?1 GROUP BY person_id) r
+                   JOIN person p ON p.id = r.person_id
+                   LEFT JOIN project_grant g ON g.project_id = r.project_id AND g.person_id = r.person_id
+                   ORDER BY p.name, p.id";
+        array(self.copy, sql, project, out, |r| {
+            let id: Id = r.get(0)?;
+            let direct: Option<String> = r.get(5)?;
+            let groups = through
+                .query_map([project, id], |g| Ok((g.get::<_, Id>(0)?, g.get::<_, String>(1)?)))?
+                .map(|g| g.map(|(id, name)| format!("{{\"id\":\"{id}\",\"name\":{}}}", text(&name))))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(format!(
+                "{{{},\"role\":{},\"direct_role\":{},\"through_groups\":[{}]}}",
+                person(r, 0)?,
+                text(Role::ranked(r.get(4)?)?.name()),
+                direct.as_deref().map_or_else(|| "null".to_owned(), text),
+                groups.join(",")
+            ))
+        })?;
+        Ok(())
+    }
+
+    fn meetings(&self, out: &mut impl Write, project: Id) -> Result<u64, Error> {
+        let sql = "SELECT p.id, p.name, p.email, p.closed_at IS NOT NULL,
+                          m.id, m.share_id, m.uploaded_at, m.exported_at, m.started_at, m.ended_at, m.transcript
+                   FROM shared_meeting m JOIN person p ON p.id = m.shared_by WHERE m.project_id = ?1 ORDER BY m.id";
+        array(self.copy, sql, project, out, |r| {
+            let (entry, share_id): (Id, Id) = (r.get(4)?, r.get(5)?);
+            let time = |column| -> Result<String, Error> {
+                Ok(r.get::<_, Option<Time>>(column)?.map_or_else(|| "null".to_owned(), |at| text(&at.rfc3339())))
+            };
+            Ok(format!(
+                "\n{{\"entry_id\":\"{entry}\",\"share_id\":\"{share_id}\",\"file\":\"{}\",\"shared_by\":{{{}}},\
+                 \"uploaded_at\":{},\"exported_at\":{},\"started_at\":{},\"ended_at\":{},\"transcript\":{}}}",
+                file_path(project, entry),
+                person(r, 0)?,
+                time(6)?,
+                time(7)?,
+                time(8)?,
+                time(9)?,
+                r.get::<_, bool>(10)?
+            ))
+        })
+    }
+}
+
+/// A JSON string.
+fn text(value: &str) -> String {
+    let mut out = String::new();
+    json_string(&mut out, value);
+    out
+}
+
+/// The fields of a person, from four columns: id, name, address, closed.
+fn person(r: &Row<'_>, at: usize) -> Result<String, Error> {
+    let (id, name, email, closed): (Id, String, Option<String>, bool) = (r.get(at)?, r.get(at + 1)?, r.get(at + 2)?, r.get(at + 3)?);
+    let email = email.as_deref().map_or_else(|| "null".to_owned(), text);
+    Ok(format!("\"id\":\"{id}\",\"name\":{},\"email\":{email},\"account_closed\":{closed}", text(&name)))
+}
+
+/// Writes the elements of an array, one per row of a query about a project, and counts them. One is
+/// held in memory at a time.
+fn array(
+    db: &Connection,
+    sql: &str,
+    project: Id,
+    out: &mut impl Write,
+    mut element: impl FnMut(&Row<'_>) -> Result<String, Error>,
+) -> Result<u64, Error> {
+    let mut statement = db.prepare(sql)?;
+    let mut rows = statement.query([project])?;
+    let mut written = 0;
+    while let Some(row) = rows.next()? {
+        if written > 0 {
+            out.write_all(b",")?;
+        }
+        out.write_all(element(row)?.as_bytes())?;
+        written += 1;
+    }
+    Ok(written)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Right;
+    use crate::backup::tests::Server;
+
+    impl Server {
+        fn export(&self, copying: impl FnOnce(), listing: impl FnOnce()) -> (PathBuf, Exported) {
+            let to = self.root.join("export");
+            let server = ServedBy { name: "Orbis", version: "0.0.0-test" };
+            let operator = Operator::open(&self.root.join("data")).unwrap();
+            let done = operator.export_with(Time::now(), &server, &to, copying, listing).unwrap();
+            (to, done)
+        }
+
+        fn withdraw(&self, entry: Id) {
+            self.store.transaction(Time::now(), |tx| tx.authorize_entry(&self.ada, entry, Right::Read)?.withdraw(entry)).unwrap();
+        }
+
+        /// What the export holds of an entry: its file, if there is one, and that the list agrees.
+        fn exported(&self, to: &Path, entry: Id) -> Option<String> {
+            let listed = fs::read_to_string(to.join("export.json")).unwrap().contains(&entry.to_string());
+            let file = fs::read_to_string(to.join(file_path(self.project, entry))).ok();
+            assert_eq!(listed, file.is_some(), "the list and the files disagree");
+            file
+        }
+    }
+
+    #[test]
+    fn a_meeting_withdrawn_between_the_snapshot_and_the_copy_is_not_in_it() {
+        let server = Server::new();
+        let gone = server.share(Id::random().unwrap(), 1, "to be withdrawn");
+        let kept = server.share(Id::random().unwrap(), 1, "kept");
+        let (to, done) = server.export(|| server.withdraw(gone), || {});
+        assert_eq!(server.exported(&to, gone), None);
+        assert_eq!(server.exported(&to, kept).as_deref(), Some("kept"));
+        assert_eq!(done.meetings, 1);
+    }
+
+    #[test]
+    fn a_meeting_withdrawn_after_its_file_was_copied_is_not_in_it() {
+        let server = Server::new();
+        let gone = server.share(Id::random().unwrap(), 1, "to be withdrawn");
+        let (to, done) = server.export(|| {}, || server.withdraw(gone));
+        assert_eq!(server.exported(&to, gone), None);
+        assert_eq!((done.projects, done.meetings), (1, 0));
+        // Its folder held nothing else.
+        assert!(!to.join("projects").join(server.project.to_string()).exists());
+    }
+
+    #[test]
+    fn a_meeting_updated_meanwhile_is_exported_as_it_is_now() {
+        for after_the_copy in [false, true] {
+            let server = Server::new();
+            let share_id = Id::random().unwrap();
+            let entry = server.share(share_id, 1, "first");
+            let update = || {
+                server.share(share_id, 2, "second");
+            };
+            let (to, _) = if after_the_copy { server.export(|| {}, update) } else { server.export(update, || {}) };
+            assert_eq!(server.exported(&to, entry).as_deref(), Some("second"), "after the copy: {after_the_copy}");
+            let listed = fs::read_to_string(to.join("export.json")).unwrap();
+            assert!(listed.contains(&format!("\"exported_at\":\"{}\"", Time::from_millis(2).rfc3339())), "{listed}");
+        }
+    }
+
+    #[test]
+    fn a_project_deleted_meanwhile_is_not_in_it() {
+        for after_the_copy in [false, true] {
+            let server = Server::new();
+            let entry = server.share(Id::random().unwrap(), 1, "minutes");
+            let delete = || {
+                server.store.transaction(Time::now(), |tx| tx.authorize(&server.ada, server.project, Right::Manage)?.delete()).unwrap();
+            };
+            let (to, done) = if after_the_copy { server.export(|| {}, delete) } else { server.export(delete, || {}) };
+            assert_eq!((done.projects, done.meetings), (0, 0), "after the copy: {after_the_copy}");
+            assert_eq!(server.exported(&to, entry), None);
+            assert!(!fs::read_to_string(to.join("export.json")).unwrap().contains(&server.project.to_string()));
+            assert!(!to.join("projects").join(server.project.to_string()).exists());
+        }
+    }
+}

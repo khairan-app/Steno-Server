@@ -50,3 +50,20 @@ fn check_config_and_serve_print_every_problem_and_fail() {
         }
     }
 }
+
+#[test]
+fn export_all_needs_a_new_folder_and_says_why_it_failed() {
+    let folder = Folder::new();
+    let config = folder.site("127.0.0.1:0");
+    drop(khairan_server_store::Store::open(&folder.0.join("data")).unwrap());
+    let taken = folder.dir("taken", 0o700).display().to_string();
+
+    let out = run(&["export-all", &taken, "--config", &config]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(String::from_utf8(out.stderr).unwrap(), "cannot export: there is already something there\n");
+    assert!(out.stdout.is_empty());
+
+    let out = run(&["export-all", "--config", &config]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8(out.stderr).unwrap().starts_with("export-all needs a folder before --config\n"));
+}

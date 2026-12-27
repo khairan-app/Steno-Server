@@ -27,6 +27,7 @@ host, or with a backup, can read all of it**, meetings included: encrypting the 
 | Audit log | See [below](#the-audit-log) | Administrators; a project's owners for their project | One year unless Orbis sets otherwise | With age only |
 | The server's own log lines | Route names, counts, durations, statuses; the id of a person or of a computer when they go past a limit (one line a window). No name, address of a person, title or token. A visitor's IP address is held in memory to limit sign-in attempts and is not written | Whoever reads the host's logs | As the host keeps them: the server keeps no file | By the host's log rotation |
 | Backups | A copy of the database and the shared files at a date, without sign-ins | Whoever can read the backup | Until Orbis deletes it | Delete the folder |
+| Exports | What `khairan-server export-all` wrote: every shared meeting, and `export.json` with the projects, the names and addresses of their members and of who shared each meeting, their roles and whether their account is closed. The audit log says that an export was made, not where it went | Whoever can read the folder: no sign-in protects it | Until Orbis deletes it | Delete the folder |
 | Copy made before an update | The database as it was, without sign-ins | Whoever can read the data directory | 30 days | By itself |
 
 What a reverse proxy in front of the server logs, IP addresses often included, is the proxy's and
@@ -49,8 +50,8 @@ It holds who did what and when: sign-ins and sign-outs, devices signed out, sign
 the identity provider no longer vouched for the person (`sign_in_ended`), projects and roles,
 groups chosen, renamed or removed, roles given to a group and gained or lost through one,
 meetings shared, updated or removed, **each meeting received by somebody's app**, accounts closed
-and reopened, the administrator role given or taken, restores, downloads of the log, and an
-administrator's request for everything one person did. It holds ids only: the names are looked up
+and reopened, the administrator role given or taken, restores, exports of everything by the operator,
+downloads of the log, and an administrator's request for everything one person did. It holds ids only: the names are looked up
 when a page is read.
 
 - It is kept **one year**, unless `[audit_log] retention_days` in the configuration says otherwise (one
@@ -130,8 +131,8 @@ members, with their name, until an owner removes them.
 - **The copies on computers.** The app deletes its copy of a removed meeting, or of a project the
   person was taken out of, at its next sync. A computer that no longer reaches the server, or that
   signed out before, keeps it. An export made before is not undone.
-- **Backups**, made before: they still hold what was removed. The server deletes none. Decide how
-  long Orbis keeps them.
+- **Backups and exports**, made before: they still hold what was removed. The server deletes none.
+  Decide how long Orbis keeps them.
 - **A restore** brings back what the backup held: meetings and projects removed since, roles taken
   away, accounts closed since. Close and remove them again.
 - **The copy made before an update**, for 30 days.

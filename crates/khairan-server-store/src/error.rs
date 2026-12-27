@@ -38,9 +38,9 @@ pub enum Error {
     OlderDatabase,
     /// Too little free space to take another file. Reading goes on.
     NoRoom,
-    /// There is something at the place a backup was to be written.
+    /// There is something at the place a backup or an export was to be written.
     Exists,
-    /// A backup inside the directory it copies would be swept away, or copy itself.
+    /// A backup or an export inside the directory it copies would be swept away, or copy itself.
     InsideDataDirectory,
     /// Not a folder a backup was finished in.
     NotABackup,
@@ -83,7 +83,7 @@ impl std::fmt::Display for Error {
             Self::MissingKey => "the token key is missing or damaged",
             Self::NoRoom => "not enough free space to take another file",
             Self::Exists => "there is already something there",
-            Self::InsideDataDirectory => "a backup cannot be written inside the data directory",
+            Self::InsideDataDirectory => "a copy cannot be written inside the data directory",
             Self::NotABackup => "not a finished backup: there is no usable `complete` file",
             Self::NotEmpty => "the data directory is not empty",
             Self::HalfRestored => "a restore did not finish here: empty the data directory and restore again",
@@ -101,6 +101,17 @@ impl std::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+impl Error {
+    /// Whether there was no room left to write, in a file or in a database.
+    pub fn is_disk_full(&self) -> bool {
+        match self {
+            Self::Io(e) => matches!(e.kind(), std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded),
+            Self::Database(e) => e.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull),
+            _ => false,
+        }
+    }
+}
+
 impl From<rusqlite::Error> for Error {
     fn from(e: rusqlite::Error) -> Self {
         Self::Database(e)
@@ -110,5 +121,23 @@ impl From<rusqlite::Error> for Error {
 impl From<std::io::Error> for Error {
     fn from(e: std::io::Error) -> Self {
         Self::Io(e)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_full_disk_is_told_apart_from_another_failure() {
+        for kind in [std::io::ErrorKind::StorageFull, std::io::ErrorKind::QuotaExceeded] {
+            assert!(Error::from(std::io::Error::from(kind)).is_disk_full());
+        }
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch("PRAGMA max_page_count = 2; CREATE TABLE t (b BLOB)").unwrap();
+        let full = db.execute("INSERT INTO t VALUES (zeroblob(100000))", []).unwrap_err();
+        assert!(Error::from(full).is_disk_full());
+        assert!(!Error::NotFound.is_disk_full());
+        assert!(!Error::from(std::io::Error::from(std::io::ErrorKind::NotFound)).is_disk_full());
     }
 }

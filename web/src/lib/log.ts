@@ -145,6 +145,8 @@ export function sentence(event: LogEvent): string {
       return t('{by} a retiré une réunion partagée par {person}.', vars);
     case 'file_fetched':
       return t('L’application de {by} a reçu une réunion.', vars);
+    case 'everything_exported':
+      return t('{by} a exporté tout ce qui était partagé sur le serveur.', vars);
     case 'events_deleted':
       return t('Les événements jusqu’au numéro {number} ont été effacés, leur durée de conservation passée.', { number: event.deleted_up_to ?? '' });
     case 'restored':

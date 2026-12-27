@@ -134,6 +134,11 @@ that signs the server's tokens; it holds no token nor the hash of one, so it sig
 it as the data directory itself (`docs/design.md`, section 4, says what a stolen one gives). Restoring
 one brings back the access and the meetings of its date: the project owners have to look.
 
+**`khairan-server export-all` writes everything that was shared into a folder**, readable without any
+server or sign-in, with the names and addresses of the people and their roles; no token, key or
+sign-in. It is run on the host, the web application has no button for it, and the audit log says it
+was run. Protect the folder as a backup.
+
 Anyone with administrative access to the host or its database can read the stored meetings: the
 "administrators have no access to content" guarantee is about the server's administrator role, not
 about the people who run the machine.

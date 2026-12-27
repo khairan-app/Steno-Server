@@ -37,7 +37,7 @@ Where things are:
 **Status**: `serve` opens the store, signs the app in with the identity provider (`/oauth/…`) and
 answers `GET /api/v1/server` and, to a token, the app's reads (projects, subscriptions, manifest,
 files, withdrawal). A browser signs in at `/sign-in` and the server's own pages (`web/`) call `/web/api/…`
-(session, projects, members, administration, audit log); they show no meeting yet. The operator's commands (`admin`, `audit`, `backup`, `restore`, `check`) work on
+(session, projects, members, administration, audit log); they show no meeting yet. The operator's commands (`admin`, `audit`, `backup`, `restore`, `check`, `export-all`) work on
 the host. The maintainer answered the questions that came before
 any code on 2026-12-27: the first slice (`docs/design.md`, section 14) can be built. A part whose
 question is still open waits for its answer.
@@ -159,7 +159,8 @@ Do not settle these in code, in a pull request or in documentation. Write them u
   dependency is not enough, its licence, and its maintenance.
 - **The service reaches the store through `Data` only**, which runs the call off the async threads:
   never give a handler the `Store`. The operator's commands go through `Operator`, which takes no
-  lock: it must stay unable to migrate or sweep, and content leaves through it in a backup only.
+  lock: it must stay unable to migrate or sweep, and content leaves through it in a backup or an export
+  (`export-all`) only.
 - **The store**: content leaves only through a method of the store that writes its audit event, and
   anything that reads or changes a project is a method of a `Proof`. Keep it so: no other query for
   content, no public constructor of a proof. Never call the store from inside `Store::transaction`

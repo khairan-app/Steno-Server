@@ -262,6 +262,7 @@ export default {
   '{by} a partagé à nouveau une réunion, sans changement.': '{by} shared a meeting again, unchanged.',
   '{by} a retiré une réunion de son partage.': '{by} withdrew a meeting they had shared.',
   'L’application de {by} a reçu une réunion.': 'The app of {by} received a meeting.',
+  '{by} a exporté tout ce qui était partagé sur le serveur.': '{by} exported everything that was shared on the server.',
   'Les événements jusqu’au numéro {number} ont été effacés, leur durée de conservation passée.': 'Events up to number {number} were deleted, their retention time over.',
   'Les données ont été remises depuis une sauvegarde du {date}.': 'The data was restored from a backup of {date}.',
   '{by} a demandé tout ce qu’a fait {person}.': '{by} asked for everything {person} did.',
