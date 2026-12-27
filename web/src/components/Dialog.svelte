@@ -50,8 +50,11 @@
       const back = () => (opener?.isConnected ? opener : document.querySelector<HTMLElement>('main h1'))?.focus();
       queueMicrotask(() => {
         back();
-        // WebKit may refuse the focus until the next frame, to a new page's heading too.
-        if (document.activeElement === document.body) requestAnimationFrame(back);
+        // WebKit may refuse the focus until the next frame, to a new page's heading too. That frame
+        // may be late: somebody who writes elsewhere by then keeps the focus.
+        requestAnimationFrame(() => {
+          if (document.activeElement === document.body) back();
+        });
       });
     };
   }
