@@ -15,6 +15,7 @@
   import { session } from '../lib/session.svelte';
   import AddPerson from './AddPerson.svelte';
   import ProjectHistory from './ProjectHistory.svelte';
+  import ProjectReadings from './ProjectReadings.svelte';
 
   // A page is made for one project: another one gets a new page.
   let { id }: { id: string } = $props();
@@ -227,6 +228,7 @@
   {#if data.may_manage}
     <AddPerson {base} project={data} added={reload} />
     <ProjectHistory {base} {changes} />
+    <ProjectReadings {base} />
   {/if}
 
   {#if data.role === 'owner'}

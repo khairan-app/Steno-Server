@@ -123,3 +123,11 @@ main > .note:first-child { margin: 0 0 20px; }
 
 .form { display: flex; flex-wrap: wrap; gap: 8px; }
 .form .input { flex: 1 1 220px; }
+
+/* The choice of what a page of the log shows. */
+.choose { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 12px; margin-top: 12px; }
+.choose label { display: grid; gap: 4px; min-width: 0; max-width: 100%; color: var(--text-2); font-size: var(--fs-meta); font-weight: 600; }
+.choose .input { max-width: 100%; font-weight: 400; font-size: var(--fs-body); }
+.section > p.only { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 12px 0 0; color: var(--text); }
+/* A button that reads as a link, inside a line of small print. */
+.link { min-height: 24px; padding: 0; border: 0; background: none; font: inherit; color: var(--accent-text); text-decoration: underline; text-align: start; overflow-wrap: anywhere; }

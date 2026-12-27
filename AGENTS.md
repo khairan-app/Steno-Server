@@ -37,7 +37,7 @@ Where things are:
 **Status**: `serve` opens the store, signs the app in with the identity provider (`/oauth/…`) and
 answers `GET /api/v1/server` and, to a token, the app's reads (projects, subscriptions, manifest,
 files, withdrawal). A browser signs in at `/sign-in` and the server's own pages (`web/`) call `/web/api/…`
-(session, projects, members, administration); they show no meeting yet. The operator's commands (`admin`, `audit`, `backup`, `restore`, `check`) work on
+(session, projects, members, administration, audit log); they show no meeting yet. The operator's commands (`admin`, `audit`, `backup`, `restore`, `check`) work on
 the host. The maintainer answered the questions that came before
 any code on 2026-12-27: the first slice (`docs/design.md`, section 14) can be built. A part whose
 question is still open waits for its answer.
@@ -173,7 +173,8 @@ Do not settle these in code, in a pull request or in documentation. Write them u
   every file fetched. Each index of the pages is `(x, action, at)` and a page asks action by action
   (`journal.rs`): a kind of which there is little then costs nothing. A new action goes in
   `actions!` (`audit.rs`), with its kind; one of a project's history in `history_actions!` (`db.rs`)
-  too.
+  too. The pages say it in `web/src/lib/log.ts`, in French and English: `log.test.ts` reads
+  `audit.rs` and fails until they do.
 - **The measures** (`crates/khairan-server-store/src/measure.rs`) are run by hand after a change to
   the store's lock, its transactions or the audit log; their figures are in the design, section 4.
 - **Security first**: the server is a network service with authentication. A threat model and

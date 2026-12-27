@@ -1,0 +1,129 @@
+// The audit log, as the API gives it and as the pages say it.
+
+import { t } from '../from-app/i18n.svelte';
+import { moment } from './dates';
+import { roleName, type Named, type Role } from './projects';
+
+/** The server's kinds of event, in its order. */
+export const KINDS = ['sign_ins', 'projects', 'sharing', 'reading', 'administration', 'log'] as const;
+export type Kind = (typeof KINDS)[number];
+
+export function kindName(kind: Kind): string {
+  return {
+    sign_ins: t('Connexions et appareils'),
+    projects: t('Projets et rôles'),
+    sharing: t('Réunions partagées ou retirées'),
+    reading: t('Lectures de réunions'),
+    administration: t('Administration'),
+    log: t('Le journal lui-même'),
+  }[kind];
+}
+
+export interface LogEvent {
+  at: string;
+  action: string;
+  interface: string;
+  by_administrator: boolean;
+  by: Named | null;
+  person: Named | null;
+  role: Role | null;
+  project: Named | null;
+  meeting: { id: string; shared_by: Named | null } | null;
+  deleted_up_to: number | null;
+  backup_at: string | null;
+}
+
+export interface LogPage {
+  events: LogEvent[];
+  next: string | null;
+}
+
+/** The start of an id: how a meeting is named, and whatever is gone. */
+export const short = (id: string) => id.slice(0, 8);
+export const called = (named: Named) => named.name || short(named.id);
+
+export const UNKNOWN = () => t('Un événement que cette page ne connaît pas encore.');
+
+/** One event, as a sentence. */
+export function sentence(event: LogEvent): string {
+  const by = event.by ? called(event.by) : event.interface === 'admin' ? t('L’opérateur') : t('Le serveur');
+  const person = event.person ? called(event.person) : '';
+  const role = event.role ? roleName(event.role) : '';
+  const self = !event.person || event.by?.id === event.person.id;
+  const vars = { by, person, role };
+  switch (event.action) {
+    case 'signed_in':
+      return t('Connexion de {by}.', vars);
+    case 'signed_out':
+      return self ? t('Déconnexion de {by}.', vars) : t('{by} a déconnecté un navigateur de {person}.', vars);
+    case 'token_reused':
+      return t('Un ancien accès de {by} a été présenté une seconde fois : l’appareil a été déconnecté.', vars);
+    case 'code_reused':
+      return t('Un code de connexion de {by} a servi deux fois : ce qu’il avait ouvert a été fermé.', vars);
+    case 'device_revoked':
+      return self ? t('{by} a déconnecté un de ses appareils.', vars) : t('{by} a déconnecté un appareil de {person}.', vars);
+    case 'account_closed':
+      return t('{by} a fermé le compte de {person}.', vars);
+    case 'account_reopened':
+      return t('{by} a rouvert le compte de {person}.', vars);
+    case 'administrator_bootstrapped':
+      return t('{by} a donné le rôle d’administrateur à {person}.', vars);
+    case 'administrator_granted_by_group':
+      return t('{person} a reçu le rôle d’administrateur par un groupe de l’annuaire.', vars);
+    case 'administrator_removed_by_group':
+      return t('{person} a perdu le rôle d’administrateur avec son groupe de l’annuaire.', vars);
+    case 'project_created':
+      return t('{by} a créé le projet.', vars);
+    case 'project_renamed':
+      return t('{by} a renommé le projet.', vars);
+    case 'project_archived':
+      return t('{by} a archivé le projet.', vars);
+    case 'project_reopened':
+      return t('{by} a rouvert le projet.', vars);
+    case 'project_deleted':
+      return t('{by} a supprimé le projet.', vars);
+    case 'role_granted':
+      return self ? t('{by} a rejoint le projet, rôle : {role}.', vars) : t('{by} a ajouté {person}, rôle : {role}.', vars);
+    case 'role_changed':
+      return t('{by} a changé le rôle de {person} : {role}.', vars);
+    case 'role_removed':
+      return self ? t('{by} a quitté le projet.', vars) : t('{by} a retiré {person} du projet.', vars);
+    case 'meeting_shared':
+      return t('{by} a partagé une réunion.', vars);
+    case 'meeting_updated':
+      return t('{by} a mis à jour une réunion partagée.', vars);
+    case 'meeting_unchanged':
+      return t('{by} a partagé à nouveau une réunion, sans changement.', vars);
+    case 'meeting_withdrawn':
+      return t('{by} a retiré une réunion de son partage.', vars);
+    case 'meeting_removed':
+      return t('{by} a retiré une réunion partagée par {person}.', vars);
+    case 'file_fetched':
+      return t('L’application de {by} a reçu une réunion.', vars);
+    case 'events_deleted':
+      return t('Les événements jusqu’au numéro {number} ont été effacés, leur durée de conservation passée.', { number: event.deleted_up_to ?? '' });
+    case 'restored':
+      return t('Les données ont été remises depuis une sauvegarde du {date}.', { date: event.backup_at ? moment(event.backup_at) : '' });
+    case 'person_looked_up':
+      return t('{by} a demandé tout ce qu’a fait {person}.', vars);
+    case 'audit_exported':
+      return t('{by} a téléchargé le journal.', vars);
+    default:
+      return UNKNOWN();
+  }
+}
+
+/**
+ * The days chosen, from the first to the last included, as the server takes them: milliseconds, the
+ * end excluded. A day is one of the browser's time zone, and lasts what it lasts there.
+ */
+export function dayBounds(from: string, until: string): { from?: string; until?: string } {
+  const midnight = (date: string, days: number) => {
+    const [year, month, day] = date.split('-').map(Number);
+    const at = new Date(2000, 0, 1);
+    at.setFullYear(year, month - 1, day + days);
+    at.setHours(0, 0, 0, 0);
+    return String(Math.max(0, at.getTime()));
+  };
+  return { ...(from && { from: midnight(from, 0) }), ...(until && { until: midnight(until, 1) }) };
+}

@@ -28,6 +28,7 @@ const pages: Record<string, (page: Page) => Promise<unknown>> = {
   account: (page) => page.goto('/account'),
   'admin-people': (page) => page.goto('/admin/people'),
   'admin-projects': (page) => page.goto('/admin/projects'),
+  'admin-log': (page) => page.goto('/admin/log'),
   'not-found': (page) => page.goto('/projects/nothing-here'),
 };
 

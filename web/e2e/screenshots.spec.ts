@@ -27,6 +27,28 @@ const shots: Record<string, (page: Page) => Promise<unknown>> = {
   account: (page) => page.goto('/account'),
   'admin-people': (page) => page.goto('/admin/people'),
   'admin-projects': (page) => page.goto('/admin/projects'),
+  'admin-log': async (page) => {
+    await page.goto('/admin/log');
+    await expect(page.getByRole('listitem').first()).toBeVisible();
+    await page.getByRole('button', { name: 'Vérifier maintenant' }).click();
+    await expect(page.getByText(/Journal intact/)).toBeVisible();
+  },
+  'admin-log-person': async (page) => {
+    await page.goto('/admin/people');
+    await page.getByRole('button', { name: 'Ses actions : Chloé Nguyen' }).click();
+    await page.getByRole('button', { name: 'Voir ses actions' }).click();
+    await expect(page.getByRole('listitem').first()).toBeVisible();
+  },
+  'dialog-log-person': async (page) => {
+    await page.goto('/admin/people');
+    await page.getByRole('button', { name: 'Ses actions : Chloé Nguyen' }).click();
+    await expect(page.getByRole('dialog')).toBeVisible();
+  },
+  'project-readings': async (page) => {
+    await project(page, 'Refonte du site');
+    await page.getByRole('button', { name: 'Afficher les lectures' }).click();
+    await expect(page.getByRole('region', { name: 'Lectures' }).getByRole('listitem')).toHaveCount(3);
+  },
   'not-found': (page) => page.goto('/projects/nothing-here'),
   'dialog-new-project': (page) => page.getByRole('button', { name: 'Nouveau projet' }).click(),
   'dialog-role': async (page) => {

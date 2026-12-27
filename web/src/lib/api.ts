@@ -16,6 +16,9 @@ export interface Me {
 let csrf = '';
 let mine = '';
 
+/** For the one form that sends itself, the download of the log. */
+export const token = () => csrf;
+
 /** What the session does when the server says it is over. */
 export const events = { signedOut: () => {} };
 
