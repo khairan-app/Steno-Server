@@ -367,7 +367,7 @@ test('a closed account is opened again, and the person finds their projects', as
   await row.getByRole('button', { name: 'Rouvrir le compte de Emma Leroy' }).click();
   const dialog = page.getByRole('dialog');
   await expect(dialog).toContainText('Cette personne pourra de nouveau se connecter');
-  await expect(dialog).toContainText('1 projet');
+  await expect(dialog).toContainText('Elle retrouvera son rôle sur 1 projet.');
   await checked(page, 1280);
   await dialog.getByRole('button', { name: 'Rouvrir le compte' }).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);

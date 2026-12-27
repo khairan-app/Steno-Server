@@ -112,7 +112,10 @@
       <p>{t('Cette personne ne pourra plus se connecter. Son application Khairan supprimera les copies reçues de ce serveur.')}</p>
       <p>{t('Les réunions qu’elle a partagées restent dans leurs projets. Un administrateur peut rouvrir le compte.')}</p>
     {:else if what === 'reopen'}
-      <p>{t('Cette personne pourra de nouveau se connecter, si l’annuaire de l’entreprise l’accepte, et retrouvera les rôles qu’elle avait sur ses projets, sauf ceux retirés depuis :')} {tn(person.projects, '{n} projet', '{n} projets')}.</p>
+      <p>
+        {t('Cette personne pourra de nouveau se connecter, si l’annuaire de l’entreprise l’accepte.')}
+        {person.projects === 0 ? t('Elle n’a de rôle sur aucun projet.') : tn(person.projects, 'Elle retrouvera son rôle sur {n} projet.', 'Elle retrouvera ses rôles sur {n} projets.')}
+      </p>
       <p>{t('Ses anciens appareils et navigateurs restent déconnectés.')}</p>
       {#if person.role === 'admin'}
         <p>{t('Cette page ne rend pas le rôle d’administrateur : il revient avec le groupe de l’annuaire, ou l’opérateur du serveur le redonne.')}</p>
