@@ -200,6 +200,7 @@ async fn upkeep_and_a_panic_write_no_content() {
         name: MARKER.to_owned(),
         public_url: ORIGIN.to_owned(),
         policy: Policy { transcripts_allowed: true, min_sync_interval_s: 1800, max_file_bytes: 1 },
+        team_settings: None,
         everyone_creates_projects: true,
         old_after_days: None,
     };

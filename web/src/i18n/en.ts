@@ -277,6 +277,9 @@ export default {
   '{by} a changé le temps minimal entre deux synchronisations, en secondes : {was} avant, {now} maintenant.':
     '{by} changed the shortest time between two syncs, in seconds: {was} before, {now} now.',
   '{by} a changé la liste des groupes qui peuvent créer des projets.': '{by} changed the list of groups that may create projects.',
+  '{by} a changé les réglages d’équipe envoyés aux applications.': '{by} changed the team settings sent to the apps.',
+  '{by} a ajouté des réglages d’équipe, désormais envoyés aux applications.': '{by} added team settings, now sent to the apps.',
+  '{by} a retiré les réglages d’équipe : le serveur n’en envoie plus.': '{by} removed the team settings: the server no longer sends any.',
   '{by} a changé qui peut créer des projets : {was} avant, {now} maintenant.': '{by} changed who may create projects: {was} before, {now} now.',
   '{by} a changé la durée de conservation du journal, en jours : {was} avant, {now} maintenant.':
     '{by} changed how long the log is kept, in days: {was} before, {now} now.',

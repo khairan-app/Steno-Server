@@ -297,3 +297,43 @@ fn a_rule_changed_between_two_starts_is_in_the_log_once_the_server_serves_with_i
         (Some("sign_in_days"), Some("7"), Some("30"))
     );
 }
+
+/// Said once, by the start and by `check-config`; a file that cannot be handed out stops the start
+/// with one sentence, and no other command.
+#[test]
+fn the_team_settings_are_checked_at_start_and_what_is_left_out_is_said() {
+    let folder = Folder::new();
+    let file = folder.0.join("team.toml");
+    let with_file = |text: &str| {
+        fs::write(&file, text).unwrap();
+        let path = folder.site("127.0.0.1:0");
+        let written = fs::read_to_string(&path).unwrap() + &format!("\n[policy]\nteam_settings_file = \"{}\"\n", file.display());
+        fs::write(&path, written).unwrap();
+        path
+    };
+    let checked = |config: &str| command(&["check-config", "--config", config]).output().unwrap();
+
+    let config = with_file("[privacy]\naudio_retention_days = 5\n");
+    let out = checked(&config);
+    let said = String::from_utf8(out.stdout).unwrap();
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("privacy.audio_retention_days, not handed out") && said.ends_with("the configuration is valid\n"), "{said}");
+    let mut server = Server::start(&config);
+    let line = next_line(&mut server.child);
+    assert!(line.contains("\"event\":\"team_settings_left_out\"") && line.contains("privacy.audio_retention_days"), "{line}");
+    assert_eq!(server.stop().0.code(), Some(0));
+
+    // Another file at the next start is in the log.
+    assert_eq!(Server::start(&with_file("[profile]\nteam = \"Orbis\"\n")).stop().0.code(), Some(0));
+    let log = String::from_utf8(command(&["audit", "export", "--config", &config]).output().unwrap().stdout).unwrap();
+    assert_eq!(log.lines().count(), 1, "{log}");
+    assert!(log.contains("\"policy\":\"team_settings\""), "{log}");
+
+    let config = with_file("\nsteno_format = 2\n");
+    let out = checked(&config);
+    let why = String::from_utf8(out.stderr).unwrap();
+    let expected = format!("policy.team_settings_file: {}: line 2: steno_format must be 1 or absent\n", file.display());
+    assert_eq!((out.status.success(), why.as_str()), (false, expected.as_str()));
+    fails_in_one_sentence(&config, expected.trim_end());
+    assert!(command(&["audit", "verify", "--config", &config]).output().unwrap().status.success());
+}

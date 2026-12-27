@@ -71,6 +71,8 @@ admin_group = "khairan-admins"
 #min_sync_interval_s = 1800
 # Largest shared file, in bytes, 33554432 (32 MB) at most.
 #max_file_bytes = 33554432
+# Team settings handed to every connected app, a file made with the app itself (docs/operating.md).
+#team_settings_file = "/etc/khairan-server/team-settings.toml"
 
 # The server calls nobody, so it cannot know that a fix exists: watch the releases and the security
 # advisories of its repository. It can tell the administrators, in `/web/api/admin/server`, that the

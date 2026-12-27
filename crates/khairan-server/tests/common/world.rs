@@ -101,6 +101,7 @@ ca_file = "{}"
         name: config.name.clone(),
         public_url: config.public_url.clone(),
         policy: config.policy,
+        team_settings: None,
         everyone_creates_projects: config.project_creators.is_none(),
         old_after_days: config.old_after_days,
     };

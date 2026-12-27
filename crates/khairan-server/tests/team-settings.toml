@@ -1,0 +1,18 @@
+# Made-up team settings of the fictional company Orbis.
+# A remark of the operator, never handed out: ask ada before changing this file.
+steno_format = 1
+
+[profile]
+team = "Orbis"
+language = "fr"
+
+[audio]
+vocabulary = ["Orbis", "Tamarin API", "Brindille", "Équipe Glycine"] # a remark at the end of a line
+
+[privacy]
+excluded_titles = ["Entretien annuel", "Annual review"]
+transcript_retention_days = 1
+audio_retention_days = 0
+
+[not_yet_known]
+kept = true

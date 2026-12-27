@@ -855,6 +855,14 @@ server leaves `privacy.transcript_retention_days` and `privacy.audio_retention_d
 and says it to whoever gives it a file that holds them. A person who imports a settings file by hand keeps
 today's rule.
 
+**Built** (#41): `policy.team_settings_file` names the file, read by `serve` and `check-config` only. The server
+refuses to start on one that anybody can write to, that is not UTF-8 TOML of 1 MB at most, has another
+`steno_format` than 1 or holds `[company_ai]`; it does not copy the app's check of each setting. It hands out the
+file written again from what it read, so without comments, the same bytes at every start, to anyone signed in and
+with no event for a reading. Its SHA-256 is the `ETag` and the manifest's `team_settings_etag`. A file added,
+removed or changed is a `policy_changed` event at the next start. The upload check on titles (G3) comes with the
+upload.
+
 ## 9. Audit log
 
 **Decided**: the server keeps a log of who read or shared what.
@@ -872,7 +880,8 @@ today's rule.
 - A rule the operator changed in the configuration is an event when the server next starts
   (`policy_changed`): transcripts allowed, the shortest time between syncs, who creates projects,
   retention, the length of a sign-in, the size of a file, who may sign in (`access.allowed_groups`)
-  and which group administers (`access.admin_group`). It says the rule, what it was and what it is,
+  and which group administers (`access.admin_group`), and the team settings handed out (section 8). It says the
+  rule, what it was and what it is,
   in numbers and words of a closed list, never the name of a group: a digest kept beside the rules,
   not in the log, tells that a list or a group is another one. It is about the rule, not about who
   gains or loses the role, which the next sign-in or directory answer writes. The log says what the server

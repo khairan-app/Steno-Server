@@ -34,6 +34,7 @@ use tokio_rustls::TlsAcceptor;
 use crate::config::Policy;
 use crate::limits::Reached;
 use crate::pages::Page;
+use crate::team_settings::TeamSettings;
 
 /// Nothing of a browser's powers is used: this application never records.
 const PERMISSIONS: &str = "accelerometer=(), autoplay=(), camera=(), display-capture=(), encrypted-media=(), fullscreen=(), \
@@ -59,6 +60,8 @@ pub struct Info {
     pub name: String,
     pub public_url: String,
     pub policy: Policy,
+    /// `policy.team_settings_file`, as it is handed out.
+    pub team_settings: Option<Arc<TeamSettings>>,
     /// `false` when `access.project_creators` names who may create a project.
     pub everyone_creates_projects: bool,
     /// `version.old_after_days`.

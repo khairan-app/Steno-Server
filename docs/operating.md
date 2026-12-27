@@ -246,6 +246,36 @@ file too).
 the project, removes it. The retention set in the app covers the computers only. The audit log has its
 own, one year unless you change it. Count the disk with that in mind.
 
+### Team settings
+
+The server can hand one [team settings](https://github.com/khairan-app/khairan/blob/main/docs/team-settings.example.toml)
+file to everybody who signs in. Make it with the app, which writes a valid one: « Réglages → Exporter », or
+`khairan settings export team-settings.toml`. **An export holds every setting of yours that is not personal**:
+keep only the lines that you mean everybody to have. Then name the file in the configuration, and restart:
+
+```toml
+[policy]
+team_settings_file = "/etc/khairan-server/team-settings.toml"
+```
+
+In a container, mount the file as the configuration is mounted, and give its path inside the container.
+
+**Every connected app takes it at its next sync**, and applies it to the work space as a settings import. It
+can, for instance, add words to the vocabulary and to the excluded titles, set the team's name, the interface's
+language and the consent message, lower the budgets of the AI agent, and turn on the writing of summaries after
+each meeting. It can never turn on automatic correlation, API keys or automatic updates, make the app capture more
+(a call app it adds comes disabled), change how long anything is kept, touch the personal space, or change which
+AI a person uses. An import undoes nothing: removing a line, or the whole key, leaves on each computer what was
+already applied.
+
+- The server refuses to start on a file it cannot read, that anybody can write to, that is over 1 MB, that is not TOML, whose `steno_format`
+  is not 1, or that holds `[company_ai]`, which is kept for later. `check-config` says the same without starting.
+- It does not check each setting. A file that the app refuses changes nothing on anybody's computer.
+- It hands the file out written again, **without its comments**, and without
+  `privacy.transcript_retention_days` and `privacy.audio_retention_days`, which it says at start.
+- Whoever can write the file chooses these settings: keep it as you keep the configuration. It is not part of a
+  backup.
+
 ## 4. Name the first administrator
 
 With `access.admin_group`, its members administer once the provider has said so: at their next sign-in,
@@ -409,7 +439,7 @@ title or a token. The server keeps no log file: keeping and rotating them is you
 A change to a rule of the configuration is in the audit log, not only here: when the server starts
 with another value than the last time for `transcripts_allowed`, `min_sync_interval_s`,
 `project_creators`, `allowed_groups`, `admin_group`, `retention_days`, `sign_in_days` or
-`max_file_bytes`, it writes one event for
+`max_file_bytes`, or when the team settings handed out are added, removed or changed, it writes one event for
 each. Lowering `retention_days` is written before the older events are deleted.
 
 ## 9. Health and metrics
