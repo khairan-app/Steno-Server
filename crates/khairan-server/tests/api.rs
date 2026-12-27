@@ -201,6 +201,17 @@ fn team_file(folder: &Folder, text: &str) -> Arc<TeamSettings> {
 /// The real service over this store, on a loopback port.
 async fn listening(server_id: String, data: Data, lines: Arc<Mutex<Vec<String>>>, team_settings: Option<Arc<TeamSettings>>) -> SocketAddr {
     let info = Info {
+        rules: khairan_server_store::Rules {
+            transcripts_allowed: true,
+            min_sync_interval_s: 1800,
+            project_creators: khairan_server_store::Creators::Everyone,
+            audit_retention_days: 365,
+            sign_in_days: 7,
+            max_file_bytes: 33_554_432,
+            allowed_groups: None,
+            admin_group: None,
+            team_settings: None,
+        },
         everyone_creates_projects: true,
         old_after_days: None,
         server_id,

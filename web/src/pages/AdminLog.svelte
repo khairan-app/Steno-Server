@@ -120,6 +120,10 @@
   onMount(() => {
     // Asked from the line of a person, on another page.
     [asked, lookup.person] = [lookup.person, null];
+    if (lookup.kind) {
+      [kind, lookup.kind] = [lookup.kind, ''];
+      void show();
+    }
     // Said once: a reload or a shared address says nothing of it.
     if (location.search) history.replaceState(history.state, '', location.pathname);
   });

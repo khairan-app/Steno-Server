@@ -35,6 +35,7 @@ use crate::config::Policy;
 use crate::limits::Reached;
 use crate::pages::Page;
 use crate::team_settings::TeamSettings;
+use khairan_server_store::Rules;
 
 /// Nothing of a browser's powers is used: this application never records.
 const PERMISSIONS: &str = "accelerometer=(), autoplay=(), camera=(), display-capture=(), encrypted-media=(), fullscreen=(), \
@@ -66,6 +67,8 @@ pub struct Info {
     pub everyone_creates_projects: bool,
     /// `version.old_after_days`.
     pub old_after_days: Option<u32>,
+    /// The rules of the configuration, as the log keeps them and the administration shows them.
+    pub rules: Rules,
 }
 
 /// The bounds on what a client may send and on how long it may take.

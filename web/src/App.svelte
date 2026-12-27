@@ -6,6 +6,7 @@
   import { routeOf } from './lib/routes';
   import { session, start } from './lib/session.svelte';
   import Account from './pages/Account.svelte';
+  import AdminRules from './pages/AdminRules.svelte';
   import AdminGroups from './pages/AdminGroups.svelte';
   import AdminLog from './pages/AdminLog.svelte';
   import AdminPeople from './pages/AdminPeople.svelte';
@@ -31,6 +32,7 @@
       {:else if route.page === 'admin-people'}<AdminPeople />
       {:else if route.page === 'admin-projects'}<AdminProjects />
       {:else if route.page === 'admin-groups'}<AdminGroups />
+      {:else if route.page === 'admin-rules'}<AdminRules />
       {:else if route.page === 'admin-log'}<AdminLog />
       {:else}<NotFound />{/if}
     {/key}

@@ -10,11 +10,13 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use khairan_server_store::is_unclean;
+use khairan_server_store::{Creators, Rules, is_unclean};
 use tokio_rustls::rustls::pki_types::pem::PemObject as _;
 use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use tokio_rustls::rustls::{self, ServerConfig};
 use toml::{Table, Value};
+
+use crate::team_settings::TeamSettings;
 
 /// The environment variable that holds the identity provider's client secret.
 pub const SECRET_VARIABLE: &str = "KHAIRAN_OIDC_CLIENT_SECRET";
@@ -52,6 +54,27 @@ pub struct Config {
     pub metrics: Option<SocketAddr>,
     /// After how many days the administrators are told that this build is old; `None`, never.
     pub old_after_days: Option<u32>,
+}
+
+impl Config {
+    /// What the server runs with: what the log says when it changes, and what the administrators read.
+    pub fn rules(&self, team_settings: Option<&TeamSettings>) -> Rules {
+        Rules {
+            transcripts_allowed: self.policy.transcripts_allowed,
+            min_sync_interval_s: self.policy.min_sync_interval_s,
+            project_creators: match &self.project_creators {
+                None => Creators::Everyone,
+                Some(groups) if groups.is_empty() => Creators::Administrators,
+                Some(groups) => Creators::Groups(groups.clone()),
+            },
+            audit_retention_days: self.audit_retention_days,
+            sign_in_days: self.sign_in_days,
+            max_file_bytes: self.policy.max_file_bytes,
+            allowed_groups: self.allowed_groups.clone(),
+            admin_group: self.admin_group.clone(),
+            team_settings: team_settings.map(TeamSettings::digest),
+        }
+    }
 }
 
 #[derive(Debug)]

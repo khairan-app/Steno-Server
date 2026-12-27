@@ -34,9 +34,19 @@ impl TeamSettings {
         self.hash.to_string()
     }
 
+    /// The keys of the file that are not handed out.
+    pub(crate) fn kept_back(&self) -> Vec<String> {
+        self.left_out.iter().map(|key| format!("privacy.{key}")).collect()
+    }
+
+    /// The bytes handed out, as text.
+    pub(crate) fn text(&self) -> String {
+        String::from_utf8_lossy(&self.body).into_owned()
+    }
+
     /// What to tell the operator when the file holds what is not handed out.
     pub fn left_out(&self) -> Option<String> {
-        let keys: Vec<String> = self.left_out.iter().map(|key| format!("privacy.{key}")).collect();
+        let keys = self.kept_back();
         (!keys.is_empty()).then(|| {
             let keys = keys.join(" and ");
             format!("the team settings hold {keys}, not handed out: a server never changes how long a computer keeps anything")

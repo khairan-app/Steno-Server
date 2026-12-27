@@ -18,6 +18,7 @@ use khairan_server::http::{Info, Limits, Log, serve};
 use khairan_server::metrics::Metrics;
 use khairan_server::oauth::{self, Clock};
 use khairan_server::sign_in::{Provider, outbound};
+use khairan_server::team_settings;
 use khairan_server_outbound::Resolve;
 use khairan_server_store::{Actor, Error, Store, Time};
 use serde_json::{Value, json};
@@ -38,9 +39,12 @@ pub(crate) struct Setup {
     pub(crate) name: &'static str,
     pub(crate) proxy: &'static str,
     pub(crate) access: &'static str,
+    /// The content of the team settings file, when there is one.
+    pub(crate) team_settings: Option<&'static str>,
 }
 
-pub(crate) const USUAL: Setup = Setup { name: "Orbis", proxy: BEHIND_PROXY, access: "admin_group = \"khairan-admins\"" };
+pub(crate) const USUAL: Setup =
+    Setup { name: "Orbis", proxy: BEHIND_PROXY, access: "admin_group = \"khairan-admins\"", team_settings: None };
 
 pub(crate) struct World {
     pub(crate) fake: Fake,
@@ -63,6 +67,9 @@ pub(crate) async fn world_with(setup: Setup) -> World {
     let folder = Folder::new();
     let data = folder.dir("data", 0o700);
     let authority = folder.file("authority.pem", &fake.authority_pem, 0o644);
+    let policy = setup.team_settings.map_or_else(String::new, |content| {
+        format!("[policy]\nteam_settings_file = \"{}\"\n", folder.file("team-settings.toml", content, 0o600).display())
+    });
     let text = format!(
         r#"data_dir = "{}"
 public_url = "{ORIGIN}"
@@ -77,7 +84,7 @@ ca_file = "{}"
 
 [access]
 {}
-"#,
+{policy}"#,
         data.display(),
         setup.name,
         setup.proxy,
@@ -96,12 +103,14 @@ ca_file = "{}"
     let lines = Arc::new(Mutex::new(Vec::new()));
     let sink = lines.clone();
     let log: Log = Arc::new(move |line| sink.lock().unwrap().push(line.to_string()));
+    let team = config.team_settings_file.as_deref().map(|file| Arc::new(team_settings::load(file).unwrap()));
     let info = Info {
+        rules: config.rules(team.as_deref()),
         server_id: store.server_id().to_string(),
         name: config.name.clone(),
         public_url: config.public_url.clone(),
         policy: config.policy,
-        team_settings: None,
+        team_settings: team,
         everyone_creates_projects: config.project_creators.is_none(),
         old_after_days: config.old_after_days,
     };

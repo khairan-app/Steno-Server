@@ -21,6 +21,17 @@ const ORIGIN: &str = "https://khairan.orbis.example";
 
 fn info() -> Info {
     Info {
+        rules: khairan_server_store::Rules {
+            transcripts_allowed: true,
+            min_sync_interval_s: 1800,
+            project_creators: khairan_server_store::Creators::Everyone,
+            audit_retention_days: 365,
+            sign_in_days: 7,
+            max_file_bytes: 33_554_432,
+            allowed_groups: None,
+            admin_group: None,
+            team_settings: None,
+        },
         everyone_creates_projects: true,
         old_after_days: None,
         server_id: "6b1f0c9e-2f4a-4c55-9a51-0a9d7e3b4c21".to_owned(),

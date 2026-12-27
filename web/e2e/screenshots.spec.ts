@@ -46,6 +46,10 @@ const shots: Record<string, (page: Page) => Promise<unknown>> = {
     await page.getByRole('dialog').getByRole('button', { name: 'Ajouter au projet' }).click();
     await expect(region(page, 'Groupes').getByRole('listitem')).toBeVisible();
   },
+  'admin-rules': async (page) => {
+    await page.goto('/admin/rules');
+    await expect(page.getByRole('button', { name: 'Copier' })).toBeVisible();
+  },
   'admin-log': async (page) => {
     await page.goto('/admin/log');
     await expect(page.getByRole('listitem').first()).toBeVisible();

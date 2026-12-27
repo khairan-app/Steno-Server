@@ -18,7 +18,7 @@ use khairan_server::sign_in::{Provider, outbound};
 use khairan_server::team_settings::{self, TeamSettings};
 use khairan_server::version;
 use khairan_server_outbound::ask_own_health;
-use khairan_server_store::{Creators, Id, Operator, Person, Rules, ServedBy, Store, Time, Verification, check_backup, restore};
+use khairan_server_store::{Id, Operator, Person, ServedBy, Store, Time, Verification, check_backup, restore};
 use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
 
@@ -179,6 +179,7 @@ fn start(config: Config) -> Result<(), String> {
     let team_settings = team_settings_of(&config)?.map(Arc::new);
     let store = Store::open(&config.data_dir).map_err(|e| format!("cannot open the data directory: {e}"))?;
     let info = Info {
+        rules: config.rules(team_settings.as_deref()),
         server_id: store.server_id().to_string(),
         name: config.name.clone(),
         public_url: config.public_url.clone(),
@@ -225,30 +226,11 @@ async fn listen(config: Config, info: Info, data: Data, updated: bool) -> Result
     let app = app(&info, data.clone(), sign_in, clock, &limits, log.clone(), metrics.clone());
     // Last of what can fail, so that the log says what the server served with, and before the
     // retention deletes anything.
-    let rules = rules(&config, info.team_settings.as_deref());
+    let rules = info.rules.clone();
     data.run(move |store| store.keep_rules(Time::now(), &rules)).await.map_err(|e| format!("cannot keep the policy: {e}"))?;
     tokio::spawn(maintain_daily(data, config.audit_retention_days, log, metrics));
     serve(listener, app, config.tls.map(TlsAcceptor::from), limits, stop).await;
     Ok(())
-}
-
-/// What of the configuration the log says when it changes.
-fn rules(config: &Config, team_settings: Option<&TeamSettings>) -> Rules {
-    Rules {
-        transcripts_allowed: config.policy.transcripts_allowed,
-        min_sync_interval_s: config.policy.min_sync_interval_s,
-        project_creators: match &config.project_creators {
-            None => Creators::Everyone,
-            Some(groups) if groups.is_empty() => Creators::Administrators,
-            Some(groups) => Creators::Groups(groups.clone()),
-        },
-        audit_retention_days: config.audit_retention_days,
-        sign_in_days: config.sign_in_days,
-        max_file_bytes: config.policy.max_file_bytes,
-        allowed_groups: config.allowed_groups.clone(),
-        admin_group: config.admin_group.clone(),
-        team_settings: team_settings.map(TeamSettings::digest),
-    }
 }
 
 fn team_settings_of(config: &Config) -> Result<Option<TeamSettings>, String> {

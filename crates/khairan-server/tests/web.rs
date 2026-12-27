@@ -1438,3 +1438,61 @@ async fn why_somebody_reads_is_said_to_who_may_ask_and_holds_nothing_of_a_meetin
     assert_eq!(keys, ["archived", "id", "name", "reasons", "role"]);
     assert_eq!(dan.get("/web/api/me/access").await.json()["projects"], json!([]));
 }
+
+#[tokio::test]
+async fn an_administrator_reads_the_rules_the_server_runs_with_and_nothing_else() {
+    // A group's name, a secret's file, a retention and a comment: none of them may be in the answer.
+    let access = "admin_group = \"khairan-admins\"\nallowed_groups = [\"khairan-admins\", \"staff\"]\n\
+                  project_creators = [\"leads\"]\nsign_in_days = 3\n\n[audit_log]\nretention_days = 90\n\n\
+                  [version]\nold_after_days = 120";
+    let team_settings = "# a note of the operator\n[team]\nname = \"Orbis\"\n[privacy]\naudio_retention_days = 7\n";
+    let world = world_with(Setup { access, team_settings: Some(team_settings), ..USUAL }).await;
+    let admin = world.browser("zoe", "Zoe", &["khairan-admins"]).await;
+    let member = world.browser("ada", "Ada", &["staff"]).await;
+    let logged = world.data.run(|store| {
+        let mut out = Vec::new();
+        store.export_audit(&mut out)?;
+        Ok(out.len())
+    });
+    let logged = logged.await.unwrap();
+
+    assert_eq!(code(&member.get("/web/api/admin/rules").await), (403, "forbidden".to_owned()));
+    let answer = admin.get("/web/api/admin/rules").await;
+    assert_eq!(answer.status, 200);
+    assert_eq!(
+        answer.json(),
+        json!({
+            "transcripts_allowed": true,
+            "project_creators": "some_groups",
+            "allowed_groups": "some_groups",
+            "admin_group": "one_group",
+            "sign_in_days": 3,
+            "audit_retention_days": 90,
+            "min_sync_interval_s": 1800,
+            "max_file_bytes": 33_554_432,
+            "old_after_days": 120,
+            "team_settings": { "text": "steno_format = 1\n\n[privacy]\n\n[team]\nname = \"Orbis\"\n", "left_out": ["privacy.audio_retention_days"] },
+        })
+    );
+    for hidden in ["staff", "leads", "khairan-admins", "a note of the operator", "audio_retention_days = ", "/", "-----BEGIN"] {
+        assert!(!answer.body.contains(hidden), "{hidden} in {}", answer.body);
+    }
+    // Reading the rules is no event.
+    let after = world.data.run(|store| {
+        let mut out = Vec::new();
+        store.export_audit(&mut out)?;
+        Ok(out.len())
+    });
+    assert_eq!(after.await.unwrap(), logged);
+}
+
+#[tokio::test]
+async fn a_server_with_the_usual_rules_says_them_and_that_it_hands_out_no_settings() {
+    let world = world().await;
+    let admin = world.browser("zoe", "Zoe", &["khairan-admins"]).await;
+    let rules = admin.get("/web/api/admin/rules").await.json();
+    assert_eq!(
+        (&rules["project_creators"], &rules["allowed_groups"], &rules["old_after_days"], &rules["team_settings"]),
+        (&json!("everyone"), &json!("everyone"), &Value::Null, &Value::Null)
+    );
+}

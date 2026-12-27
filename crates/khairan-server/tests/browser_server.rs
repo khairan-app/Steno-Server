@@ -24,6 +24,7 @@ use khairan_server::data::Data;
 use khairan_server::http::{Info, Limits, Log, serve};
 use khairan_server::oauth::{self, Clock};
 use khairan_server::sign_in::{Provider, outbound};
+use khairan_server::team_settings;
 use khairan_server_outbound::Resolve;
 use khairan_server_store::{Actor, CheckedMeeting, Id, MeetingFacts, Right, Role, SignIn, Store, Time};
 use provider::{CLIENT_ID, Key, SECRET};
@@ -199,10 +200,17 @@ async fn serve_for_browsers() {
     let folder = Folder::new();
     let data = folder.dir("data", 0o700);
     let authority = folder.file("authority.pem", &fake.authority_pem, 0o644);
+    // Team settings in one world only: the others say that there are none.
+    let policy = (seed_name == "orbis").then(|| {
+        let settings = "# The operator's note\n[team]\nname = \"Orbis\"\n\n[[vocabulary]]\nterm = \"Tamarin\"\n\n\
+                        [privacy]\naudio_retention_days = 30\n";
+        format!("[policy]\nteam_settings_file = \"{}\"\n", folder.file("team-settings.toml", settings, 0o600).display())
+    });
+    let policy = policy.unwrap_or_default();
     let text = format!(
         "data_dir = \"{}\"\npublic_url = \"http://{address}\"\ninsecure_development = true\nname = \"Orbis\"\n\
          listen = \"{address}\"\n[identity_provider]\nissuer = \"{}\"\nclient_id = \"{CLIENT_ID}\"\nca_file = \"{}\"\n\
-         [access]\nadmin_group = \"khairan-admins\"\n",
+         [access]\nadmin_group = \"khairan-admins\"\n{policy}",
         data.display(),
         fake.issuer,
         authority.display(),
@@ -219,12 +227,14 @@ async fn serve_for_browsers() {
         other => panic!("no world is called {other}"),
     }
 
+    let team = config.team_settings_file.as_deref().map(|file| Arc::new(team_settings::load(file).unwrap()));
     let info = Info {
+        rules: config.rules(team.as_deref()),
         server_id: store.server_id().to_string(),
         name: config.name.clone(),
         public_url: config.public_url.clone(),
         policy: config.policy,
-        team_settings: None,
+        team_settings: team,
         everyone_creates_projects: true,
         old_after_days: None,
     };

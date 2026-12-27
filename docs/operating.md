@@ -222,7 +222,8 @@ cleanly on `SIGTERM`.
 
 ## 3. Configure, and TLS
 
-Every key is in [`khairan-server.example.toml`](khairan-server.example.toml). The server does not
+The administrators read the rules the server runs with on the « Règles » page of the administration,
+each with its key; they are changed here only. Every key is in [`khairan-server.example.toml`](khairan-server.example.toml). The server does not
 start on an unknown key or an unsafe setting, and says all that is wrong at once. A change takes a
 restart (`docker compose restart server`).
 
