@@ -491,6 +491,129 @@ async fn the_history_is_read_a_page_at_a_time() {
     }
 }
 
+fn refused(status: u16, code: &str) -> (u16, String) {
+    (status, code.to_owned())
+}
+
+#[tokio::test]
+async fn only_owners_archive_reopen_and_delete_and_the_administrator_only_when_no_owner_is_left() {
+    let world = world().await;
+    let (ada, bob, cleo, dan, zoe, project) = people(&world).await;
+    let base = format!("/web/api/projects/{project}");
+    let admin = format!("/web/api/admin/projects/{project}");
+    for who in [&bob, &cleo] {
+        for change in ["archive", "reopen"] {
+            assert_eq!(code(&who.post(&format!("{base}/{change}"), json!({})).await), refused(403, "forbidden"));
+        }
+        assert_eq!(code(&who.delete(&base).await), refused(403, "forbidden"));
+        assert_eq!(code(&who.delete(&admin).await), refused(403, "forbidden"));
+    }
+    for who in [&dan, &zoe] {
+        for change in ["archive", "reopen"] {
+            assert_eq!(code(&who.post(&format!("{base}/{change}"), json!({})).await), refused(404, "not_found"));
+        }
+        assert_eq!(code(&who.delete(&base).await), refused(404, "not_found"));
+    }
+    assert_eq!(code(&dan.delete(&admin).await), refused(403, "forbidden"));
+    assert_eq!(code(&zoe.delete(&admin).await), refused(409, "has_owner"));
+    // An administrator who reads or contributes is a member like another.
+    for role in ["reader", "contributor"] {
+        assert_eq!(zoe.give(&project, &zoe, role).await.status, 204);
+        assert_eq!(code(&zoe.post(&format!("{base}/archive"), json!({})).await), refused(403, "forbidden"));
+        assert_eq!(code(&zoe.delete(&base).await), refused(403, "forbidden"));
+        assert_eq!(code(&zoe.delete(&admin).await), refused(409, "has_owner"));
+    }
+    // The owner does, and one who is an administrator and an owner does what an owner does.
+    assert_eq!(ada.post(&format!("{base}/archive"), json!({})).await.status, 204);
+    assert_eq!(ada.post(&format!("{base}/reopen"), json!({})).await.status, 204);
+    assert_eq!(zoe.give(&project, &zoe, "owner").await.status, 204);
+    assert_eq!(zoe.post(&format!("{base}/archive"), json!({})).await.status, 204);
+    assert_eq!(zoe.post(&format!("{base}/reopen"), json!({})).await.status, 204);
+    assert_eq!(zoe.delete(&base).await.status, 204);
+}
+
+#[tokio::test]
+async fn a_page_says_that_a_project_is_archived_and_its_members_are_still_managed() {
+    let world = world().await;
+    let (ada, bob, cleo, dan, zoe, project) = people(&world).await;
+    let base = format!("/web/api/projects/{project}");
+    assert_eq!(ada.get(&base).await.json()["archived"], false);
+    assert_eq!(ada.post(&format!("{base}/archive"), json!({})).await.status, 204);
+    for who in [&ada, &cleo, &zoe] {
+        assert_eq!(who.get(&base).await.json()["archived"], true);
+    }
+    assert_eq!(cleo.get("/web/api/projects").await.json()["projects"][0]["archived"], true);
+    assert_eq!(zoe.get("/web/api/admin/projects").await.json()["projects"][0]["archived"], true);
+    assert_eq!(ada.give(&project, &dan, "reader").await.status, 204);
+    assert_eq!(ada.delete(&format!("{base}/members/{}", bob.id)).await.status, 204);
+    assert_eq!(ada.send("PATCH", &base, json!({ "name": "Saki API" })).await.status, 204);
+    assert_eq!(ada.post(&format!("{base}/reopen"), json!({})).await.status, 204);
+    assert_eq!(ada.get(&base).await.json()["archived"], false);
+    let events = ada.get(&format!("{base}/history")).await.json()["events"].clone();
+    let actions: Vec<&str> = events.as_array().unwrap().iter().filter_map(|e| e["action"].as_str()).collect();
+    let since = ["project_reopened", "project_renamed", "role_removed", "role_granted", "project_archived"];
+    assert_eq!(&actions[..since.len()], since, "{events}");
+}
+
+#[tokio::test]
+async fn a_deletion_is_asked_in_one_way_only() {
+    let world = world().await;
+    let (ada, _bob, _cleo, _dan, zoe, project) = people(&world).await;
+    let base = format!("/web/api/projects/{project}");
+    let admin = format!("/web/api/admin/projects/{project}");
+    for (who, path) in [(&ada, &base), (&zoe, &admin)] {
+        for odd in ["?leave_without_owner=true", "?confirm=Tamarin", "?"] {
+            assert_eq!(code(&who.delete(&format!("{path}{odd}")).await), refused(400, "invalid_request"), "{path}{odd}");
+        }
+        assert_eq!(code(&who.send("DELETE", path, json!({ "name": "Tamarin API" })).await), refused(400, "invalid_request"));
+        let bare = world.send("DELETE", path, &[("Cookie", &who.cookie), ("Origin", ORIGIN)], "").await;
+        assert_eq!(code(&bare), refused(403, "csrf_refused"));
+    }
+    assert_eq!(ada.get(&base).await.status, 200);
+}
+
+#[tokio::test]
+async fn a_page_left_open_on_a_deleted_project_is_told_that_it_is_not_there() {
+    let world = world().await;
+    let (ada, bob, _cleo, dan, zoe, project) = people(&world).await;
+    let base = format!("/web/api/projects/{project}");
+    let admin = format!("/web/api/admin/projects/{project}");
+    assert_eq!(ada.give(&project, &zoe, "owner").await.status, 204);
+    assert_eq!(ada.delete(&base).await.status, 204);
+    let gone = refused(404, "not_found");
+    for who in [&ada, &bob, &zoe] {
+        for path in [base.clone(), format!("{base}/history"), format!("/web/api/people?project={project}&q=dan")] {
+            assert_eq!(code(&who.get(&path).await), gone, "{path}");
+        }
+        for answer in [
+            who.send("PATCH", &base, json!({ "name": "Saki API" })).await,
+            who.give(&project, &dan, "reader").await,
+            who.delete(&format!("{base}/members/{}", bob.id)).await,
+            who.delete(&format!("{base}/members/{}", who.id)).await,
+            who.post(&format!("{base}/archive"), json!({})).await,
+            who.post(&format!("{base}/reopen"), json!({})).await,
+            who.delete(&base).await,
+        ] {
+            assert_eq!(code(&answer), gone);
+        }
+        assert_eq!(who.get("/web/api/projects").await.json()["projects"], json!([]));
+    }
+    assert_eq!(code(&zoe.delete(&admin).await), gone);
+    assert_eq!(zoe.get("/web/api/admin/projects").await.json()["projects"], json!([]));
+}
+
+#[tokio::test]
+async fn an_administrator_deletes_a_project_after_taking_its_owners_away_in_so_many_words() {
+    let world = world().await;
+    let (ada, _bob, _cleo, _dan, zoe, project) = people(&world).await;
+    let admin = format!("/web/api/admin/projects/{project}");
+    assert_eq!(code(&zoe.delete(&admin).await), refused(409, "has_owner"));
+    let own = format!("/web/api/projects/{project}/members/{}?leave_without_owner=true", ada.id);
+    assert_eq!(zoe.delete(&own).await.status, 204);
+    assert_eq!(zoe.delete(&admin).await.status, 204);
+    assert_eq!(code(&zoe.delete(&admin).await), refused(404, "not_found"));
+}
+
 #[tokio::test]
 async fn the_directory_cannot_be_copied() {
     let world = world().await;
@@ -555,7 +678,10 @@ async fn administrators_alone_see_everybody_and_close_accounts() {
     assert_eq!(listed["people"].as_array().unwrap().len(), 5);
     assert_eq!(listed["people"][4], json!({ "id": zoe.id, "name": "Zoe", "email": "zoe@orbis.example", "role": "admin", "closed": false }));
     let projects = zoe.get("/web/api/admin/projects").await.json();
-    assert_eq!(projects["projects"], json!([{ "id": project, "name": "Tamarin API", "members": 3, "owners": 1, "meetings": 0 }]));
+    assert_eq!(
+        projects["projects"],
+        json!([{ "id": project, "name": "Tamarin API", "members": 3, "owners": 1, "meetings": 0, "archived": false }])
+    );
     assert_eq!(zoe.get("/web/api/me").await.json()["role"], "admin");
 
     assert_eq!(zoe.post(&revoke, json!({})).await.status, 204);

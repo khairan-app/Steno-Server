@@ -67,6 +67,7 @@ pub struct Project {
     pub name: String,
     pub role: Role,
     pub subscribed: bool,
+    pub archived: bool,
 }
 
 /// Names stay out: what is printed may end up in a log.
@@ -183,12 +184,13 @@ impl<'t> Tx<'t> {
 impl Proof<'_> {
     /// The project's name and the person's place in it.
     pub fn info(&self) -> Result<Project, Error> {
-        let (name, subscribed) = self.tx.db.query_row(
-            "SELECT name, EXISTS (SELECT 1 FROM subscription WHERE project_id = ?1 AND person_id = ?2) FROM project WHERE id = ?1",
+        let (name, subscribed, archived) = self.tx.db.query_row(
+            "SELECT name, EXISTS (SELECT 1 FROM subscription WHERE project_id = ?1 AND person_id = ?2), archived_at IS NOT NULL
+             FROM project WHERE id = ?1",
             [self.project, self.actor.person],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
-        Ok(Project { id: self.project, name, role: self.role, subscribed })
+        Ok(Project { id: self.project, name, role: self.role, subscribed, archived })
     }
 
     /// The entries of the project: ids, dates and who shared each, no content.
@@ -219,11 +221,23 @@ impl Proof<'_> {
     /// Creates or replaces the person's own entry of this share id. Someone else's entry of the
     /// same share id is never touched.
     pub fn share(&self, meeting: &CheckedMeeting) -> Result<Shared, Error> {
+        self.put(meeting, false)
+    }
+
+    /// As [`Proof::share`] for a person who has an entry of this share id, and nothing otherwise:
+    /// an update must not put back what an owner removed (`If-Match: *`).
+    pub fn share_replacing(&self, meeting: &CheckedMeeting) -> Result<Shared, Error> {
+        self.put(meeting, true)
+    }
+
+    fn put(&self, meeting: &CheckedMeeting, replace_only: bool) -> Result<Shared, Error> {
         self.need(Right::Contribute)?;
+        self.takes_new()?;
         let facts = meeting.facts;
         match self.tx.find_entry("shared_by = ?1 AND share_id = ?2", [self.actor.person, facts.share_id])? {
             Some(mine) if mine.project != self.project => Err(Error::Conflict),
             Some(mine) => self.update(&mine, meeting),
+            None if replace_only => Err(Error::NotShared),
             None => {
                 let count: i64 =
                     self.tx.db.query_row("SELECT count(*) FROM shared_meeting WHERE project_id = ?1", [self.project], |r| r.get(0))?;
@@ -297,6 +311,7 @@ impl Proof<'_> {
     /// Replaces the file of an entry. It stays its sharer's: `shared_by` does not change.
     pub fn replace(&self, entry: Id, meeting: &CheckedMeeting) -> Result<Shared, Error> {
         self.need(Right::Contribute)?;
+        self.takes_new()?;
         let old = self.entry(entry)?;
         self.may_change(&old)?;
         if meeting.facts.share_id != old.share_id {
@@ -306,14 +321,21 @@ impl Proof<'_> {
     }
 
     /// Removes an entry. Its file goes at once when nothing else uses it. Whoever shared it takes it
-    /// back even as a reader: what one may no longer add to, one may still leave.
+    /// back even as a reader: what one may no longer add to, one may still leave. An owner removes
+    /// what anybody shared, which the log tells apart, with whose it was: the entry is gone.
     pub fn withdraw(&self, entry: Id) -> Result<(), Error> {
         let old = self.entry(entry)?;
-        self.may_change(&old)?;
+        let (action, person) = if old.shared_by == self.actor.person {
+            (Action::MeetingWithdrawn, None)
+        } else if self.role == Role::Owner {
+            (Action::MeetingRemoved, Some(old.shared_by))
+        } else {
+            return Err(Error::NotYours);
+        };
         self.tx.change(|| {
             self.tx.files.borrow_mut().push(old.file);
             self.tx.db.execute("DELETE FROM shared_meeting WHERE id = ?1", [entry])?;
-            self.tx.record(&Record { entry: Some(entry), share_id: Some(old.share_id), ..self.record(Action::MeetingWithdrawn) })
+            self.tx.record(&Record { entry: Some(entry), share_id: Some(old.share_id), person, ..self.record(action) })
         })
     }
 

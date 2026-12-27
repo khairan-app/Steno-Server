@@ -163,6 +163,11 @@ Do not settle these in code, in a pull request or in documentation. Write them u
   new audit column goes at the end of `COLUMNS`, or old hashes stop matching.
 - **A new table** is listed as kept or emptied in `backup.rs`: whatever opens a session, a token, a
   code or their hashes, is emptied from every copy of the database. A test fails until it is listed.
+- **A new write into a project** asks `Proof::takes_new` in its transaction, after the role: an
+  archived project takes nothing new (a move into a project too, when it is written).
+- **A new table that belongs to a project** is deleted in `delete_project` (`lifecycle.rs`).
+- **A page's query of the audit log** goes through an index, never along the log, which grows with
+  every file fetched. A new action of a project's history goes in `history_actions!` (`db.rs`).
 - **The measures** (`crates/khairan-server-store/src/measure.rs`) are run by hand after a change to
   the store's lock, its transactions or the audit log; their figures are in the design, section 4.
 - **Security first**: the server is a network service with authentication. A threat model and

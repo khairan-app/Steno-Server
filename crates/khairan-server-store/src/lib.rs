@@ -6,6 +6,7 @@ mod backup;
 mod db;
 mod error;
 mod files;
+mod lifecycle;
 #[cfg(test)]
 mod measure;
 mod meetings;

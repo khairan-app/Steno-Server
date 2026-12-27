@@ -243,8 +243,8 @@ fn restore_from(config: &Config, folder: &Path) -> Result<(), String> {
     print(format_args!(
         "restored the backup of {made}. Every computer is signed out.\n\
          This is the server as it was then: people removed from a project since then can read it again, accounts closed \
-         since then are open again, and meetings withdrawn since then are back. Ask the owners of the projects to look at \
-         their members and their meetings.\n\
+         since then are open again, and meetings withdrawn since then are back, as are meetings removed and projects \
+         deleted since then. Ask the owners of the projects to look at their members and their meetings.\n\
          Meetings shared since then are not here: the apps delete the copies they fetched of them."
     ))
 }

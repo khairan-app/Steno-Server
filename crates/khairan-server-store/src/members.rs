@@ -5,6 +5,7 @@
 use rusqlite::{OptionalExtension, Row, params};
 
 use crate::audit::{Action, Record};
+use crate::db::history_actions;
 use crate::rights::project_name;
 use crate::value::Time;
 use crate::{Administration, Error, Id, Proof, Right, Role, Tx};
@@ -14,6 +15,15 @@ pub const HISTORY_PAGE: u16 = 50;
 
 /// People one search gives at most.
 const FOUND: usize = 20;
+
+/// One page of a project's history.
+const HISTORY: &str = concat!(
+    "SELECT e.seq, e.at, e.action, a.id, a.name, p.id, p.name, e.role, e.as_administrator
+     FROM audit_event e LEFT JOIN person a ON a.id = e.actor LEFT JOIN person p ON p.id = e.person
+     WHERE e.project = ?1 AND e.seq < ?2 AND e.action IN ",
+    history_actions!(),
+    " ORDER BY e.seq DESC LIMIT ?3"
+);
 
 /// A person, by id and name.
 #[derive(Clone)]
@@ -85,6 +95,7 @@ pub struct AdminProject {
     pub members: i64,
     pub owners: i64,
     pub meetings: i64,
+    pub archived: bool,
 }
 
 // Names stay out: what is printed may end up in a log.
@@ -145,14 +156,9 @@ impl Tx<'_> {
     }
 
     fn history(&self, project: Id, before: Option<i64>) -> Result<History, Error> {
-        let sql = "SELECT e.seq, e.at, e.action, a.id, a.name, p.id, p.name, e.role, e.as_administrator
-                   FROM audit_event e LEFT JOIN person a ON a.id = e.actor LEFT JOIN person p ON p.id = e.person
-                   WHERE e.project = ?1 AND e.seq < ?2
-                     AND e.action IN ('project_created', 'project_renamed', 'role_granted', 'role_changed', 'role_removed')
-                   ORDER BY e.seq DESC LIMIT ?3";
         let mut events: Vec<Event> = self
             .db
-            .prepare(sql)?
+            .prepare(HISTORY)?
             .query_map(params![project, before.unwrap_or(i64::MAX), i64::from(HISTORY_PAGE) + 1], |r| {
                 Ok(Event {
                     seq: r.get(0)?,
@@ -256,10 +262,10 @@ impl Administration<'_> {
         self.tx.find_people(query)
     }
 
-    /// The project's name, for an administrator who is not a member.
-    pub fn project_name(&self, project: Id) -> Result<String, Error> {
-        let sql = "SELECT name FROM project WHERE id = ?1";
-        self.tx.db.query_row(sql, [project], |r| r.get(0)).optional()?.ok_or(Error::NotFound)
+    /// The project's name, and whether it is archived, for an administrator who is not a member.
+    pub fn project_summary(&self, project: Id) -> Result<(String, bool), Error> {
+        let sql = "SELECT name, archived_at IS NOT NULL FROM project WHERE id = ?1";
+        self.tx.db.query_row(sql, [project], |r| Ok((r.get(0)?, r.get(1)?))).optional()?.ok_or(Error::NotFound)
     }
 
     /// Everybody who ever signed in.
@@ -277,16 +283,45 @@ impl Administration<'_> {
                      (SELECT count(*) FROM project_grant g WHERE g.project_id = p.id),
                      (SELECT count(*) FROM project_grant g JOIN person o ON o.id = g.person_id
                       WHERE g.project_id = p.id AND g.role = 'owner' AND o.closed_at IS NULL),
-                     (SELECT count(*) FROM shared_meeting m WHERE m.project_id = p.id)
+                     (SELECT count(*) FROM shared_meeting m WHERE m.project_id = p.id),
+                     p.archived_at IS NOT NULL
                    FROM project p ORDER BY p.name, p.id";
         let projects = self
             .tx
             .db
             .prepare(sql)?
             .query_map([], |r| {
-                Ok(AdminProject { id: r.get(0)?, name: r.get(1)?, members: r.get(2)?, owners: r.get(3)?, meetings: r.get(4)? })
+                Ok(AdminProject {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    members: r.get(2)?,
+                    owners: r.get(3)?,
+                    meetings: r.get(4)?,
+                    archived: r.get(5)?,
+                })
             })?
             .collect::<Result<_, _>>()?;
         Ok(projects)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rusqlite::Connection;
+
+    use super::*;
+
+    /// The log grows with every file fetched, and a page is read while holding the only connection:
+    /// it goes through the index of the history's own actions. SQLite uses a partial index only when
+    /// the query's list is the index's, so an action added on one side is seen here.
+    #[test]
+    fn a_page_of_history_does_not_depend_on_the_length_of_the_log() {
+        let mut db = Connection::open_in_memory().unwrap();
+        crate::db::migrate(&mut db).unwrap();
+        let mut statement = db.prepare(&format!("EXPLAIN QUERY PLAN {HISTORY}")).unwrap();
+        let plan: Vec<String> = statement.query_map(params![1, 2, 3], |r| r.get(3)).unwrap().collect::<Result<_, _>>().unwrap();
+        let log = "SEARCH e USING INDEX audit_event_history (project=? AND seq<?)";
+        assert!(plan.iter().any(|step| step == log), "{plan:?}");
+        assert!(!plan.iter().any(|step| step.contains("SCAN") || step.contains("TEMP B-TREE")), "{plan:?}");
     }
 }
