@@ -1,0 +1,18 @@
+{
+  "about": "The app holds this version already.",
+  "answer": {
+    "body": null,
+    "headers": {
+      "etag": "\"sha256:9a9377e53af43e51331bbc777a391ec69ff3b3a96f3604141e9eef1abff127fd\""
+    },
+    "status": 304
+  },
+  "request": {
+    "headers": {
+      "authorization": "Bearer {access_token}",
+      "if-none-match": "\"sha256:9a9377e53af43e51331bbc777a391ec69ff3b3a96f3604141e9eef1abff127fd\""
+    },
+    "method": "GET",
+    "path": "/api/v1/meetings/{entry_id}/file"
+  }
+}

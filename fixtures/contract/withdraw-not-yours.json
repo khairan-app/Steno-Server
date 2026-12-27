@@ -1,0 +1,22 @@
+{
+  "about": "A reader of the project did not share this meeting.",
+  "answer": {
+    "body": {
+      "error": {
+        "code": "not_yours",
+        "message": "shared by someone else"
+      }
+    },
+    "headers": {
+      "content-type": "application/json"
+    },
+    "status": 403
+  },
+  "request": {
+    "headers": {
+      "authorization": "Bearer {access_token}"
+    },
+    "method": "DELETE",
+    "path": "/api/v1/meetings/{entry_id}"
+  }
+}

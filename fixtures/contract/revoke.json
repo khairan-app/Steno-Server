@@ -1,0 +1,18 @@
+{
+  "about": "Sign-out.",
+  "answer": {
+    "body": null,
+    "headers": {},
+    "status": 200
+  },
+  "request": {
+    "body": {
+      "token": "{refresh_token}"
+    },
+    "headers": {
+      "content-type": "application/x-www-form-urlencoded"
+    },
+    "method": "POST",
+    "path": "/oauth/revoke"
+  }
+}

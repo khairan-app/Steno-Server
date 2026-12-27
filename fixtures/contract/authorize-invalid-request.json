@@ -1,0 +1,15 @@
+{
+  "about": "A mistake in the request goes back to the app, on its loopback address.",
+  "answer": {
+    "body": null,
+    "headers": {
+      "location": "http://127.0.0.1:49152/callback?error=invalid_request&state=made-up-state-of-the-app"
+    },
+    "status": 303
+  },
+  "request": {
+    "headers": {},
+    "method": "GET",
+    "path": "/oauth/authorize?response_type=code&client_id=khairan-app&redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2Fcallback&state=made-up-state-of-the-app&code_challenge=Sdx0-WCdalDP66_6loYfhcwQ7Iagap34cVSam3j4X9E&code_challenge_method=plain"
+  }
+}

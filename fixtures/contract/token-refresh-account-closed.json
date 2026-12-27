@@ -1,0 +1,27 @@
+{
+  "about": "The account is closed: the one refusal on which the app deletes its copies.",
+  "answer": {
+    "body": {
+      "account": "closed",
+      "error": "invalid_grant",
+      "person_id": "{person_id}",
+      "server_id": "{server_id}"
+    },
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json"
+    },
+    "status": 400
+  },
+  "request": {
+    "body": {
+      "grant_type": "refresh_token",
+      "refresh_token": "{refresh_token}"
+    },
+    "headers": {
+      "content-type": "application/x-www-form-urlencoded"
+    },
+    "method": "POST",
+    "path": "/oauth/token"
+  }
+}

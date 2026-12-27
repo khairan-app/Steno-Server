@@ -1,0 +1,15 @@
+{
+  "about": "Unsubscribing, or not being subscribed.",
+  "answer": {
+    "body": null,
+    "headers": {},
+    "status": 204
+  },
+  "request": {
+    "headers": {
+      "authorization": "Bearer {access_token}"
+    },
+    "method": "DELETE",
+    "path": "/api/v1/subscriptions/{project_id}"
+  }
+}

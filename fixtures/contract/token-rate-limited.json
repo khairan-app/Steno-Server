@@ -1,0 +1,25 @@
+{
+  "about": "Too many tokens that this server never made: the app keeps its own and tries later.",
+  "answer": {
+    "body": {
+      "error": "temporarily_unavailable"
+    },
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json",
+      "retry-after": "60"
+    },
+    "status": 429
+  },
+  "request": {
+    "body": {
+      "grant_type": "refresh_token",
+      "refresh_token": "a-token-this-server-never-made"
+    },
+    "headers": {
+      "content-type": "application/x-www-form-urlencoded"
+    },
+    "method": "POST",
+    "path": "/oauth/token"
+  }
+}

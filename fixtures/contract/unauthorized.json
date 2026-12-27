@@ -1,0 +1,21 @@
+{
+  "about": "Without a valid token, every path under /api/v1 but /server answers this.",
+  "answer": {
+    "body": {
+      "error": {
+        "code": "unauthorized",
+        "message": "a valid token is required"
+      }
+    },
+    "headers": {
+      "content-type": "application/json",
+      "www-authenticate": "Bearer"
+    },
+    "status": 401
+  },
+  "request": {
+    "headers": {},
+    "method": "GET",
+    "path": "/api/v1/me"
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "about": "A request past the server's size, refused before it is read.",
+  "answer": {
+    "body": {
+      "error": {
+        "code": "too_large",
+        "message": "the request body is too large"
+      }
+    },
+    "headers": {
+      "content-type": "application/json"
+    },
+    "status": 413
+  },
+  "request": {
+    "headers": {
+      "authorization": "Bearer {access_token}",
+      "content-length": "10000000"
+    },
+    "method": "POST",
+    "path": "/api/v1/projects"
+  }
+}

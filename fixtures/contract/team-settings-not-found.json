@@ -1,0 +1,22 @@
+{
+  "about": "The company set no team settings.",
+  "answer": {
+    "body": {
+      "error": {
+        "code": "not_found",
+        "message": "not found"
+      }
+    },
+    "headers": {
+      "content-type": "application/json"
+    },
+    "status": 404
+  },
+  "request": {
+    "headers": {
+      "authorization": "Bearer {access_token}"
+    },
+    "method": "GET",
+    "path": "/api/v1/team-settings?format=1"
+  }
+}

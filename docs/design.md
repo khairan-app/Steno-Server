@@ -744,6 +744,11 @@ of the endpoints, the sign-in, the sync manifest, the errors, the versions and t
 app accepts. A change to the API is made there first. Every shared meeting belongs to a project of the
 server (Q19): a meeting is never shared with named people only.
 
+The contract case by case, request and whole answer, is in `fixtures/contract/` (#101): `tests/contract.rs`
+plays each against the real service, and fails for a route of the app's door or an error code without
+one. A change of these files is a change of the contract and goes with a pull request in the app
+repository.
+
 ### What the server does for the contract to hold
 
 **Identity and sign-in**

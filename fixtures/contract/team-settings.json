@@ -1,0 +1,18 @@
+{
+  "about": "The company's settings, for anybody signed in.",
+  "answer": {
+    "body": "steno_format = 1\n\n[audio]\nvocabulary = [\"Orbis\", \"Tamarin API\", \"Brindille\", \"Équipe Glycine\"]\n\n[not_yet_known]\nkept = true\n\n[privacy]\nexcluded_titles = [\"Entretien annuel\", \"Annual review\"]\n\n[profile]\nlanguage = \"fr\"\nteam = \"Orbis\"\n",
+    "headers": {
+      "content-type": "application/toml",
+      "etag": "\"sha256:8434cac429578213a46800b94704ec01737cec956fca70febbe60c901e0c094a\""
+    },
+    "status": 200
+  },
+  "request": {
+    "headers": {
+      "authorization": "Bearer {access_token}"
+    },
+    "method": "GET",
+    "path": "/api/v1/team-settings?format=1"
+  }
+}

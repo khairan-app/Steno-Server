@@ -1,0 +1,22 @@
+{
+  "about": "The server failed: the app keeps the copy it has and asks again later.",
+  "answer": {
+    "body": {
+      "error": {
+        "code": "server_error",
+        "message": "the server failed"
+      }
+    },
+    "headers": {
+      "content-type": "application/json"
+    },
+    "status": 500
+  },
+  "request": {
+    "headers": {
+      "authorization": "Bearer {access_token}"
+    },
+    "method": "GET",
+    "path": "/api/v1/meetings/{entry_id}/file"
+  }
+}

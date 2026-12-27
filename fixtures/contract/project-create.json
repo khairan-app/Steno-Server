@@ -1,0 +1,27 @@
+{
+  "about": "Whoever creates a project owns it.",
+  "answer": {
+    "body": {
+      "archived": false,
+      "id": "{project_id}",
+      "name": "Ocelot",
+      "role": "owner",
+      "subscribed": false
+    },
+    "headers": {
+      "content-type": "application/json"
+    },
+    "status": 201
+  },
+  "request": {
+    "body": {
+      "name": "Ocelot"
+    },
+    "headers": {
+      "authorization": "Bearer {access_token}",
+      "content-type": "application/json"
+    },
+    "method": "POST",
+    "path": "/api/v1/projects"
+  }
+}

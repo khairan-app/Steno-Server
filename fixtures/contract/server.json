@@ -1,0 +1,32 @@
+{
+  "about": "What the app asks before it signs in.",
+  "answer": {
+    "body": {
+      "api_versions": [
+        1
+      ],
+      "name": "Orbis",
+      "policy": {
+        "max_file_bytes": 33554432,
+        "min_sync_interval_s": 1800,
+        "transcripts_allowed": true
+      },
+      "server_id": "{server_id}",
+      "server_version": "{server_version}",
+      "sign_in": {
+        "authorization_endpoint": "https://khairan.orbis.example/oauth/authorize",
+        "revocation_endpoint": "https://khairan.orbis.example/oauth/revoke",
+        "token_endpoint": "https://khairan.orbis.example/oauth/token"
+      }
+    },
+    "headers": {
+      "content-type": "application/json"
+    },
+    "status": 200
+  },
+  "request": {
+    "headers": {},
+    "method": "GET",
+    "path": "/api/v1/server"
+  }
+}

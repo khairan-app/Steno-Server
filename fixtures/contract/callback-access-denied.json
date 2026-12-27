@@ -1,0 +1,17 @@
+{
+  "about": "The provider refused the person: the app is told, and gets no code.",
+  "answer": {
+    "body": null,
+    "headers": {
+      "location": "http://127.0.0.1:49152/callback?error=access_denied&state=made-up-state-of-the-app"
+    },
+    "status": 303
+  },
+  "request": {
+    "headers": {
+      "cookie": "__Host-khairan-sign-in={browser_cookie}"
+    },
+    "method": "GET",
+    "path": "/oauth/callback?state={provider_state}&error=access_denied"
+  }
+}
