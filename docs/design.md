@@ -368,11 +368,15 @@ looked for being few and among the oldest:
 | A page of one person's events, with the write of the request | 5 to 16 ms, nearly all of it the commit |
 | Verifying the chain | 1.0 s; reads meanwhile take 14 ms at the 99th percentile, 17 ms at worst |
 | Downloading the whole log | 1.6 s without HTTP; reads meanwhile take 12 ms at the 99th percentile, 16 ms at worst |
+| A page of one's own part, for somebody with 50,000 events of their own and 1,000 about them | 2 ms (#117) |
+| A page of the 2,000 meetings one shared, and who received one that is read a lot | under 1 ms |
+| Downloading those 51,000 events | 1.9 s without HTTP; reads meanwhile take 32 ms at the 99th percentile, 38 ms at worst, on a machine that was busy with other things |
 
 A page holds the writing connection; verifying and downloading use the read-only one. The pages have
 four indexes of their own, and they cost: the database of that million events is 510 MB with them and
 257 MB without, and writing it a thousand events to a commit takes 110 s rather than 22 s, so about
-90 µs an event. A read of a file commits on its own, which takes milliseconds: what the indexes add
+90 µs an event. A fifth, on the person an event is about, holds only the events that have one: writing
+readings takes the same with it and without. A read of a file commits on its own, which takes milliseconds: what the indexes add
 to it was not measured apart.
 
 ### Data model (Proposal)
