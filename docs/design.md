@@ -938,7 +938,7 @@ that a file signed for one program cannot pass for the other. A workflow prepare
 checks, signs and publishes it. Nothing is published before the licence's `Required Notice:` line (#15). Today
 CI builds the image for x86-64 and arm64, runs it as the Compose example does and publishes nothing.
 
-**The image** (`Dockerfile`) holds the binary, the licence and two empty directories that give their
+**The image** (`Dockerfile`) holds the binary, the licence (in a release, with the notices of what the binary holds) and two empty directories that give their
 owner and mode to what is mounted on them: the data directory and `/backup`. It runs as user 65532,
 with a read-only root, no capability and no `/tmp` (SQLite keeps its temporary data in memory). Its
 health check is the binary's own `health` command, since there is no shell: it asks the listening port

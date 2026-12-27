@@ -141,7 +141,6 @@ Tests and the guarantees they cover are listed in `docs/design.md` (Guarantees).
 Do not settle these in code, in a pull request or in documentation. Write them up as questions
 (`docs/design.md`, Open questions) and wait:
 
-- where the container images are published;
 - who the licensor is (`Required Notice`, before the first release);
 - the open issues labelled `decision`;
 - any choice that would touch one of the guarantees above.
