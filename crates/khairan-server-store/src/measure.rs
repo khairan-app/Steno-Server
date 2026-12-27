@@ -666,3 +666,27 @@ fn how_long_the_others_wait_while_ten_thousand_meetings_are_withdrawn() {
         );
     }
 }
+
+/// What a year of one backup an hour leaves in the database: the events, their indexes and nothing
+/// else.
+#[test]
+#[ignore = "a measure, run by hand in a release build"]
+fn how_much_a_year_of_hourly_backups_adds() {
+    let world = world(1_000);
+    let data = world.root.0.join("data");
+    let size = || {
+        assert!(world.store.truncate_log().unwrap());
+        fs::metadata(data.join("server.db")).unwrap().len()
+    };
+    let before = size();
+    let mut db = db::connect(&data.join("server.db")).unwrap();
+    db::harden(&db).unwrap();
+    let now = Time::now();
+    for hour in 0..24 * 365 {
+        let at = Time::from_millis(now.millis() + hour * 3_600_000);
+        crate::audit::append_alone(&mut db, at, Action::BackupMade).unwrap();
+    }
+    drop(db);
+    let added = size() - before;
+    println!("8,760 backups add {added} bytes, {} an event", added / 8_760);
+}

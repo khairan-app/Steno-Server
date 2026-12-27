@@ -9,13 +9,13 @@ use std::fs;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
-use rusqlite::{Connection, Row, TransactionBehavior};
+use rusqlite::{Connection, Row};
 
-use crate::audit::{self, Action, Record, json_string};
+use crate::audit::{self, Action, json_string};
 use crate::backup::{copy_entry, create, follow, live_row, new_folder, outside, sign_everyone_out, snapshot, sync_directory};
 use crate::rights::forget_ended_roles;
 use crate::value::Time;
-use crate::{Error, FileHash, Id, Interface, Operator, Role};
+use crate::{Error, FileHash, Id, Operator, Role};
 
 /// What `export.json` says of the server it comes from.
 #[derive(Clone, Copy, Debug)]
@@ -53,7 +53,7 @@ impl Operator {
         let (to, parent) = outside(data, to)?;
         let mut live = self.connect()?;
         new_folder(&to)?;
-        let written = log_export(&mut live, now).and_then(|()| {
+        let written = audit::append_alone(&mut live, now, Action::EverythingExported).and_then(|()| {
             let partial = to.join("server.db.partial");
             let copy = snapshot(&live, &partial)?;
             sign_everyone_out(&copy, now)?;
@@ -81,13 +81,6 @@ impl Operator {
 }
 
 const LIST_PARTIAL: &str = "export.json.partial";
-
-fn log_export(live: &mut Connection, now: Time) -> Result<(), Error> {
-    let tx = live.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    audit::append(&tx, now, &Record::new(Action::EverythingExported, Interface::Admin))?;
-    tx.commit()?;
-    Ok(())
-}
 
 /// The path of an entry's file, from the export's folder.
 fn file_path(project: Id, entry: Id) -> String {

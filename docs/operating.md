@@ -323,6 +323,9 @@ docker compose exec server /khairan-server check /backup/$day --config /etc/khai
 
 With the binary alone, the folder is, for instance, `/var/backups/khairan-server/<date>`.
 
+The audit log says `backup_made` as soon as a backup starts, whether it then ends or not: without
+that event there is no backup. One an hour adds about 1.3 MB a year to the database.
+
 Copy it off the host, and treat it as the data itself: **it holds every shared meeting**. It signs
 nobody in. The client secret and the configuration are not in it: keep them too.
 

@@ -302,7 +302,10 @@ fn export_audit(config: &Config) -> Result<(), String> {
 }
 
 fn backup(config: &Config, folder: &Path) -> Result<(), String> {
-    operator(config)?.backup(Time::now(), folder).map_err(|e| format!("cannot write the backup: {e}"))?;
+    operator(config)?.backup(Time::now(), folder).map_err(|e| match e.is_disk_full() {
+        true => "cannot write the backup: the disk is full, and nothing was left of it".to_owned(),
+        false => format!("cannot write the backup: {e}"),
+    })?;
     print(format_args!("backup written to {}", folder.display()))
 }
 

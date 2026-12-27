@@ -218,7 +218,7 @@ later migration.
 **Beside a running server**, the operator's commands use a narrow handle: it takes no lock, asks for
 exactly this version of the schema, migrates and sweeps nothing, and creates nothing in the data
 directory but `last-backup`, the time of the last backup that ended, which the metrics say. Content leaves through it in two ways, a backup and an export. Each of its writes to the database, the
-first administrator or an export, with its audit event, is one SQLite transaction, serialised with the
+first administrator, a backup or an export, with its audit event, is one SQLite transaction, serialised with the
 server's, so the chain keeps one head. It tries often for the write lock: a busy server leaves only short moments
 between two commits.
 
@@ -235,6 +235,18 @@ it is made for its owner alone, and cannot be inside the data directory. It hold
 - `token.key`;
 - `complete`, written last, with the time of the backup. A folder without it, left by a crash or a
   full disk, is not a backup: `restore` and `check` refuse it. A command that fails removes it.
+
+The log gets `backup_made`, by the operator, **before the first file is written**, as for an export:
+if it cannot be written, there is no backup (G7, **decided on 2026-12-27**, Q48). The event is in the
+log of the server and in the copy, so that a restored server says when its backup was made. It stays
+when the backup then fails. A backup refused before it begins (a folder that is there or inside the
+data directory, a server never started, a database of an earlier version) writes none. A full disk is
+said as such, and nothing is left of the folder.
+
+A backup an hour is 8,760 events a year, about **1.3 MB** of database (146 bytes each, indexes
+included: `measure.rs`, on the laptop of the other measures). They are of the log's own kind, with
+`restored`, so that a search of what was read or shared does not meet them. Unfiltered, the log shows
+them: 24 a day, half a page.
 
 No lock is held while it lasts. **It holds no token, no session nor the hash of one**: the `token`,
 `session` and `provider_token` tables are emptied, their bytes overwritten, and every device is marked signed out. The devices themselves stay,
@@ -1540,7 +1552,7 @@ has reviewed the server. That changes the day somebody does: `SECURITY.md` then 
 | An employee | Reads a project they are not a member of (guessing ids, other interfaces) | One authorization function on every path that exists (API, sync, files, pages); random ids; tests per interface. Search, MCP and AI are not built: each takes the same function, and filters before ranking | `a_project_one_may_not_read_is_as_one_that_does_not_exist`, `a_project_one_may_not_read_answers_as_one_that_does_not_exist`, `the_table_of_rights_holds_on_every_route_of_a_project`, `somebody_outside_a_project_cannot_tell_it_from_one_that_is_not_there`, `the_roles_are_read_only_where_the_past_ones_are_gone`, `what_opens_one_project_gives_no_entry_of_another` |
 | A removed employee, or one whose role ended | Keeps reading | Rights checked per request, from a role of one's own or of a group; an end date is applied before the work; the sync lists nothing; devices revocable; accounts closed by an administrator. SCIM is not built. Residual: what they exported or copied before | `removed_member_refused_at_once`, `removed_member_sync_lists_nothing`, `out_of_a_group_is_refused_at_once_and_the_subscription_ends_with_the_last_role`, `a_role_whose_end_passed_is_gone_from_the_app_at_once`, `a_second_before_it_reads_and_a_second_after_it_is_as_after_a_removal`, `a_closed_account_a_revoked_device_and_an_unknown_person_have_no_right` |
 | An administrator | Reads content through the administrator role | The role is not an input of the authorization function; the administrator view shows no content; self-granted membership is logged and visible to owners (Q9) | `admin_non_member_cannot_read`, `admin_non_member_cannot_read_api`, `an_administrator_sees_people_and_projects_with_counts_and_no_title`, `what_an_administrator_reads_in_the_log_opens_nothing` |
-| An administrator or operator | Covers their tracks | A read or a change and its event are one transaction; append-only log with a hash chain, exportable to the company's own log system. Residual: someone with root on the host can rewrite everything; `backup` writes no event, and takes all there is | `a_change_whose_event_cannot_be_written_does_not_happen`, `what_cannot_be_logged_is_not_read_and_a_write_that_fails_leaves_nothing`, `every_read_is_audited`, `a_changed_event_is_named`, `a_missing_event_is_named_in_the_middle_and_at_the_end`, `retention_does_not_erase_a_tampered_log`, `a_last_event_that_is_not_the_one_the_head_names_is_said` |
+| An administrator or operator | Covers their tracks | A read or a change and its event are one transaction; append-only log with a hash chain, exportable to the company's own log system. `backup` and `export-all` write their event before anything leaves. Residual: someone with root on the host can rewrite everything, or copy the data directory without either command | `a_change_whose_event_cannot_be_written_does_not_happen`, `what_cannot_be_logged_is_not_read_and_a_write_that_fails_leaves_nothing`, `every_read_is_audited`, `a_changed_event_is_named`, `a_missing_event_is_named_in_the_middle_and_at_the_end`, `retention_does_not_erase_a_tampered_log`, `a_backup_is_one_event_by_the_operator_in_the_log_and_in_the_copy`, `without_its_event_there_is_no_backup`, `a_last_event_that_is_not_the_one_the_head_names_is_said` |
 | Somebody whose role, account or sign-in is taken away during a download of the log | Goes on receiving it | Asked again at each piece: the file is cut there. Residual: what was sent before | `a_download_stops_for_an_administrator_who_is_not_one_any_more`, `a_download_stops_when_the_session_that_asked_ends_or_the_account_is_closed` |
 | Whoever steals a backup | Reads all it holds, or signs in with what is in it | It holds no token nor the hash of one, so it signs nobody in; with its key, its devices can only be signed out. Private to who wrote it. Residual: the meetings are read. Protecting backups is the operator's | `a_backup_holds_nothing_that_signs_anyone_in`, `a_session_cookie_from_before_a_backup_opens_nothing_after_its_restore`, `a_restore_brings_the_server_back_with_everyone_signed_out`, `a_backup_is_private_complete_and_passes_the_check`, `each_table_is_either_kept_or_emptied`, `a_restore_signs_out_even_a_backup_that_still_holds_the_tokens` |
 | Whoever hands the operator a backup to check or restore | Holds the command for ever, has it read another file, or brings in what they wrote | Files read only when plain files; a damaged or altered backup refused, and nothing written. Residual: a backup made to pass is taken whole, roles and key included: restore only your own | `a_pipe_or_a_link_in_place_of_a_database_file_is_refused_at_once`, `what_is_not_a_whole_backup_is_refused_and_nothing_is_written`, `a_pipe_in_place_of_the_marker_the_key_or_a_meeting_does_not_hold_the_command` |

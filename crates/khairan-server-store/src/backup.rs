@@ -332,8 +332,9 @@ pub(crate) fn follow(copy: &Connection, entry: Id, (hash, rest): &(FileHash, [Va
 }
 
 impl Operator {
-    /// Writes a backup into `to`, a folder that does not exist yet, while the server runs or not. No
-    /// lock is held while it lasts. A backup that fails is removed; one that a crash cut has no
+    /// Writes a backup into `to`, a folder that does not exist yet, while the server runs or not. The
+    /// log gets its event first, so that the copy holds it: without it there is no backup (G7). No
+    /// lock is held while it lasts. A backup that fails is removed, and its event stays; one that a crash cut has no
     /// `complete` file, and nothing takes it for a backup.
     pub fn backup(&self, now: Time, to: &Path) -> Result<(), Error> {
         self.backup_with(now, to, || {})
@@ -343,9 +344,9 @@ impl Operator {
     pub(crate) fn backup_with(&self, now: Time, to: &Path, between: impl FnOnce()) -> Result<(), Error> {
         let data = self.directory();
         let (to, parent) = outside(data, to)?;
-        let live = self.connect()?;
+        let mut live = self.connect()?;
         new_folder(&to)?;
-        let written = write_backup(&live, data, now, &to, between);
+        let written = audit::append_alone(&mut live, now, Action::BackupMade).and_then(|()| write_backup(&live, data, now, &to, between));
         if written.is_err() {
             // Made by this call, a moment ago: nothing of anyone else is in it.
             let _ = fs::remove_dir_all(&to);
