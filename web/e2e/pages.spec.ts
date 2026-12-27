@@ -365,7 +365,7 @@ test('a closed account is opened again, and the person finds their projects', as
   await signIn(page, 'lea', '/admin/people');
   const row = page.getByRole('listitem').filter({ hasText: 'Emma Leroy' });
   await expect(row).toContainText('Compte fermé');
-  await row.getByRole('button', { name: 'Rouvrir le compte de Emma Leroy' }).click();
+  await row.getByRole('button', { name: 'Rouvrir le compte d’Emma Leroy' }).click();
   const dialog = page.getByRole('dialog');
   await expect(dialog).toContainText('Cette personne pourra de nouveau se connecter');
   await expect(dialog).toContainText('Elle retrouvera son rôle sur 1 projet.');
@@ -375,7 +375,7 @@ test('a closed account is opened again, and the person finds their projects', as
   await expect(row).not.toContainText('Compte fermé');
 
   // And closing says who can undo it.
-  await row.getByRole('button', { name: 'Fermer le compte de Emma Leroy' }).click();
+  await row.getByRole('button', { name: 'Fermer le compte d’Emma Leroy' }).click();
   await expect(dialog).toContainText('Un administrateur peut rouvrir le compte.');
   await dialog.getByRole('button', { name: 'Annuler' }).click();
 
