@@ -25,8 +25,10 @@ Nothing can be released until these are settled:
 - [ ] **Threat model review and `SECURITY.md`**
   ([#54](https://github.com/khairan-app/khairan-server/issues/54)), with the versions that receive
   security fixes.
-- [ ] **An independent security review**, or the decision to have none
-  ([#93](https://github.com/khairan-app/khairan-server/issues/93)).
+- [ ] **A pre-release with a call for review**, « not for real data », before the first version
+  ([#93](https://github.com/khairan-app/khairan-server/issues/93)). No independent review is paid for:
+  `SECURITY.md` says that none took place, until one does. The pre-release needs the rest of this list first,
+  the licence's notice included.
 - [ ] **Something to release**: nobody can share a meeting yet. The upload and its checks
   ([#39](https://github.com/khairan-app/khairan-server/issues/39),
   [#42](https://github.com/khairan-app/khairan-server/issues/42),

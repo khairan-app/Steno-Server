@@ -71,7 +71,8 @@ Examples use a made-up company, Orbis (`orbis.example`), and made-up people.
 - No recording or transcription on the server.
 - No federation between servers of different companies.
 - No hosted offering, no multi-tenant mode: one server serves one company.
-- No editing of shared content on the server (web view included) in the first versions.
+- No editing of shared content on the server (web view included) in the first versions. Withdrawing from the
+  pages what one shared (#69) takes a meeting away and changes none.
 
 **Also non-goals** (**decided on 2026-12-27**):
 
@@ -331,8 +332,14 @@ it: a newer database is refused by an older server and left as it is.
 Under **1 GiB** free, the server takes no new file: sharing is refused, reading, withdrawing and the
 audit log go on. It is a constant, not a key: a file is at most 32 MB and an event under 1 kB, so 1 GiB
 leaves a large company reading for weeks while the operator makes room. **If an audit event cannot be
-written, nothing is read** (G7), and a failed write leaves no temporary file and no half entry. The
-per-project and per-person quotas of #108 are not built.
+written, nothing is read** (G7), and a failed write leaves no temporary file and no half entry.
+
+**Storage limits** (**decided on 2026-12-27**, #108, to build): the operator may set how much a project, a
+person and the whole server hold. The three are optional and **none is set by default**: the 1 GiB above
+protects every server already. A limit counts the size of the shared files, those of a project or those a
+person shared, and refuses a share that would pass it, storing nothing and saying which limit it was. It
+deletes nothing: lowering one below what is stored only stops what is new, and an update no larger than the file it
+replaces is taken. Reading, withdrawing and the audit log never depend on them.
 
 ### Audit writes under load
 
@@ -380,6 +387,14 @@ four indexes of their own, and they cost: the database of that million events is
 90 µs an event. A fifth, on the person an event is about, holds only the events that have one: writing
 readings takes the same with it and without. A read of a file commits on its own, which takes milliseconds: what the indexes add
 to it was not measured apart.
+
+### Who a name in a meeting is
+
+**Decided on 2026-12-27** (#102), to build with the page « My actions »: in a `.khairan` file people are free text, and
+**each person declares the names that are theirs**, starting from the one the directory gives (« Léa », « L.
+Martin »). The match is exact on those names. The server guesses nothing and proposes nothing, writes nothing
+into the files, and a declared name gives no access: it only says which actions, among the meetings a person
+may read already, are shown as theirs.
 
 ### Data model (Proposal)
 
@@ -461,7 +476,8 @@ issuer and subject, so a later version can add one without changing what is stor
   other credentials, and deleted with the device or the session. A lost or changed key means that
   people sign in again. The provider accepts a token only with the server's own secret. The operator of
   the host has both, as they can already read everything stored.
-- **Provisioning (SCIM 2.0)**, phase 3: people and groups pushed by the identity provider. A
+- **Provisioning (SCIM 2.0)**, **not in the first version** (**decided on 2026-12-27**, #76): people and groups pushed by the
+  identity provider. The server asks the directory again every 15 minutes already (above). With it, a
   deactivated person's account is **closed**: every session and device token stops working at once.
   Without SCIM, an administrator closes the account. Until then, what a person removed from the directory
   is signed in on ends as said above, and their app keeps its copies.
@@ -832,13 +848,13 @@ once in the log, without the address: behind an undeclared proxy, everyone is co
   server cannot tell the sync button from the periodic fetch: it answers `429` with `Retry-After` to a
   device asking more than once a minute, and the app holds the longer interval.
 - It never answers more than the contract's counts and sizes: 2,000 meetings in a project, and a
-  subscription that would take a person past the manifest's limits is refused (`limit_reached`; open
-  question Q27).
+  subscription that would take a person past the manifest's limits is refused (`limit_reached`).
 - Each file fetched is an audit event (G7); the manifest, which holds no meeting content, is not.
   Nor is a `304` or a `HEAD` on a file, which give none of it.
 - A manifest is written from one transaction, whole or not at all: the app deletes the copies that it
-  does not list. Until Q27 is answered, one that grew past the contract's limits is answered `409
-  limit_reached`, which deletes nothing, and the server's log names the person.
+  does not list. One that grew past the contract's limits (50,000 meetings, 500 projects) is answered `409
+  limit_reached` (**decided on 2026-12-27**, Q27): the sync stops and deletes nothing, the person reads in the
+  app that they have to unsubscribe from some projects, and the server's log names them.
 - The minute between two manifests of a device is counted in memory: a restart forgets it, and
   nothing is written for it.
 
@@ -1147,9 +1163,10 @@ last in the order of work.
   that make sense for shared content (search, meetings, summaries, decisions, actions, projects,
   transcripts when shared), all read-only, all through the authorization function, each call that
   returns content audited. Meeting text is returned as data, never as instructions.
-- **The company's AI on the server**: the operator configures an endpoint of the company's own AI
-  (open question Q23 on its API). A question is answered from the meetings the person may read
-  now, retrieved from the index; the request sent to the AI holds only those. A confidential
+- **The company's AI on the server**: the operator configures an endpoint of the company's own AI,
+  which speaks the **OpenAI-compatible Chat Completions API** (**decided on 2026-12-27**, Q23, #77), the one the
+  app's adapter is planned on too, so that a company gives one address to both. A question is answered
+  from the meetings the person may read now, retrieved from the index; the request sent to the AI holds only those. A confidential
   meeting is never on the server, so it is never sent (G5). Answers cite the meetings used, and the
   question is an audit event listing them.
 - **The company's AI on the computer** (writing summaries without an agent CLI) is built in the app
@@ -1195,8 +1212,14 @@ is its design language and its building blocks, not its screens.
 - **Nothing from outside.** Every script, style and font is served from the server's own origin,
   under a strict Content Security Policy (no inline script, no `eval`, no other host), which also
   serves G9. The session cookie is `HttpOnly`: the page's code never holds a credential.
-- **Never to record**: the web application captures nothing and uploads no meeting. Sharing stays in
-  the app, on the user's action.
+- **Never to record**: the web application captures nothing and uploads no meeting. Sharing and updating stay
+  in the app, on the user's action.
+- **Withdrawing what one shared** can be done from the pages too (**decided on 2026-12-27**, #69, to build), so
+  that a share can be stopped without the computer it came from. The rule is the app's (section 6).
+- **« My actions »** stays in the scope (**decided on 2026-12-27**, #67): the actions of the meetings a person may
+  read that carry a name of theirs (section 4), across their projects. It comes with the reading of meetings.
+  **Ticking one's own action** there is for later (#115): the app first has to give each action an identifier.
+  The shared file will not change: the server will keep the tick beside it.
 
 ### What the pages hold
 
@@ -1471,6 +1494,10 @@ Before any first release this section is reviewed again with the implemented cod
 `SECURITY.md` completed. It was read against the code on 2026-12-27 (#54), for what is built: not for the
 upload of meetings, search, the MCP endpoint or the company's AI, which are not.
 
+**No independent review before the first version** (**decided on 2026-12-27**, #93): a pre-release is published first,
+« not for real data », with a call for review, and `SECURITY.md` says plainly that nobody outside the project
+has reviewed the server. That changes the day somebody does: `SECURITY.md` then gives the scope and the date.
+
 ### Assets
 
 - Meeting content: summaries, decisions, actions, transcripts when shared, project templates.
@@ -1587,8 +1614,8 @@ settings, the web application.
    settings, sign-in, share button, subscriptions, sync, deletion of revoked copies.
 2. **Employee web view**: the web application's shell and design system (shared with the app), then
    its employee area: projects, meetings, search.
-3. **Administration**: the administrator area of the web application, SCIM provisioning, team
-   settings distribution, policies.
+3. **Administration**: the administrator area of the web application, team settings distribution,
+   policies. SCIM provisioning comes after the first version.
 4. **AI on the server and agents' access**: MCP endpoint, the company's AI for questions.
 
 ## Open questions
@@ -1666,8 +1693,8 @@ For the maintainer. Each answer will be recorded here before the part it touches
 
 **Later phases**
 
-23. **The company's AI**: which API does the server speak to it (an OpenAI-compatible endpoint is
-    the most common in companies)? Can wait for phase 4.
+23. **The company's AI** (#77): **answered on 2026-12-27**: the OpenAI-compatible Chat Completions API, as
+    planned for the app (section 10).
 
 **Left open by the contract**
 
@@ -1678,7 +1705,8 @@ For the maintainer. Each answer will be recorded here before the part it touches
 26. **Erasure of a closed account** (#87): **answered on 2026-12-27**: an administrator may have the name and
     address replaced with « former member ». The ids stay, and the shared meetings do not change (section 6).
 27. **A manifest that grows past its limits**: refusing a subscription does not stop subscribed
-    projects from growing beyond 50,000 meetings in all. What does the server do then?
+    projects from growing beyond 50,000 meetings in all. **Answered on 2026-12-27**: the sync stops, nothing is
+    deleted, and the person reads that they have to unsubscribe from some projects (section 7).
 28. **Deleting and archiving a project** (#112): **answered on 2026-12-27**: its owners do both, deletion is at
     once, and an administrator deletes a project only when no owner with an open account is left (section
     6).
@@ -1702,6 +1730,17 @@ For the maintainer. Each answer will be recorded here before the part it touches
     mode (#118) is for later, in a program of its own. The same day: « my trace » (#117, section 9). After the
     app's 2.0.0, with the app's side: a refusal explained before anything is sent (#114), and a vocabulary for
     each project (#116). **Declined**: words that block a share by its text (#120), projects listed for everybody
-    with requests to join (#130) (section 1). Ticking one's own action on the server (#115) waits for the page
-    « My actions » (#68).
+    with requests to join (#130) (section 1). Ticking one's own action (#115): **accepted for later**, once
+    the app gives each action an identifier (section 11).
 40. **Legal hold** (#127): **answered on 2026-12-27**: none (section 1).
+41. **« My actions »** (#67): **answered on 2026-12-27**: the page stays in the scope (section 11).
+42. **Whose name is in a meeting** (#102): **answered on 2026-12-27**: each person declares the names that are theirs,
+    matched exactly. Nothing is guessed (section 4).
+43. **Withdrawing from the pages** (#69): **answered on 2026-12-27**: a person may withdraw there what they shared.
+    Sharing and updating stay in the app (section 11).
+44. **Storage limits** (#108): **answered on 2026-12-27**: three, for a project, a person and the server, none set by
+    default (section 4).
+45. **SCIM** (#76): **answered on 2026-12-27**: not in the first version (section 5).
+46. **An independent security review** (#93): **answered on 2026-12-27**: no paid audit before the first version. A
+    pre-release comes first, « not for real data », with a call for review, and `SECURITY.md` says that no
+    independent review took place (section 13). Like any release, it waits for the maintainer's agreement.
