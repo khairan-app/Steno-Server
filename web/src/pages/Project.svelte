@@ -226,10 +226,8 @@
     {#if data.role}{t('Votre rôle : {role}', { role: roleName(data.role) })}. {/if}
     {#if myEnd}{t('Jusqu’au {date}.', { date: until(myEnd) })} {/if}
     {t('Les réunions se partagent depuis l’application Khairan.')}
+    {#if data.storage}{t('Ses réunions partagées occupent {held} sur {limit}.', { held: size(data.storage.bytes), limit: size(data.storage.limit) })}{/if}
   </p>
-  {#if data.storage}
-    <p class="held">{t('Ses réunions partagées occupent {held} sur {limit}.', { held: size(data.storage.bytes), limit: size(data.storage.limit) })}</p>
-  {/if}
 
   {#if project.failure}<Problem failure={project.failure} retry={() => project.load()} />{/if}
 
