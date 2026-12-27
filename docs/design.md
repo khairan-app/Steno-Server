@@ -176,7 +176,8 @@ directory (OIDC first, then automatic provisioning).
 - **OIDC only.** The server is an OIDC relying party of the company's identity provider
   (authorization code flow with PKCE). It stores no passwords. People are keyed by issuer and
   subject, never by email (emails change and get reused). Groups come from a configurable claim at
-  each sign-in, then from provisioning.
+  each sign-in, then from provisioning. So whoever administers the provider decides who holds the
+  roles mapped from its groups: the server cannot prevent it, it makes it visible (section 9).
 - **Provisioning (SCIM 2.0)**, phase 3: people and groups pushed by the identity provider. A
   deactivated person's account is **closed**: every session and device token stops working at once.
   Without SCIM, an administrator closes the account. Until then, a person removed from the directory
@@ -315,7 +316,11 @@ app**, using the app's MIT reading code (section 12), and adds:
 - G4: `segments` or `notes` without `manifest.transcript`, or a transcript when transcripts are
   forbidden, refuse the file (`transcript_forbidden` for the latter);
 - the meeting share id in the path matches the file, and the person may share into the project of the
-  path.
+  path;
+- `exported_at` is not more than 5 minutes after the server's clock (`clock_ahead`, #110). It comes from
+  the computer: kept, a date a year ahead would make every later correction `outdated`. The server
+  orders the versions of one entry with it, and nothing else: "shared on" and "updated on" come from
+  its own `uploaded at`.
 
 A refused file is not stored, not even in part, and the error says which rule refused it.
 
@@ -353,7 +358,8 @@ the table it reserves, `[company_ai]`; its own policies (transcripts allowed, sy
 
 - Events: sign-in and sign-out, device created or revoked; meeting shared, updated, moved, withdrawn, taken over by an owner; account closed;
   file fetched by the app; meeting opened in the web view; MCP tool call returning content; AI
-  question and the meetings it used; role granted or removed; policy and team settings changed;
+  question and the meetings it used; role granted or removed; role gained or lost through a group;
+  policy and team settings changed;
   link between meetings made or undone; administrator actions.
 - Each event holds the time, the person, the device or session, the interface, the action, and
   **ids only** (project, share id), never titles or text, so that administrators can read the log
@@ -363,6 +369,11 @@ the table it reserves, `[company_ai]`; its own policies (transcripts allowed, sy
   later tampering visible.
 - Readable by administrators, and by project owners for their project (open question Q15, which
   also covers IP addresses and retention).
+- **A role that comes from a group leaves a trace in the project it opens** (#90). When a sign-in or
+  provisioning adds a person to a group that holds a role, each project concerned gets an event: the
+  person, the role, the group and where the change came from. Its owners see it as they see a
+  membership an administrator granted themselves. A person who already had as high a role there makes no
+  event.
 - Exportable as JSON lines, so that a company can send it to its own log system.
 
 ## 10. MCP server and the company's AI
@@ -473,6 +484,18 @@ chain at run time), Java or .NET (too heavy for a service this size), PostgreSQL
 more process, far more memory, a network surface), and native interface toolkits such as GPUI (the
 interface is a web one, for browsers, with nothing to install).
 
+### Knowing that a fix exists (Proposal)
+
+The server never calls the project (G9), so nothing can tell an administrator that it is out of date
+(#97).
+
+- The operator watches two public channels, named in `SECURITY.md`: the releases of this repository and
+  its security advisories. The project sends nothing.
+- The server knows only itself: `version` on the command line and the administration tab give the
+  version and its build date. Past an age the operator sets, the tab says "this version was built on
+  <date>: check whether there is a newer one", from the build date alone.
+- The release notes say plainly when a version fixes a vulnerability.
+
 ### Reusing the app's file reader
 
 The server reuses the app's MIT code that
@@ -501,7 +524,8 @@ Before any first release this section is reviewed again with the implemented cod
 
 ### Trust boundaries
 
-1. The app (on each computer) ↔ the server, over the network.
+1. The app (on each computer) ↔ the server, over the network. Neither trusts the other: the server
+   checks every file, and the app takes everything the server sends as outside data.
 2. A browser ↔ the server.
 3. An MCP client (the user's agent) ↔ the server.
 4. The server ↔ the identity provider.
@@ -532,11 +556,42 @@ Before any first release this section is reviewed again with the implemented cod
 | The Khairan project, or anyone pretending to be it | Receives data, pushes code or configuration | The server never calls any project host (G9): no update check, no telemetry, no remote configuration. Updates are installed by the operator |
 | The supply chain | A dependency or base image is compromised | Few dependencies, each justified (`AGENTS.md`); lock files; advisory checks in CI; npm packages used at build time only, installed without install scripts; no base image (`FROM scratch`); reproducible builds and signed releases before a first release |
 | A misconfigured identity provider | Anyone in a large directory can sign in | Optional allowed groups; the administrator view shows who signed in |
+| Whoever administers the identity provider or its provisioning | Joins a group that holds a role, or signs in as someone else, and reads a project | None can prevent it: the directory says who people are. A role gained through a group is an event its project's owners see (section 9). Signing in as someone else looks like that person: only the provider's own log tells. Residual, said in `SECURITY.md` |
+| A computer whose clock is ahead | Shares a meeting that nothing can correct afterwards | `clock_ahead` (section 7) |
+
+### The server, as seen from the app
+
+A server can be compromised, misconfigured, or simply not the company's. This is what it could do to
+a connected computer, and what the app does about it. The rules are in the
+[contract](https://github.com/khairan-app/khairan/blob/main/docs/contracts.md#13-company-server); the
+tests belong to the app repository, with the code they cover (its issues #1042 to #1044).
+
+| The server… | The app | Test |
+|---|---|---|
+| answers with a file made to break its reader, or with another file than the one listed | Reads it as any `.khairan` file from outside, with the same bounds, after checking its SHA-256 and its share id | a file that is not the listed one, or is past a limit, changes nothing |
+| lists nothing, to have everything deleted | Deletes only the copies it fetched from this server for this person. Never a meeting recorded on the computer, one opened from a file, or a local project | an empty manifest deletes the fetched copies only |
+| says that an account is closed | The same, and only when both ids are those of the sign-in | another `server_id` or `person_id` deletes nothing |
+| links someone else's meeting to the user's own (`same_as`) | Shows the link and merges nothing: a merge is the user's press | a link alone changes no local meeting |
+| sends team settings | Applies them to the work space only, and they can only narrow. Whether they may shorten how long meetings are kept is open (#91) | settings that widen change nothing |
+| gives any name to an author or a project | Shows it as text, on one line, cut; never uses it as a path, nor as an instruction to an AI | a name with markup or a path shows as it is |
+| shows a page that looks like the company's sign-in | Shows the host before it opens the browser, and accepts sign-in addresses on the configured origin only | a sign-in address elsewhere refuses the server |
+| sends the app elsewhere (redirect, link in an answer) | Follows no redirect and opens no link | a redirect is an error |
+
+Residual: a server in the wrong hands reads everything that was shared to it, can show false minutes
+in its projects, and can take back the copies it gave, with what the user had merged from them into a
+meeting of their own (D-029 of the app repository).
 
 ### Residual risks, stated in the documentation
 
 - A person who could read a meeting can keep what they read or exported; removal does not undo it.
 - The operator of the host can read everything stored.
+- Whoever administers the identity provider can give themselves access to any project, through a group
+  or as someone else. The first is visible to the project's owners, the second only in the provider's
+  own log.
+- A server in the wrong hands can show false minutes and take back the copies it gave, merged parts
+  included. It can do nothing else to a meeting recorded on a computer.
+- The project cannot tell a company that its version has a known vulnerability: the operator watches
+  for it (section 12).
 - The server cannot recognise every confidential meeting: it relies on the app for those that are
   confidential by the user's choice (G3 refuses only what it can recognise).
 
