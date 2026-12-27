@@ -346,6 +346,15 @@ impl Proof<'_> {
         })
     }
 
+    /// [`Proof::withdraw`] of what the person shared themself, and of nothing else: another's entry
+    /// is as one that does not exist, for an owner of the project too. The pages' « Retirer ».
+    pub fn withdraw_own(&self, entry: Id) -> Result<(), Error> {
+        if self.entry(entry)?.shared_by != self.actor.person {
+            return Err(Error::NotFound);
+        }
+        self.withdraw(entry)
+    }
+
     /// Refused when it would take the person's manifest past what the app accepts.
     pub fn subscribe(&self) -> Result<(), Error> {
         let (projects, entries): (i64, i64) = self.tx.db.query_row(

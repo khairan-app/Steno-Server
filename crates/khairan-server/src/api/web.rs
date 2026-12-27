@@ -117,6 +117,7 @@ pub(super) fn routes(web: Arc<Web>) -> Router {
         .route("/web/api/me/log", get(trace::log))
         .route(OWN_EXPORT, get(trace::export))
         .route("/web/api/me/meetings", get(trace::meetings))
+        .route("/web/api/me/meetings/{id}", get(trace::meeting).delete(trace::withdraw))
         .route("/web/api/me/meetings/{id}/log", get(trace::meeting_log))
         .route("/web/api/sign-out", post(sign_out))
         .route("/web/api/sessions", get(sessions))

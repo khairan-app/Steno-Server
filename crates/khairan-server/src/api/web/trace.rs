@@ -1,5 +1,6 @@
 //! « Ma trace » (#117): what the log says of the person who asks, and who received what they
-//! shared. Every answer is about the session's own person: no request names one.
+//! shared, which they may withdraw. Every answer is about the session's own person: no request names
+//! one.
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,12 +11,12 @@ use axum::extract::{Extension, Path, RawQuery, State};
 use axum::http::{HeaderMap, header};
 use axum::response::IntoResponse;
 use futures_util::stream;
-use khairan_server_store::{Actor, Error, Id, LogEvent, OwnExport, SharedByMe, SharedCursor, Time};
+use khairan_server_store::{Actor, Error, Id, LogEvent, OwnExport, Right, SharedByMe, SharedCursor, Time};
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
 use super::journal::{DOWNLOAD_FOR, event, page, wanted};
-use super::{Answer, Denied, Web, csrf_refused, named, ok, only, path_id, query, unreadable};
+use super::{Answer, Denied, Web, csrf_refused, done, named, ok, only, path_id, query, unreadable};
 use crate::limits::{Over, Reached};
 
 /// Downloads of one's own part at once, one a person. Their places are not the administrator's.
@@ -89,6 +90,21 @@ pub(super) async fn meetings(State(web): State<Arc<Web>>, Extension(actor): Exte
     let meetings: Vec<Value> = found.meetings.iter().map(shared).collect();
     let next = found.next.map(|c| format!("{}.{}.{}", c.project, c.sent_at.millis(), c.entry));
     Ok(ok(&json!({ "meetings": meetings, "next": next })))
+}
+
+/// One of them.
+pub(super) async fn meeting(State(web): State<Arc<Web>>, Extension(actor): Extension<Actor>, Path(meeting): Path<String>) -> Answer {
+    let meeting = path_id(&meeting)?;
+    let found = web.run(move |tx| tx.one_shared_by_me(&actor, meeting)).await?;
+    Ok(ok(&shared(&found)))
+}
+
+/// Withdraws one of them, by the app's rule: the person reads its project now, as a reader
+/// included, archived project included.
+pub(super) async fn withdraw(State(web): State<Arc<Web>>, Extension(actor): Extension<Actor>, Path(meeting): Path<String>) -> Answer {
+    let meeting = path_id(&meeting)?;
+    web.run(move |tx| tx.authorize_entry(&actor, meeting, Right::Read)?.withdraw_own(meeting)).await?;
+    Ok(done())
 }
 
 /// Who received one of them.

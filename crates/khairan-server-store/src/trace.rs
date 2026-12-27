@@ -4,7 +4,7 @@
 //! Names are those the person may read now (journal.rs). Reading it writes no event, and **nothing
 //! here counts, nor says who did not receive a meeting** (#125).
 
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{OptionalExtension, Row, params};
 
 use crate::audit::reader;
 use crate::journal::{Cursor, Log, LogEvent, Through, Wanted, name, newest, project_name};
@@ -64,6 +64,17 @@ const SHARED: &str = "SELECT id, project_id, started_at, ended_at, uploaded_at F
     WHERE shared_by = ?1 AND (project_id, uploaded_at, id) < (?2, ?3, ?4)
     ORDER BY project_id DESC, uploaded_at DESC, id DESC LIMIT ?5";
 
+/// A row of [`SHARED`]'s columns. The project's name is for the caller to put.
+fn shared_row(r: &Row<'_>) -> rusqlite::Result<SharedByMe> {
+    Ok(SharedByMe {
+        id: r.get(0)?,
+        project: Named { id: r.get(1)?, name: Some(String::new()) },
+        started_at: r.get(2)?,
+        ended_at: r.get(3)?,
+        sent_at: r.get(4)?,
+    })
+}
+
 impl Tx<'_> {
     /// What the log says the person did and what it says about them, the most recent first.
     pub fn own_log(&self, actor: &Actor, before: Option<Cursor>) -> Result<Log, Error> {
@@ -86,15 +97,7 @@ impl Tx<'_> {
         let mut meetings: Vec<SharedByMe> = self
             .db
             .prepare(SHARED)?
-            .query_map(params![actor.person, project, sent_at, entry, i64::try_from(page + 1).unwrap_or(i64::MAX)], |r| {
-                Ok(SharedByMe {
-                    id: r.get(0)?,
-                    project: Named { id: r.get(1)?, name: Some(String::new()) },
-                    started_at: r.get(2)?,
-                    ended_at: r.get(3)?,
-                    sent_at: r.get(4)?,
-                })
-            })?
+            .query_map(params![actor.person, project, sent_at, entry, i64::try_from(page + 1).unwrap_or(i64::MAX)], shared_row)?
             .collect::<Result<_, _>>()?;
         let more = meetings.len() > page;
         meetings.truncate(page);
@@ -104,6 +107,15 @@ impl Tx<'_> {
         let next =
             meetings.last().filter(|_| more).map(|last| SharedCursor { project: last.project.id, sent_at: last.sent_at, entry: last.id });
         Ok(SharedPage { meetings, next })
+    }
+
+    /// One of them, as [`Tx::shared_by_me`] lists it. Another's is as one that does not exist.
+    pub fn one_shared_by_me(&self, actor: &Actor, entry: Id) -> Result<SharedByMe, Error> {
+        self.check_actor(actor)?;
+        let sql = "SELECT id, project_id, started_at, ended_at, uploaded_at FROM shared_meeting WHERE id = ?1 AND shared_by = ?2";
+        let mut meeting = self.db.query_row(sql, [entry, actor.person], shared_row).optional()?.ok_or(Error::NotFound)?;
+        meeting.project.name = Some(project_name(&self.db, meeting.project.id, Some(actor.person))?);
+        Ok(meeting)
     }
 
     /// Who may ask what the log says of an entry as its sharer: the one the entry names, or, once it

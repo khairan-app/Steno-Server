@@ -113,3 +113,187 @@ test('my log downloads as a file, and a refused download says why', async ({ pag
   await expect(page.getByRole('alert')).toContainText('un de vos téléchargements est déjà en cours');
   await expect(page).toHaveURL(/\/account$/);
 });
+
+const lines = (page: Page) => region(page, 'Ce que vous avez partagé').getByRole('listitem');
+const withdrawButtons = (page: Page) => region(page, 'Ce que vous avez partagé').getByRole('button', { name: /^Retirer la réunion / });
+const sharedList = (page: Page) => region(page, 'Ce que vous avez partagé').getByRole('button', { name: 'Afficher mes réunions partagées' });
+const sharedHeading = (page: Page) => region(page, 'Ce que vous avez partagé').getByRole('heading', { name: 'Ce que vous avez partagé' });
+const said = (page: Page) => page.locator('.toast');
+
+/** A change made in another window of the same person. */
+async function elsewhere(page: Page, path: (me: { id: string }) => string): Promise<void> {
+  const me = await (await page.request.get('/web/api/me')).json();
+  const headers = { 'X-CSRF-Token': me.csrf_token, Origin: new URL(page.url()).origin };
+  expect((await page.request.delete(path(me), { headers })).status()).toBe(204);
+}
+
+const idOf = async (page: Page, project: string): Promise<string> =>
+  (await (await page.request.get('/web/api/projects')).json()).projects.find((p: { name: string }) => p.name === project).id;
+
+test('with the mouse: a meeting one shared is withdrawn after one question, and the next line has the focus', async ({ page }) => {
+  await signIn(page, 'lea', '/account');
+  await sharedList(page).click();
+  await expect(lines(page)).toHaveCount(5);
+  const first = lines(page).first();
+  const id = (await first.locator('strong').innerText()).replace('Réunion ', '');
+  const following = await lines(page).nth(1).locator('strong').innerText();
+  const button = first.getByRole('button', { name: `Retirer la réunion ${id}` });
+  await button.click();
+
+  const dialog = page.getByRole('dialog', { name: `Retirer la réunion ${id} ?` });
+  await expect(dialog.getByRole('button', { name: 'Annuler' })).toBeFocused();
+  await expect(dialog).toContainText(/Réunion [0-9a-f]{8}\s·\sProjet\s:\s(Refonte du site|Déménagement des bureaux)\s·\s+Envoyée le /);
+  await expect(dialog).toContainText('Elle disparaît du serveur.');
+  await expect(dialog).toContainText('Ce qui a été exporté reste. Votre réunion reste sur votre ordinateur.');
+  await expect(dialog).not.toContainText('made-up');
+  await dialog.getByRole('button', { name: 'Annuler' }).click();
+  await expect(button).toBeFocused();
+  await expect(lines(page)).toHaveCount(5);
+
+  await button.click();
+  await dialog.getByRole('button', { name: 'Retirer la réunion' }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(lines(page)).toHaveCount(4);
+  await expect(lines(page).first()).toContainText(following);
+  await expect(lines(page).first()).toBeFocused();
+  await expect(said(page)).toHaveText('La réunion a été retirée.');
+
+  // The last one has no next: the section's heading.
+  await withdrawButtons(page).last().click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Retirer la réunion' }).click();
+  await expect(lines(page)).toHaveCount(3);
+  await expect(sharedHeading(page)).toBeFocused();
+});
+
+test('with the keyboard: withdrawn from the page of the meeting, which leads back to the list', async ({ page }) => {
+  await signIn(page, 'lea', '/account');
+  await sharedList(page).press('Enter');
+  await expect(lines(page)).toHaveCount(5);
+  const second = lines(page).nth(1);
+  const name = await second.locator('strong').innerText();
+  await second.getByRole('button', { name: /^Qui l’a reçue : / }).press('Enter');
+  const shared = region(page, 'Ce que vous avez partagé');
+  await expect(sharedHeading(page)).toBeFocused();
+  await withdrawButtons(page).press('Enter');
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByRole('button', { name: 'Annuler' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(withdrawButtons(page)).toBeFocused();
+  await page.keyboard.press('Enter');
+  await dialog.getByRole('button', { name: 'Retirer la réunion' }).press('Enter');
+
+  await expect(lines(page)).toHaveCount(4);
+  await expect(lines(page).nth(1)).toBeFocused();
+  await expect(shared).not.toContainText(name);
+  await expect(said(page)).toHaveText('La réunion a été retirée.');
+
+  // My log still leads to it, where nothing is left to withdraw.
+  const log = region(page, 'Ce que le journal dit de vous');
+  await log.getByRole('button', { name: 'Afficher mon journal' }).press('Enter');
+  await log.getByRole('button', { name }).first().press('Enter');
+  await expect(shared.getByRole('listitem').filter({ hasText: 'a retiré une réunion de son partage' })).toHaveCount(1);
+  await expect(withdrawButtons(page)).toHaveCount(0);
+});
+
+test('a meeting of a project one left has no button and says who can remove it', async ({ page }) => {
+  await signIn(page, 'bruno', '/account');
+  const project = await idOf(page, 'Comité produit');
+  await sharedList(page).click();
+  await expect(withdrawButtons(page)).toHaveCount(1);
+  // Left in another window while the list is on the screen.
+  await elsewhere(page, (me) => `/web/api/projects/${project}/members/${me.id}`);
+  await withdrawButtons(page).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Retirer la réunion' }).click();
+
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(said(page)).toHaveText('Vous n’êtes plus membre de ce projet. La réunion y reste.');
+  const why = 'Vous n’êtes plus membre de ce projet : un de ses propriétaires peut retirer la réunion.';
+  await expect(lines(page)).toContainText([why]);
+  await expect(withdrawButtons(page)).toHaveCount(0);
+  await expect(region(page, 'Ce que vous avez partagé')).not.toContainText('Comité produit');
+  await expect(lines(page).first()).toBeFocused();
+
+  // And so it reads from the start, in its page too.
+  await page.reload();
+  await sharedList(page).click();
+  await expect(lines(page)).toContainText([why]);
+  await expect(withdrawButtons(page)).toHaveCount(0);
+  await lines(page).getByRole('button', { name: /^Qui l’a reçue : / }).click();
+  await expect(region(page, 'Ce que vous avez partagé')).toContainText(why);
+  await expect(withdrawButtons(page)).toHaveCount(0);
+});
+
+test('a meeting gone meanwhile is said to be, and its line goes', async ({ page }) => {
+  await signIn(page, 'lea', '/account');
+  await sharedList(page).click();
+  await expect(lines(page)).toHaveCount(5);
+  const listed = await (await page.request.get('/web/api/me/meetings')).json();
+  await elsewhere(page, () => `/web/api/me/meetings/${listed.meetings[0].id}`);
+  await withdrawButtons(page).first().click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Retirer la réunion' }).click();
+
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(said(page)).toHaveText('Cette réunion n’est plus sur le serveur.');
+  await expect(lines(page)).toHaveCount(4);
+  await expect(lines(page).first()).toBeFocused();
+  await expect(page.getByRole('alert')).toHaveCount(0);
+});
+
+test('a meeting whose reading failed is read again, and may then be withdrawn', async ({ page }) => {
+  await signIn(page, 'lea', '/account');
+  await sharedList(page).click();
+  let fails = true;
+  const refusal = { status: 429, headers: { 'Retry-After': '1' }, json: { error: { code: 'rate_limited', message: '' } } };
+  await page.route(/\/web\/api\/me\/meetings\/[0-9a-f-]+$/, (route) => (fails ? route.fulfill(refusal) : route.continue()));
+  await lines(page).first().getByRole('button', { name: /^Qui l’a reçue : / }).click();
+  const shared = region(page, 'Ce que vous avez partagé');
+  await expect(shared.getByRole('alert')).toHaveCount(1);
+  await expect(withdrawButtons(page)).toHaveCount(0);
+  fails = false;
+  await shared.getByRole('button', { name: 'Réessayer' }).click();
+  await expect(withdrawButtons(page)).toHaveCount(1);
+  await expect(shared.getByRole('alert')).toHaveCount(0);
+  await expect(sharedHeading(page)).toBeFocused();
+});
+
+test('the last line read is withdrawn and there are more: they are read', async ({ page }) => {
+  // A first page of one line, as a list of more than fifty would have its fifty.
+  await page.route('**/web/api/me/meetings', async (route) => {
+    const answer = await route.fetch();
+    const [first] = (await answer.json()).meetings;
+    const next = `${first.project.id}.${Date.parse(first.sent_at)}.${first.id}`;
+    await route.fulfill({ response: answer, json: { meetings: [first], next } });
+  });
+  await signIn(page, 'lea', '/account');
+  await sharedList(page).click();
+  await expect(lines(page)).toHaveCount(1);
+  await withdrawButtons(page).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Retirer la réunion' }).click();
+  await expect(lines(page)).toHaveCount(4);
+  await expect(lines(page).first()).toBeFocused();
+});
+
+test.describe('the question before a withdrawal, in English', () => {
+  test.use({ locale: 'en-US' });
+  for (const colorScheme of ['light', 'dark'] as const) {
+    for (const width of [1280, 390]) {
+      test(`${colorScheme}, ${width}: accessible and within its width`, async ({ page }) => {
+        await page.emulateMedia({ colorScheme });
+        await page.setViewportSize({ width, height: 844 });
+        await signIn(page, 'lea', '/account');
+        const shared = region(page, 'What you shared');
+        await shared.getByRole('button', { name: 'Show my shared meetings' }).click();
+        await shared.getByRole('button', { name: /^Remove meeting / }).first().click();
+        const dialog = page.getByRole('dialog', { name: /^Remove meeting [0-9a-f]{8}\?$/ });
+        await expect(dialog).toContainText('It goes from the server. At their next sync, it also goes from the computers that received it.');
+        await expect(dialog).toContainText('What was exported stays. Your meeting stays on your computer.');
+        await expect(dialog).toContainText('To share it again, use the Khairan app.');
+        expect((await new AxeBuilder({ page }).include('dialog').analyze()).violations).toEqual([]);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+        await dialog.getByRole('button', { name: 'Remove the meeting' }).click();
+        await expect(said(page)).toHaveText('The meeting was removed.');
+        await expect(shared.getByRole('listitem')).toHaveCount(4);
+      });
+    }
+  }
+});
