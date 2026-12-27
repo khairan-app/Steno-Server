@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="-40 -40 2360 2477.9" width="2360" height="2477.9" role="img"><title>khairan-server: planned architecture</title><defs><marker id="head" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#1e1e1e"/></marker><marker id="tail" markerWidth="10" markerHeight="10" refX="2" refY="5" orient="auto"><path d="M10,0 L0,5 L10,10 z" fill="#1e1e1e"/></marker></defs><rect x="-40" y="-40" width="2360" height="2477.9" fill="#ffffff"/><text x="0" y="35.8" font-family="Helvetica, Arial, sans-serif" font-size="38" fill="#1e1e1e" xml:space="preserve">khairan-server: planned architecture</text>
-<text x="0" y="69.1" font-family="Helvetica, Arial, sans-serif" font-size="16" fill="#495057" xml:space="preserve">Design only: no server code exists yet. This drawing follows docs/design.md, with the stack proposed in pull request #2, and the issues of this repository (#N).</text>
+<text x="0" y="69.1" font-family="Helvetica, Arial, sans-serif" font-size="16" fill="#495057" xml:space="preserve">Drawn before the code: docs/design.md says what was decided since. It follows that file, the stack of pull request #2 and the issues (#N).</text>
 <text x="0" y="87.5" font-family="Helvetica, Arial, sans-serif" font-size="16" fill="#495057" xml:space="preserve">Colours say what is decided and what is still a proposal; nothing here settles an open question.</text>
 <rect x="1260" y="0" width="34" height="22" rx="10" fill="#d3f9d8" stroke="#2f9e44" stroke-width="1"/>
 <text x="1306" y="17.1" font-family="Helvetica, Arial, sans-serif" font-size="16" fill="#1e1e1e" xml:space="preserve">Decided by the maintainer (D-009): scope and guarantees</text>
@@ -249,7 +249,7 @@
 <text x="1062" y="2066.3" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">- Groups mapped to roles per project</text>
 <text x="1062" y="2083.6" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">- Pushes people and groups by SCIM 2.0</text>
 <text x="1062" y="2100.8" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">  (phase 3)</text>
-<text x="1062" y="2118.1" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">- One provider or several: open, #109</text>
+<text x="1062" y="2118.1" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">- One provider per server (#109)</text>
 <rect x="1408" y="1993.1000000000001" width="340" height="160.2" rx="10" fill="#d3f9d8" stroke="#2f9e44" stroke-width="1"/>
 <text x="1422" y="2023.0" font-family="Helvetica, Arial, sans-serif" font-size="19" fill="#2f9e44" xml:space="preserve">Company AI endpoint</text>
 <text x="1422" y="2044.2" font-family="Helvetica, Arial, sans-serif" font-size="14" fill="#495057" xml:space="preserve">Optional · phase 4</text>
