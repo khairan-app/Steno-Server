@@ -311,7 +311,7 @@ impl Administration<'_> {
         self.tx.record(&self.record(Action::AuditExported))?;
         let (after, upto) =
             self.tx.db.query_row("SELECT start_seq, last_seq FROM audit_head", params![], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        Ok(Export { after, upto, from: period.from, until: period.until })
+        Ok(Export { actor: self.actor, after, upto, from: period.from, until: period.until })
     }
 }
 

@@ -9,7 +9,7 @@ use rusqlite::{OptionalExtension, params};
 use crate::audit::reader;
 use crate::journal::{Cursor, Log, LogEvent, Through, Wanted, name, newest, project_name};
 use crate::members::Named;
-use crate::rights::DUE;
+use crate::rights::{DUE, signed_in};
 use crate::value::Time;
 use crate::{Actor, Error, Id, LOG_PAGE, Store, Tx};
 
@@ -47,7 +47,7 @@ pub struct SharedPage {
 /// [`Tx::own_export`] makes one.
 #[derive(Debug)]
 pub struct OwnExport {
-    person: Id,
+    actor: Actor,
     before: Option<Cursor>,
     /// Where the chain started when the download did: retention moving it means events are gone.
     start: i64,
@@ -139,14 +139,15 @@ impl Tx<'_> {
     pub fn own_export(&self, actor: &Actor) -> Result<OwnExport, Error> {
         self.check_actor(actor)?;
         let start = self.db.query_row("SELECT start_seq FROM audit_head", [], |r| r.get(0))?;
-        Ok(OwnExport { person: actor.person, before: None, start, whole: false })
+        Ok(OwnExport { actor: *actor, before: None, start, whole: false })
     }
 }
 
 impl Store {
     /// The next events of a download of one's own part, `None` when it is whole. Like the
     /// administrator's, it reads on a connection of its own and holds nothing between two pieces.
-    /// Retention deleting events meanwhile is an error, so that the download is cut rather than short.
+    /// Retention deleting events meanwhile is an error, so that the download is cut rather than short;
+    /// so is a person who signed out, or whose account is closed.
     pub fn own_piece(&self, now: Time, export: &mut OwnExport) -> Result<Option<Vec<LogEvent>>, Error> {
         if export.whole {
             return Ok(None);
@@ -157,13 +158,14 @@ impl Store {
             self.transaction(now, |_| Ok(()))?;
         }
         let snapshot = db.unchecked_transaction()?;
+        signed_in(&snapshot, &export.actor)?;
         let start: i64 = snapshot.query_row("SELECT start_seq FROM audit_head", [], |r| r.get(0))?;
         if start != export.start {
             return Err(Error::Conflict);
         }
         let wanted = Wanted { before: export.before, ..Wanted::default() };
-        let mut log = newest(&snapshot, &own(export.person), &wanted, PIECE)?;
-        name(&snapshot, &mut log.events, Some(export.person))?;
+        let mut log = newest(&snapshot, &own(export.actor.person), &wanted, PIECE)?;
+        name(&snapshot, &mut log.events, Some(export.actor.person))?;
         export.before = log.next;
         export.whole = log.next.is_none();
         Ok((!log.events.is_empty()).then_some(log.events))

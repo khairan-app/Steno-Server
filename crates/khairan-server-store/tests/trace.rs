@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use common::*;
-use khairan_server_store::{Actor, Error, Id, LOG_PAGE, Log, LogEvent, Right, Role, Wanted};
+use khairan_server_store::{Actor, Error, Id, LOG_PAGE, Log, LogEvent, Right, Role, SignIn, Wanted};
 
 const DAY: i64 = 24 * 3600;
 
@@ -116,6 +116,34 @@ fn a_download_that_retention_overtakes_is_cut_and_not_short() {
     assert!(orbis.store.own_piece(at(200), &mut export).unwrap().is_some());
     assert!(orbis.store.prune_audit(at(100 + 2 * DAY), Duration::from_secs(DAY as u64)).unwrap() > 0);
     assert!(matches!(orbis.store.own_piece(at(200), &mut export), Err(Error::Conflict)));
+}
+
+#[test]
+fn a_download_stops_when_the_session_that_asked_ends_or_the_account_is_closed() {
+    for closed in [false, true] {
+        let orbis = Orbis::new();
+        many_events(&orbis, 100, 1200);
+        let who = SignIn {
+            issuer: "https://id.orbis.example",
+            subject: "cleo",
+            name: "cleo",
+            email: None,
+            device_name: "",
+            administrator_by_group: None,
+            project_creator: false,
+            groups: &[],
+        };
+        let opened = orbis.store.open_session(at(200), &who).unwrap();
+        let session = orbis.store.session(at(200), &opened.token).unwrap();
+        assert_eq!(session.person, orbis.cleo.person);
+        let mut export = orbis.store.transaction(at(200), |tx| tx.own_export(&session)).unwrap();
+        assert!(orbis.store.own_piece(at(200), &mut export).unwrap().is_some());
+        match closed {
+            true => orbis.close_account(&orbis.cleo),
+            false => orbis.store.transaction(at(200), |tx| tx.end_session(&session, opened.session)).unwrap(),
+        }
+        assert!(matches!(orbis.store.own_piece(at(200), &mut export), Err(Error::Unauthorized)), "{closed}");
+    }
 }
 
 /// What one may no longer read keeps its id and loses its name, a new name above all.
