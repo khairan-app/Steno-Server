@@ -86,6 +86,13 @@ Examples use a made-up company, Orbis (`orbis.example`), and made-up people.
   on the server's pages. So the identity provider and the company's AI stay the only hosts the server
   calls (G9).
 - **No automatic deletion of shared meetings** (#100): see Deletion, section 4.
+- **No legal hold** (#127): nothing keeps a meeting that the person who shared it, or an owner, removes. A
+  company that has to keep everything during a dispute keeps its own backups (section 4), under its own
+  responsibility.
+- **No list of words that block a share by its text** (#120): it would recognise words and not what is
+  confidential, and pass for a protection. Titles are still checked (G3).
+- **No project shown to people who are not in it, and no request to join** (#130): the name of a project can
+  already say too much.
 
 **Why a server, and not a shared folder.** `.khairan` files in a folder of the company's drive already
 have a sign-in, access rights and one place to fetch from. The server exists for what a folder cannot
@@ -171,7 +178,7 @@ the company's reverse proxy or by the server itself.
   own layer in the first versions: the key would sit on the same host.
 - **Deletion**: a withdrawn meeting, a deleted project or a person's data removed on request
   deletes the files and the index entries at once; the audit log keeps ids, not content. A closed
-  account keeps its id and those of its devices (section 7; open question Q26).
+  account keeps its id and those of its devices (section 7), also once its name is erased (Q26).
 - **How long** (**decided on 2026-12-27**, #100): a shared meeting stays until somebody removes it: the person
   who shared it, or an owner of the project, who may also delete the project. No date and no setting
   deletes one. Team settings do not either, nor do they shorten what computers keep (section 8), and the operator's
@@ -347,7 +354,6 @@ to it was not measured apart.
 | `device` | id, person, name given by the app, created at, last seen, revoked at |
 | `token` | device, hash of the refresh token, expires at, rotated from; deleted once expired |
 | `policy` | key, value: the rules of the configuration the server last started with |
-| `team_settings` | scope (server or project), TOML text, updated by, at |
 | `audit_event` | time, actor, action, object ids, project, interface (`app`, `web`, `mcp`, `ai`, `admin`), device |
 
 **A name from outside** that the server shows (a person, a project, a computer) is kept as one line:
@@ -567,7 +573,6 @@ Project roles (a person's role is the highest of their own grant and their group
 | grant and remove roles, rename the project | | | ✓ | ✓ |
 | archive and reopen the project | | | ✓ | ✗ |
 | delete the project | | | ✓ | only when no owner with an open account is left |
-| change the project's team settings | | | ✓ | ✓ |
 
 - **One authorization function** answers "may this person read, contribute to or manage this
   project now?", from the database, on every request. The administrator role is not one of its
@@ -637,9 +642,15 @@ Project roles (a person's role is the highest of their own grant and their group
   keeps them. The documentation says this does not undo an export or a copy made before.
 - **A person who leaves the company** has their account closed. Their shared meetings stay in the
   projects they were shared to (Q13). The project's owners take over their management: update,
-  withdraw, move (D-028 of the app repository). The company may have the name replaced with "former
-  member". As a last resort an administrator may force a withdrawal, which is logged and does not
-  show them the content.
+  withdraw, move (D-028 of the app repository). As a last resort an administrator may force a withdrawal,
+  which is logged and does not show them the content.
+- **Erasing the name of somebody who left** (**decided on 2026-12-27**, #87, Q26, to build). On an explicit
+  action, an administrator has the name and address of a **closed** account replaced with « former member »,
+  everywhere the server writes them: pages, log, exports, `shared_by`. Their roles, groups and subscriptions
+  go. What stays is the id of the person and those of their devices, for the log and for the answer to a
+  closed account, and a digest of who they were at the provider, so that a closed account stays closed. It
+  cannot be undone, and the account cannot be reopened. The shared files do not change: a name written
+  inside a meeting stays until the meeting is corrected or removed. Backups made before still hold the name.
 
 ## 7. Sharing and sync API
 
@@ -823,14 +834,12 @@ A refused file is not stored, not even in part, and the error says which rule re
 **Decided**: the server hands out team settings, which can only narrow, as a settings import does
 today.
 
-**Proposal**: the server stores team settings in the app's existing, stable team settings format
-(TOML, `steno_format = 1`), one server-wide and optionally one per project, edited by
-administrators (and by project owners for their project). `GET /api/v1/team-settings` returns one
-file for the person (contract), which the app applies as a settings import; what of the project files
-goes into it is open question Q24. The server adds no key to that format until the contract defines
-the table it reserves, `[company_ai]`; its own policies (transcripts allowed, sync interval) come from
-`GET /api/v1/server`. Excluded titles of the applicable settings are also used by the upload check
-(G3).
+The settings are in the app's existing, stable team settings format (TOML, `steno_format = 1`): **one file, the same
+for the whole company** (**decided on 2026-12-27**, Q24), none for a project in the first version. The configuration
+names it; an editor for administrators comes later (#74). `GET /api/v1/team-settings` returns it (contract), and
+the app applies it as a settings import. The server adds no key to that format until the contract defines the table
+it reserves, `[company_ai]`; its own policies (transcripts allowed, sync interval) come from `GET /api/v1/server`.
+Its excluded titles are also used by the upload check (G3).
 
 **How long computers keep things is not the server's** (**decided on 2026-12-27**, #91). Retention can only get
 shorter in a settings import, but shortening it deletes: a wrong value, or a stolen administrator's session,
@@ -871,6 +880,11 @@ today's rule.
   later tampering visible.
 - **Decided** (Q15): readable by administrators, and by project owners for their project; **no IP
   address** in it; kept **one year** by default, a length the operator can change.
+- **Each person sees their own part** (**decided on 2026-12-27**, #117, to build), under their account: the events
+  about them, which they can download, and, for each meeting they shared, who received or read it, when and
+  through what. By name, since the owners of the project already read it so, and without a count. A meeting
+  they can no longer read shows as its id. The notice in the pages says that who shared a meeting sees who
+  read it.
 - **What it is for** (**decided on 2026-12-27**, #125): security, and answering « who read this ». It is not a
   way to follow what employees do: nothing in the server adds up, ranks or compares people.
   **Proposal** for its page (#75): it starts from a project, a meeting or a security event. Asking for
@@ -1520,12 +1534,12 @@ For the maintainer. Each answer will be recorded here before the part it touches
 
 **Left open by the contract**
 
-24. **Team settings of a project**: the app reads one file for the person. Which project settings go
-    into it, and how, when a person is in several projects?
+24. **Team settings of a project**: **answered on 2026-12-27**: none in the first version. The settings are the
+    same for the whole company (section 8).
 25. **A copy shared first** (#85): **answered on 2026-12-26**: several people may share the same file,
     each with their own entry (section 6).
-26. **Erasure of a closed account**: the answer to a closed account needs its id and those of its
-    devices. How long are they kept, and what does a request to erase the person's data remove?
+26. **Erasure of a closed account** (#87): **answered on 2026-12-27**: an administrator may have the name and
+    address replaced with « former member ». The ids stay, and the shared meetings do not change (section 6).
 27. **A manifest that grows past its limits**: refusing a subscription does not stop subscribed
     projects from growing beyond 50,000 meetings in all. What does the server do then?
 28. **Deleting and archiving a project** (#112): **answered on 2026-12-27**: its owners do both, deletion is at
@@ -1548,4 +1562,9 @@ For the maintainer. Each answer will be recorded here before the part it touches
     (section 4).
 39. **Features the review proposed**, outside the scope of D-009: **accepted on 2026-12-27**: everything exported at
     once by the operator (#119), why a person has access (#129), a role with an end date (#128). A demonstration
-    mode (#118) is for later, in a program of its own. The others wait for an answer.
+    mode (#118) is for later, in a program of its own. The same day: « my trace » (#117, section 9). After the
+    app's 2.0.0, with the app's side: a refusal explained before anything is sent (#114), and a vocabulary for
+    each project (#116). **Declined**: words that block a share by its text (#120), projects listed for everybody
+    with requests to join (#130) (section 1). Ticking one's own action on the server (#115) waits for the page
+    « My actions » (#68).
+40. **Legal hold** (#127): **answered on 2026-12-27**: none (section 1).
