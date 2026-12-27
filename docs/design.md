@@ -778,6 +778,8 @@ is its design language and its building blocks, not its screens.
 - **One's projects** with one's role, creating one when allowed; an archived project says so and what
   it means. **A project**: its name, its members with who gave each role and when, adding somebody
   among those who already signed in, changing a role, removing, leaving, its history.
+- **An owner** archives and reopens a project, and deletes it by typing its name, told what goes and
+  what stays. An administrator deletes, from the list, only a project that no owner is left to delete.
 - **My account**: the browsers and devices connected, ending each.
 - **Administration**, shown to administrators only: people (close an account, sign out its devices)
   and projects (counts, never content). A project one is not a member of can be managed there, and

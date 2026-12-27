@@ -47,6 +47,19 @@ const shots: Record<string, (page: Page) => Promise<unknown>> = {
     await page.goto('/admin/people');
     await page.getByRole('button', { name: 'Fermer le compte de Bruno Petit' }).click();
   },
+  'project-owner-archived': (page) => project(page, 'Déménagement des bureaux'),
+  'dialog-archive': async (page) => {
+    await project(page, 'Refonte du site');
+    await page.getByRole('button', { name: 'Archiver le projet' }).click();
+  },
+  'dialog-delete': async (page) => {
+    await project(page, 'Refonte du site');
+    await page.getByRole('button', { name: 'Supprimer le projet' }).click();
+  },
+  'dialog-delete-without-owner': async (page) => {
+    await page.goto('/admin/projects');
+    await page.getByRole('button', { name: 'Supprimer Ancien partenariat' }).click();
+  },
   'connection-ended': async (page) => {
     await project(page, 'Refonte du site');
     await page.getByRole('button', { name: 'Renommer' }).click();

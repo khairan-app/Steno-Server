@@ -1,5 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte';
+  import DeleteProject from '../components/DeleteProject.svelte';
   import Dialog from '../components/Dialog.svelte';
   import Problem from '../components/Problem.svelte';
   import RoleChoice from '../components/RoleChoice.svelte';
@@ -10,7 +11,7 @@
   import { announce } from '../lib/notice.svelte';
   import { roleCan, roleName, ROLES, type Member, type Project, type Role } from '../lib/projects';
   import { Remote } from '../lib/remote.svelte';
-  import { arrival, navigate } from '../lib/router.svelte';
+  import { arrival, navigate, router } from '../lib/router.svelte';
   import { session } from '../lib/session.svelte';
   import AddPerson from './AddPerson.svelte';
   import ProjectHistory from './ProjectHistory.svelte';
@@ -28,6 +29,27 @@
   async function reload() {
     changes += 1;
     await project.load();
+  }
+
+  // Seen by who is no member, a project is a matter of the administration.
+  $effect(() => {
+    router.administering = project.data !== null && project.data.role === null;
+  });
+
+  // Archiving, reopening, deleting: an owner's.
+  let lifecycle = $state<'archive' | 'reopen' | 'delete' | null>(null);
+  let lifecycleFailure = $state<Failure | null>(null);
+
+  function askLifecycle(next: 'archive' | 'reopen' | 'delete') {
+    [lifecycle, lifecycleFailure] = [next, null];
+  }
+
+  async function archiveOrReopen(how: 'archive' | 'reopen') {
+    const answer = await change('POST', `${base}/${how}`, {});
+    if (!answer.ok) return void (lifecycleFailure = answer.failure);
+    announce(how === 'archive' ? t('Le projet a été archivé.') : t('Le projet a été rouvert.'));
+    await reload();
+    lifecycle = null;
   }
 
   // Renaming, in place.
@@ -207,6 +229,44 @@
     <ProjectHistory {base} {changes} />
   {/if}
 
+  {#if data.role === 'owner'}
+    <section class="section" aria-labelledby="end">
+      <h2 id="end">{t('Archiver ou supprimer')}</h2>
+      <p>
+        {data.archived
+          ? t('Rouvert, le projet reçoit de nouveau des réunions. Supprimé, il disparaît du serveur.')
+          : t('Archivé, le projet se lit comme avant mais ne reçoit plus rien. Supprimé, il disparaît du serveur.')}
+      </p>
+      <div class="end">
+        {#if data.archived}
+          <button type="button" class="btn" onclick={() => askLifecycle('reopen')}>{t('Rouvrir le projet')}</button>
+        {:else}
+          <button type="button" class="btn" onclick={() => askLifecycle('archive')}>{t('Archiver le projet')}</button>
+        {/if}
+        <button type="button" class="btn danger" onclick={() => askLifecycle('delete')}>{t('Supprimer le projet')}</button>
+      </div>
+    </section>
+  {/if}
+
+  {#if lifecycle === 'delete'}
+    <DeleteProject name={data.name} path={base} deleted={() => navigate('/')} onclose={() => (lifecycle = null)} />
+  {:else if lifecycle}
+    {@const archiving = lifecycle === 'archive'}
+    <Dialog
+      title={archiving ? t('Archiver « {project} » ?', { project: data.name }) : t('Rouvrir « {project} » ?', { project: data.name })}
+      confirm={archiving ? t('Archiver') : t('Rouvrir')}
+      failure={lifecycleFailure}
+      onconfirm={() => archiveOrReopen(archiving ? 'archive' : 'reopen')}
+      onclose={() => (lifecycle = null)}
+    >
+      {#if archiving}
+        <p>{t('Ses réunions se lisent et se synchronisent comme avant, mais rien de nouveau n’y entre. Un propriétaire peut le rouvrir à tout moment.')}</p>
+      {:else}
+        <p>{t('Les propriétaires et les contributeurs pourront de nouveau y partager des réunions.')}</p>
+      {/if}
+    </Dialog>
+  {/if}
+
   {#if asked?.what === 'role'}
     <Dialog title={t('Rôle de {name}', { name: asked.member.name })} confirm={t('Enregistrer')} {failure} onconfirm={() => carryOut()} onclose={() => (asked = null)}>
       <RoleChoice bind:role />
@@ -287,6 +347,11 @@
   }
   .form {
     margin-bottom: 8px;
+  }
+  .end {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
   }
   @media (max-width: 520px) {
     .role {

@@ -11,6 +11,7 @@
     title,
     confirm,
     danger = false,
+    ready = true,
     onconfirm,
     onclose,
     children,
@@ -20,6 +21,8 @@
     title: string;
     confirm: string;
     danger?: boolean;
+    /** False until what the question asks for has been given. */
+    ready?: boolean;
     /** Does it. The dialog stays open until its owner removes it. */
     onconfirm: () => Promise<void>;
     onclose: () => void;
@@ -64,7 +67,7 @@
     {/if}
     <footer>
       <button type="button" class="btn" data-safe disabled={busy} onclick={onclose}>{t('Annuler')}</button>
-      <button type="submit" class="btn {danger ? 'danger solid' : 'primary'}" disabled={busy}>{confirm}</button>
+      <button type="submit" class="btn {danger ? 'danger solid' : 'primary'}" disabled={busy || !ready}>{confirm}</button>
     </footer>
   </form>
 </dialog>
