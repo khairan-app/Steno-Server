@@ -44,6 +44,7 @@ fn sign_in(store: &Store, subject: &str) -> Person {
         email: None,
         device_name: "Khairan (Linux)",
         administrator_by_group: None,
+        project_creator: false,
     };
     let (_, tokens) = store.sign_in(Time::now(), &who, Duration::from_secs(3600)).unwrap();
     let actor = store.authenticate(Time::now(), &tokens.access_token).unwrap();
@@ -95,6 +96,7 @@ impl World {
             .unwrap();
 
         let info = Info {
+            everyone_creates_projects: true,
             server_id: store.server_id().to_string(),
             name: "Orbis".to_owned(),
             public_url: "https://khairan.orbis.example".to_owned(),

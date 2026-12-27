@@ -123,6 +123,9 @@ pub struct SignIn<'a> {
     /// Whether the person is in the group whose members administer the server. `None` when no such
     /// group is configured: the sign-in then leaves the role as it is.
     pub administrator_by_group: Option<bool>,
+    /// Whether the person is in a group of those that may create projects. `false` when the
+    /// company names none.
+    pub project_creator: bool,
 }
 
 /// Names stay out: what is printed may end up in a log.
@@ -186,6 +189,8 @@ pub struct Account {
     pub id: Id,
     pub name: String,
     pub administrator: bool,
+    /// In a group that may create projects, as their last sign-in said.
+    pub in_creator_group: bool,
 }
 
 /// Names stay out: what is printed may end up in a log.
@@ -364,14 +369,17 @@ impl Tx<'_> {
         let person = match known {
             Some((_, Some(_))) => return Err(Error::AccountClosed),
             Some((id, None)) => {
-                self.db.execute("UPDATE person SET name = ?2, email = ?3 WHERE id = ?1", params![id, name, email])?;
+                self.db.execute(
+                    "UPDATE person SET name = ?2, email = ?3, project_creator = ?4 WHERE id = ?1",
+                    params![id, name, email, who.project_creator],
+                )?;
                 id
             }
             None => {
                 let id = Id::random()?;
                 self.db.execute(
-                    "INSERT INTO person (id, issuer, subject, name, email) VALUES (?1, ?2, ?3, ?4, ?5)",
-                    params![id, who.issuer, who.subject, name, email],
+                    "INSERT INTO person (id, issuer, subject, name, email, project_creator) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![id, who.issuer, who.subject, name, email, who.project_creator],
                 )?;
                 id
             }
@@ -399,8 +407,10 @@ impl Tx<'_> {
 
     pub fn account(&self, actor: &Actor) -> Result<Account, Error> {
         self.check_actor(actor)?;
-        let sql = "SELECT name, server_role <> 'member' FROM person WHERE id = ?1";
-        Ok(self.db.query_row(sql, [actor.person], |r| Ok(Account { id: actor.person, name: r.get(0)?, administrator: r.get(1)? }))?)
+        let sql = "SELECT name, server_role <> 'member', project_creator FROM person WHERE id = ?1";
+        Ok(self.db.query_row(sql, [actor.person], |r| {
+            Ok(Account { id: actor.person, name: r.get(0)?, administrator: r.get(1)?, in_creator_group: r.get(2)? })
+        })?)
     }
 
     /// The person's devices that are still signed in, the newest first, at most the 100 the app

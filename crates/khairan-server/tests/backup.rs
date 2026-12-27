@@ -112,6 +112,7 @@ fn sign_in(store: &Store, subject: &str) -> (Id, Tokens) {
         email: None,
         device_name: "Khairan (Linux)",
         administrator_by_group: None,
+        project_creator: false,
     };
     store.sign_in(Time::now(), &who, Duration::from_secs(3600)).unwrap()
 }

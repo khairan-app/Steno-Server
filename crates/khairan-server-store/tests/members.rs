@@ -110,6 +110,7 @@ fn a_search_finds_open_accounts_by_name_or_the_start_of_an_address_twenty_at_mos
             email: Some(email),
             device_name: "Khairan (Linux)",
             administrator_by_group: None,
+            project_creator: false,
         };
         store.sign_in(at(0), &who, WEEK).unwrap().0
     };

@@ -322,6 +322,7 @@ fn a_session_cookie_from_before_a_backup_opens_nothing_after_its_restore() {
         email: None,
         device_name: "",
         administrator_by_group: None,
+        project_creator: false,
     };
     let opened = world.orbis.store.open_session(at(99), &who).unwrap();
     world.orbis.store.session(at(99), &opened.token).unwrap();

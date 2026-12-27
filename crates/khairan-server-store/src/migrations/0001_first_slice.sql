@@ -17,6 +17,8 @@ CREATE TABLE person (
     -- provider says so.
     server_role TEXT NOT NULL DEFAULT 'member' CHECK (server_role IN ('member', 'admin', 'group_admin')),
     closed_at INTEGER,
+    -- Whether a group let them create projects at their last sign-in: all that is kept of the groups.
+    project_creator INTEGER NOT NULL DEFAULT 0 CHECK (project_creator IN (0, 1)),
     UNIQUE (issuer, subject)
 ) STRICT;
 

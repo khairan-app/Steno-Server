@@ -137,6 +137,8 @@ pub struct Identity {
     pub groups: Vec<String>,
     /// Member of `access.admin_group`: manages the server. Grants no right to read any project (G6).
     pub may_administer_server: bool,
+    /// Member of one of `access.project_creators`. `false` when the company names none.
+    pub in_creator_group: bool,
 }
 
 /// Shows nothing of the person: an identity that ends up in a log must not name anybody.
@@ -186,6 +188,7 @@ pub struct Provider {
     groups_claim: String,
     allowed_groups: Option<Vec<String>>,
     admin_group: Option<String>,
+    project_creators: Vec<String>,
     outbound: Outbound,
     cache: Mutex<Cache>,
     /// Held while the provider is read, so that those who arrive meanwhile wait for the answer.
@@ -210,6 +213,7 @@ impl Provider {
             groups_claim: provider.groups_claim.clone(),
             allowed_groups: config.allowed_groups.clone(),
             admin_group: config.admin_group.clone(),
+            project_creators: config.project_creators.clone().unwrap_or_default(),
             outbound,
             cache: Mutex::default(),
             reading: tokio::sync::Mutex::default(),
@@ -452,6 +456,7 @@ impl Provider {
             name: text("name", 200).or_else(|| text("preferred_username", 200)),
             email: text("email", 254).map(|address| Email { address, verified: claims["email_verified"] == Value::Bool(true) }),
             may_administer_server: self.admin_group.as_ref().is_some_and(|admins| groups.contains(admins)),
+            in_creator_group: groups.iter().any(|group| self.project_creators.contains(group)),
             groups,
         })
     }

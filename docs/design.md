@@ -401,6 +401,11 @@ at first only the person who shared a meeting changes it; removal stops serving 
 
 **Proposal**:
 
+Who may create a project is the company's choice (#9, **decided**): everyone signed in; or, with
+`access.project_creators`, the members of the groups it names and the administrators (an empty list:
+the administrators only). Groups are known at a sign-in only, so one yes or no per person is kept
+from the last one, not the groups. A change of group takes effect at the next sign-in.
+
 Server roles:
 
 - **member**: any person who can sign in (optionally restricted to some groups of the identity
@@ -572,8 +577,8 @@ once in the log, without the address: behind an undeclared proxy, everyone is co
   answered without one, a path that does not exist included. Two `Authorization` headers name nobody.
 - A file is sent a piece at a time, so many slow downloads cannot fill the memory. Its audit event is
   on disk before the first byte leaves.
-- Who may create a project is the company's choice (#9) and has no configuration key yet: everyone
-  signed in may.
+- `can_create_projects` in `GET /api/v1/me`, and the refusal of `POST /api/v1/projects`, follow
+  `access.project_creators` (section 6).
 
 **Projects and meetings**
 

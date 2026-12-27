@@ -152,6 +152,7 @@ fn sign_in(store: &Store, subject: &str) -> khairan_server_store::Id {
         email: Some("someone@orbis.example"),
         device_name: "Khairan (Linux)",
         administrator_by_group: None,
+        project_creator: false,
     };
     store.sign_in(khairan_server_store::Time::now(), &who, Duration::from_secs(60)).unwrap().0
 }

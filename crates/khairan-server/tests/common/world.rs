@@ -99,6 +99,7 @@ ca_file = "{}"
         name: config.name.clone(),
         public_url: config.public_url.clone(),
         policy: config.policy,
+        everyone_creates_projects: config.project_creators.is_none(),
     };
     let data = Data::new(store);
     let sign_in = oauth::router(&config, Provider::new(&config, client), data.clone(), log.clone(), clock.clone());

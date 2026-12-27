@@ -17,7 +17,9 @@ use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, put};
 use futures_util::stream;
-use khairan_server_store::{Actor, Error, FileHash, Id, MANIFEST_ENTRIES, MANIFEST_PROJECTS, Meeting, Project, Right, Role, Store, Time};
+use khairan_server_store::{
+    Account, Actor, Error, FileHash, Id, MANIFEST_ENTRIES, MANIFEST_PROJECTS, Meeting, Project, Right, Role, Store, Time, Tx,
+};
 use serde_json::{Value, json};
 use tokio::io::AsyncReadExt as _;
 use tokio::time::Instant;
@@ -43,11 +45,8 @@ mod web;
 
 pub(crate) use web::SESSION_COOKIE;
 
-/// Who may create a project is the company's choice (#9), which has no configuration key yet:
-/// everyone signed in may. What `can_create_projects` says and what the route does come from here.
-const EVERYONE_CREATES_PROJECTS: bool = true;
-
 struct Api {
+    everyone_creates_projects: bool,
     data: Data,
     server_id: String,
     min_interval_s: u64,
@@ -59,6 +58,7 @@ struct Api {
 pub fn app(info: &Info, data: Data, sign_in: Router, clock: Clock, limits: &Limits, log: Log) -> Router {
     let web = web::Web::new(info, data.clone(), clock);
     let api = Arc::new(Api {
+        everyone_creates_projects: info.everyone_creates_projects,
         data: data.clone(),
         server_id: info.server_id.clone(),
         min_interval_s: info.policy.min_sync_interval_s.clamp(SYNC_INTERVAL.0, SYNC_INTERVAL.1),
@@ -169,6 +169,7 @@ fn ok(body: &Value) -> Response {
 }
 
 async fn me(State(api): State<Arc<Api>>, Extension(actor): Extension<Actor>) -> Result<Response, Refusal> {
+    let everyone = api.everyone_creates_projects;
     let (account, devices) =
         api.data.run(move |store| store.transaction(Time::now(), |tx| Ok((tx.account(&actor)?, tx.devices(&actor)?)))).await?;
     let devices: Vec<Value> = devices
@@ -182,10 +183,24 @@ async fn me(State(api): State<Arc<Api>>, Extension(actor): Extension<Actor>) -> 
         "id": account.id.to_string(),
         "name": account.name,
         "server_role": if account.administrator { "admin" } else { "member" },
-        "can_create_projects": EVERYONE_CREATES_PROJECTS,
+        "can_create_projects": may_create_projects(everyone, &account),
         "groups": [],
         "devices": devices,
     })))
+}
+
+/// The company's choice (`access.project_creators`): everyone, or the members of the groups it
+/// names and the administrators.
+fn may_create_projects(everyone: bool, account: &Account) -> bool {
+    everyone || account.administrator || account.in_creator_group
+}
+
+/// The one way both doors create a project.
+fn create(tx: &Tx<'_>, everyone: bool, actor: &Actor, name: &str) -> Result<Project, Error> {
+    if !may_create_projects(everyone, &tx.account(actor)?) {
+        return Err(Error::Forbidden);
+    }
+    tx.create_project(actor, name)?.info()
 }
 
 fn role(role: Role) -> &'static str {
@@ -214,10 +229,8 @@ async fn create_project(State(api): State<Arc<Api>>, Extension(actor): Extension
     // Unknown fields are ignored, as the contract says.
     let name = serde_json::from_slice::<Value>(&body).ok().and_then(|body| body.get("name")?.as_str().map(str::to_owned));
     let name = name.ok_or(Refusal(Error::InvalidInput("a project needs a name")))?;
-    if !EVERYONE_CREATES_PROJECTS {
-        return Err(Refusal(Error::Forbidden));
-    }
-    let project = api.data.run(move |store| store.transaction(Time::now(), |tx| tx.create_project(&actor, &name)?.info())).await?;
+    let everyone = api.everyone_creates_projects;
+    let project = api.data.run(move |store| store.transaction(Time::now(), |tx| create(tx, everyone, &actor, &name))).await?;
     Ok(json_answer(StatusCode::CREATED, project_json(&project).to_string()))
 }
 

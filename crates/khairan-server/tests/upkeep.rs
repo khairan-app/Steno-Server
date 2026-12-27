@@ -21,6 +21,7 @@ fn sign_in(store: &Store, at: Time) {
         email: None,
         device_name: "Khairan (Linux)",
         administrator_by_group: None,
+        project_creator: false,
     };
     store.sign_in(at, &who, Duration::from_secs(60)).unwrap();
 }

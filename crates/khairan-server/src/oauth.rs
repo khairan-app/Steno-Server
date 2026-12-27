@@ -75,6 +75,7 @@ struct Grant {
     name: Option<String>,
     email: Option<String>,
     administrator: bool,
+    creator: bool,
     redirect_uri: String,
     challenge: String,
 }
@@ -350,6 +351,7 @@ fn back_to_app(server: &Server, identity: Result<Identity, Failure>, app: Asked,
                 name: identity.name,
                 email: identity.email.map(|email| email.address),
                 administrator: identity.may_administer_server,
+                creator: identity.in_creator_group,
                 redirect_uri: app.redirect_uri.clone(),
                 challenge: app.challenge,
             };
@@ -396,6 +398,7 @@ async fn into_session(server: &Server, headers: &HeaderMap, identity: Result<Ide
             email: identity.email.as_ref().map(|email| email.address.as_str()),
             device_name: "",
             administrator_by_group: groups_administer.then_some(identity.may_administer_server),
+            project_creator: identity.in_creator_group,
         };
         store.open_session(time(now), &who)
     });
@@ -513,6 +516,7 @@ async fn exchange(server: &Arc<Server>, form: &Parameters, now: SystemTime) -> R
             email: grant.email.as_deref(),
             device_name: &device_name,
             administrator_by_group: server.groups_administer.then_some(grant.administrator),
+            project_creator: grant.creator,
         };
         let (_, tokens) = store.sign_in(time(now), &who, server.lifetime)?;
         let reused = server.waiting().codes.gave(&hash, tokens.device);

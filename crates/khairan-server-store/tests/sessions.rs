@@ -16,6 +16,7 @@ fn who(subject: &'static str) -> SignIn<'static> {
         email: Some("someone@orbis.example"),
         device_name: "",
         administrator_by_group: None,
+        project_creator: false,
     }
 }
 
@@ -128,6 +129,19 @@ fn closing_an_account_and_revoking_devices_end_the_sessions() {
     assert!(matches!(o.store.open_session(at(22), &who("cleo")), Err(Error::AccountClosed)));
     let kept: i64 = raw(&o.tmp.data()).query_row("SELECT count(*) FROM session", [], |r| r.get(0)).unwrap();
     assert_eq!(kept, 0);
+}
+
+#[test]
+fn what_the_group_said_at_the_last_sign_in_is_kept() {
+    let tmp = TempDir::new();
+    let store = Store::open(&tmp.data()).unwrap();
+    let creator = |yes| SignIn { project_creator: yes, ..who("ada") };
+    for said in [true, false, true] {
+        let opened = store.open_session(at(0), &creator(said)).unwrap();
+        let actor = store.session(at(1), &opened.token).unwrap();
+        let account = store.transaction(at(1), |tx| tx.account(&actor)).unwrap();
+        assert_eq!(account.in_creator_group, said);
+    }
 }
 
 #[test]

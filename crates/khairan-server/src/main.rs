@@ -143,6 +143,7 @@ fn start(config: Config) -> Result<(), String> {
         name: config.name.clone(),
         public_url: config.public_url.clone(),
         policy: config.policy,
+        everyone_creates_projects: config.project_creators.is_none(),
     };
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|e| format!("cannot start: {e}"))?;
     let updated = store.updated_from_copy().is_some();

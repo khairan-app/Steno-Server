@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use world::*;
 
 const SESSION: &str = "__Host-khairan-session";
+const ADMINS: &str = "admin_group = \"khairan-admins\"";
 
 /// One signed-in browser.
 struct Browser<'w> {
@@ -570,4 +571,37 @@ async fn administrators_alone_see_everybody_and_close_accounts() {
     assert_eq!(back.set_cookie(SESSION), None);
     let unknown = "/web/api/admin/people/00000000-0000-4000-8000-000000000000/close";
     assert_eq!(zoe.post(unknown, json!({})).await.status, 404);
+}
+
+#[tokio::test]
+async fn the_company_says_who_may_create_a_project() {
+    for (access, staff, leads, admin) in [
+        (ADMINS, true, true, true),
+        ("admin_group = \"khairan-admins\"\nproject_creators = [\"leads\"]", false, true, true),
+        ("admin_group = \"khairan-admins\"\nproject_creators = []", false, false, true),
+    ] {
+        let world = world_with(Setup { access, ..USUAL }).await;
+        for (group, may) in [("staff", staff), ("leads", leads), ("khairan-admins", admin)] {
+            let person = world.browser(&format!("s-{group}"), "Ada", &[group]).await;
+            let me = person.get("/web/api/me").await.json();
+            assert_eq!(me["can_create_projects"], may, "{group} with {access}");
+            let made = person.post("/web/api/projects", json!({ "name": "Sifaka" })).await;
+            assert_eq!(made.status, if may { 201 } else { 403 }, "{group} with {access}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_app_is_told_and_held_to_the_same_rule() {
+    let world = world_with(Setup { access: "project_creators = [\"leads\"]", ..USUAL }).await;
+    world.pass(SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs().saturating_sub(NOW));
+    for (group, may) in [("staff", false), ("leads", true)] {
+        world.who(&format!("s-{group}"), "Ada", &[group]);
+        let (access, _) = world.sign_in().await;
+        let bearer = format!("Bearer {access}");
+        let me = world.get("/api/v1/me", &[("Authorization", &bearer)]).await.json();
+        assert_eq!(me["can_create_projects"], may, "{group}");
+        let made = world.send("POST", "/api/v1/projects", &[("Authorization", &bearer)], r#"{"name":"Sifaka"}"#).await;
+        assert_eq!(made.status, if may { 201 } else { 403 }, "{group}");
+    }
 }

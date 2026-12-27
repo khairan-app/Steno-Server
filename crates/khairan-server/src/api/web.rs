@@ -16,7 +16,7 @@ use axum::routing::{delete, get, post, put};
 use khairan_server_store::{Actor, Administration, Error, History, Id, Member, Named, Proof, Right, Role, Time, Tx};
 use serde_json::{Value, json};
 
-use super::{EVERYONE_CREATES_PROJECTS, Refusal, id, ok, role};
+use super::{Refusal, create, id, may_create_projects, ok, role};
 use crate::data::Data;
 use crate::http::{self, Info};
 use crate::oauth::waiting::Rate;
@@ -37,6 +37,7 @@ pub(super) struct Web {
     data: Data,
     clock: Clock,
     origin: String,
+    everyone_creates_projects: bool,
     searches: Mutex<Searches>,
 }
 
@@ -60,7 +61,13 @@ impl Searches {
 impl Web {
     pub(super) fn new(info: &Info, data: Data, clock: Clock) -> Arc<Self> {
         let searches = Searches { minute: Rate::new(SEARCHES_A_MINUTE), day: Rate::per(Duration::from_secs(24 * 3600), SEARCHES_A_DAY) };
-        Arc::new(Self { data, clock, origin: info.public_url.clone(), searches: Mutex::new(searches) })
+        Arc::new(Self {
+            data,
+            clock,
+            origin: info.public_url.clone(),
+            everyone_creates_projects: info.everyone_creates_projects,
+            searches: Mutex::new(searches),
+        })
     }
 
     fn now(&self) -> Time {
@@ -216,7 +223,7 @@ async fn me(State(web): State<Arc<Web>>, Extension(actor): Extension<Actor>, Ext
         "id": account.id.to_string(),
         "name": account.name,
         "role": if account.administrator { "admin" } else { "member" },
-        "can_create_projects": EVERYONE_CREATES_PROJECTS,
+        "can_create_projects": may_create_projects(web.everyone_creates_projects, &account),
         "csrf_token": csrf.0,
     })))
 }
@@ -267,10 +274,8 @@ async fn projects(State(web): State<Arc<Web>>, Extension(actor): Extension<Actor
 
 async fn create_project(State(web): State<Arc<Web>>, Extension(actor): Extension<Actor>, body: Bytes) -> Answer {
     let name = field(&body, "name")?;
-    if !EVERYONE_CREATES_PROJECTS {
-        return Err(Denied(Error::Forbidden));
-    }
-    let project = web.run(move |tx| tx.create_project(&actor, &name)?.info()).await?;
+    let everyone = web.everyone_creates_projects;
+    let project = web.run(move |tx| create(tx, everyone, &actor, &name)).await?;
     let body = json!({ "id": project.id.to_string(), "name": project.name, "role": role(project.role) });
     Ok((StatusCode::CREATED, [(header::CONTENT_TYPE, "application/json")], body.to_string()).into_response())
 }

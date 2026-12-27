@@ -38,6 +38,9 @@ pub struct Config {
     pub admin_group: Option<String>,
     /// The groups allowed to sign in; `None` lets everyone the provider knows.
     pub allowed_groups: Option<Vec<String>>,
+    /// The groups whose members may create projects, besides the administrators; `None` lets
+    /// everyone, an empty list only the administrators.
+    pub project_creators: Option<Vec<String>>,
     pub policy: Policy,
     pub audit_retention_days: u32,
     /// How long a sign-in of the app lasts before the person goes through the provider again.
@@ -187,6 +190,10 @@ fn read_config(table: Table, secret_variable: Option<OsString>) -> Result<Config
         });
         access.check(p, "allowed_groups", groups)
     });
+    let project_creators = access.list(p, "project_creators").and_then(|groups| {
+        let groups: Result<Vec<_>, _> = groups.into_iter().map(|group| one_line(group, 256)).collect();
+        access.check(p, "project_creators", groups)
+    });
     let sign_in_days = access.number(p, "sign_in_days", 1, 90).and_then(|days| u32::try_from(days).ok()).unwrap_or(7);
     access.finish(p);
 
@@ -226,6 +233,7 @@ fn read_config(table: Table, secret_variable: Option<OsString>) -> Result<Config
         identity_provider: IdentityProvider { issuer, client_id, client_secret, groups_claim, other_hosts, authorities },
         admin_group,
         allowed_groups,
+        project_creators,
         policy: Policy { transcripts_allowed, min_sync_interval_s, max_file_bytes },
         audit_retention_days,
         sign_in_days,
