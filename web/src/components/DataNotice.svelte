@@ -30,6 +30,7 @@
   </p>
   <p>
     {t('Chaque réunion reçue par une application est notée dans un journal, avec les connexions et les changements de droits : les administrateurs le lisent, et les propriétaires d’un projet ce qui concerne le leur.')}
+    {t('Qui a partagé une réunion voit qui l’a reçue, et chacun trouve dans « Mon compte » ce que le journal dit de lui.')}
     {t('Ce journal est gardé un an, sauf si votre entreprise a réglé une autre durée.')}
   </p>
   <p>

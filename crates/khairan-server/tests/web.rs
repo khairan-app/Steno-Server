@@ -1167,6 +1167,158 @@ async fn a_download_that_waits_holds_up_nobody_and_one_that_is_cut_shows_it() {
     assert!(!lines.lines().last().unwrap().contains("\"audit_exported\""));
 }
 
+/// The names of an object's members, in order.
+fn keys(of: &Value) -> Vec<&str> {
+    of.as_object().unwrap().keys().map(String::as_str).collect()
+}
+
+/// What an event of one's own part holds: no computer, and nothing that counts.
+const OWN_EVENT: [&str; 17] = [
+    "action",
+    "at",
+    "backup_at",
+    "by",
+    "by_administrator",
+    "deleted_up_to",
+    "ends_at",
+    "group",
+    "interface",
+    "meeting",
+    "person",
+    "policy",
+    "policy_now",
+    "policy_was",
+    "project",
+    "role",
+    "source",
+];
+
+/// Every answer of « Ma trace » has these members and no other (#125): a count, a title or somebody
+/// who did not receive a meeting could not come in unseen.
+#[tokio::test]
+async fn what_one_is_told_of_oneself_holds_these_members_and_no_other() {
+    let world = world().await;
+    let (ada, bob, cleo, dan, zoe, project) = people(&world).await;
+    let entry = world.shared(&bob, &project).await;
+    let received = format!("/web/api/me/meetings/{entry}/log");
+
+    let mine = bob.get("/web/api/me/log").await;
+    assert_eq!(mine.status, 200, "{}", mine.body);
+    let mine = mine.json();
+    assert_eq!(keys(&mine), ["events", "next"]);
+    for event in mine["events"].as_array().unwrap() {
+        assert_eq!(keys(event), OWN_EVENT);
+    }
+
+    let shared = bob.get("/web/api/me/meetings").await;
+    let shared = shared.json();
+    assert_eq!(keys(&shared), ["meetings", "next"]);
+    let meeting = &shared["meetings"][0];
+    assert_eq!(keys(meeting), ["ended_at", "id", "project", "sent_at", "started_at"]);
+    assert_eq!(keys(&meeting["project"]), ["id", "name"]);
+    assert_eq!((meeting["id"].as_str(), meeting["project"]["name"].as_str()), (Some(entry.as_str()), Some("Tamarin API")));
+
+    let to = bob.get(&received).await;
+    assert_eq!(to.status, 200, "{}", to.body);
+    assert_eq!(keys(&to.json()), ["events", "next"]);
+    let first = &to.json()["events"][0];
+    assert_eq!(keys(first), OWN_EVENT);
+    assert_eq!(keys(&first["meeting"]), ["id", "shared_by"]);
+
+    // Somebody else's meeting and one that does not exist are one answer, whoever asks.
+    let none = bob.get("/web/api/me/meetings/6b1f0c9e-2f4a-4c55-9a51-0a9d7e3b4c21/log").await;
+    assert_eq!(code(&none), (404, "not_found".to_owned()));
+    for who in [&ada, &cleo, &dan, &zoe] {
+        let refused = who.get(&received).await;
+        assert_eq!((refused.status, &refused.body), (none.status, &none.body));
+        assert_eq!(who.get("/web/api/me/meetings").await.json(), json!({ "meetings": [], "next": null }));
+    }
+    for query in ["before=1", "before=1.x", "before=a.1.b", "before=1.2&before=1.2"] {
+        for path in ["/web/api/me/log", "/web/api/me/meetings", &received] {
+            assert_eq!(bob.get(&format!("{path}?{query}")).await.status, 400, "{path}?{query}");
+        }
+    }
+    for path in ["/web/api/me/log", "/web/api/me/log/export", "/web/api/me/meetings", &received] {
+        assert_eq!(world.get(path, &[]).await.status, 401, "{path}");
+    }
+}
+
+/// As a browser asks for what the form of « Mon compte » sends.
+const OWN_FORM: [(&str, &str); 2] = [("Sec-Fetch-Site", "same-origin"), ("Sec-Fetch-Mode", "navigate")];
+
+impl Browser<'_> {
+    async fn download_own(&self, headers: &[(&str, &str)]) -> Answer {
+        let mut all = vec![("Cookie", self.cookie.as_str())];
+        all.extend_from_slice(headers);
+        self.world.send("GET", "/web/api/me/log/export", &all, "").await
+    }
+}
+
+#[tokio::test]
+async fn one_downloads_ones_own_part_as_lines() {
+    let world = world().await;
+    let (ada, bob, _, _, zoe, project) = people(&world).await;
+    world.shared(&bob, &project).await;
+
+    let answer = bob.download_own(&OWN_FORM).await;
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    assert_eq!(answer.header("content-type"), Some("application/x-ndjson"));
+    assert_eq!(answer.header("content-disposition"), Some("attachment; filename=\"khairan-my-log.jsonl\""));
+    assert_eq!(answer.header("cache-control"), Some("no-store"));
+    let (lines, whole) = unchunked(&answer.body);
+    assert!(whole, "{lines}");
+    let lines: Vec<Value> = lines.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    for line in &lines {
+        // Neither `prev` nor `hash`, which say nothing without the lines between.
+        assert_eq!(keys(line), OWN_EVENT);
+    }
+    assert_eq!(Value::Array(lines), bob.get("/web/api/me/log").await.json()["events"]);
+
+    // Another site's page starts none, and the download wrote nothing.
+    for site in ["cross-site", "same-site"] {
+        assert_eq!(code(&bob.download_own(&[("Sec-Fetch-Site", site)]).await), (403, "csrf_refused".to_owned()));
+    }
+    assert_eq!(sent_back(&bob.download_own(&[("Sec-Fetch-Site", "cross-site"), OWN_FORM[1]]).await), "/account?download=failed");
+    assert!(zoe.actions("/web/api/admin/log?kind=log").await.is_empty());
+
+    assert_eq!(ada.post("/web/api/sign-out", json!({})).await.status, 204);
+    assert_eq!(sent_back(&ada.download_own(&OWN_FORM).await), "/account?download=signed-out");
+}
+
+/// A download of one's own part whose client takes nothing.
+async fn unread_own_download(world: &World, who: &Browser<'_>) -> TcpStream {
+    let socket = TcpSocket::new_v4().unwrap();
+    socket.set_recv_buffer_size(4096).unwrap();
+    let mut stream = socket.connect(world.address).await.unwrap();
+    let request = format!(
+        "GET /web/api/me/log/export HTTP/1.1\r\nHost: khairan.orbis.example\r\nConnection: close\r\nCookie: {}\r\n\r\n",
+        who.cookie
+    );
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut first = [0; 15];
+    stream.read_exact(&mut first).await.unwrap();
+    assert_eq!(&first, b"HTTP/1.1 200 OK");
+    stream
+}
+
+#[tokio::test]
+async fn one_persons_download_does_not_take_the_administrators_place() {
+    let world = world().await;
+    let (ada, bob, _, _, zoe, project) = people(&world).await;
+    // More than the buffers between the two hold.
+    world.long_log(&ada, &bob, &project, 12_000).await;
+    let _held = unread_own_download(&world, &bob).await;
+
+    // One a person.
+    assert!(retry_after(&bob.download_own(&[]).await) <= 60);
+    assert_eq!(sent_back(&bob.download_own(&OWN_FORM).await), "/account?download=busy");
+    assert_eq!(told(&world, "own_download").len(), 1);
+    // Another person's, and the administrator's both, still start.
+    let _other = unread_own_download(&world, &ada).await;
+    let _first = unread_download(&world, &zoe).await;
+    let _second = unread_download(&world, &zoe).await;
+}
+
 fn told(world: &World, limit: &str) -> Vec<String> {
     let said = format!(r#""event":"limit_reached","limit":"{limit}""#);
     world.lines.lock().unwrap().iter().filter(|line| line.contains(&said)).cloned().collect()

@@ -24,7 +24,7 @@ use crate::oauth::Parameters;
 const DOWNLOADS: usize = 2;
 /// A download still running after this long is cut, so that a client that takes a few bytes now
 /// and then does not keep its place for ever.
-const DOWNLOAD_FOR: Duration = Duration::from_secs(3600);
+pub(super) const DOWNLOAD_FOR: Duration = Duration::from_secs(3600);
 
 pub(super) fn downloads() -> Arc<Semaphore> {
     Arc::new(Semaphore::new(DOWNLOADS))
@@ -46,7 +46,7 @@ fn period<'a>(of: impl Fn(&str) -> Option<&'a str>) -> Result<Period, Denied> {
 }
 
 /// What a request asks for, wherever its words are.
-fn wanted<'a>(of: impl Fn(&str) -> Option<&'a str>) -> Result<Wanted, Denied> {
+pub(super) fn wanted<'a>(of: impl Fn(&str) -> Option<&'a str>) -> Result<Wanted, Denied> {
     let kind = of("kind").map(|name| Kind::named(name).ok_or_else(|| unreadable("kind"))).transpose()?;
     let cursor = |text: &str| {
         let (at, seq) = text.split_once('.')?;
@@ -57,7 +57,7 @@ fn wanted<'a>(of: impl Fn(&str) -> Option<&'a str>) -> Result<Wanted, Denied> {
 }
 
 /// An event; the computers it names are for an administrator only.
-fn event(e: &LogEvent, administrator: bool) -> Value {
+pub(super) fn event(e: &LogEvent, administrator: bool) -> Value {
     let mut event = json!({
         "at": e.at.rfc3339(),
         "action": e.action,
@@ -84,7 +84,7 @@ fn event(e: &LogEvent, administrator: bool) -> Value {
     event
 }
 
-fn page(log: &Log, administrator: bool) -> Response {
+pub(super) fn page(log: &Log, administrator: bool) -> Response {
     let events: Vec<Value> = log.events.iter().map(|e| event(e, administrator)).collect();
     let next = log.next.map(|c| format!("{}.{}", c.at.millis(), c.seq));
     ok(&json!({ "events": events, "next": next }))
