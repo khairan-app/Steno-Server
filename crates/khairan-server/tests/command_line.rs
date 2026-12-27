@@ -26,24 +26,10 @@ fn a_command_that_is_not_known_fails_and_says_so() {
     assert!(String::from_utf8(out.stderr).unwrap().starts_with("unknown command: start\n"));
 }
 
-/// A configuration that loads, and its path.
-fn site(folder: &Folder) -> String {
-    let data = folder.dir("data", 0o700);
-    let secret = folder.file("secret", "made-up-client-secret\n", 0o600);
-    let text = format!(
-        "data_dir = \"{}\"\npublic_url = \"https://khairan.orbis.example\"\nname = \"Orbis\"\n\
-         listen = \"127.0.0.1:8080\"\n[identity_provider]\nissuer = \"https://login.orbis.example\"\n\
-         client_id = \"khairan-server\"\nclient_secret_file = \"{}\"\n[access]\nadmin_group = \"admins\"\n",
-        data.display(),
-        secret.display()
-    );
-    folder.file("config.toml", &text, 0o600).display().to_string()
-}
-
 #[test]
 fn check_config_says_a_configuration_is_valid() {
     let folder = Folder::new();
-    let out = run(&["check-config", "--config", &site(&folder)]);
+    let out = run(&["check-config", "--config", &folder.site("127.0.0.1:8080")]);
     assert!(out.status.success(), "{out:?}");
     assert_eq!(String::from_utf8(out.stdout).unwrap(), "the configuration is valid\n");
 }
@@ -60,12 +46,4 @@ fn check_config_and_serve_print_every_problem_and_fail() {
             assert!(said.lines().any(|line| line.starts_with(key)), "{command}, {key}: {said}");
         }
     }
-}
-
-#[test]
-fn serve_says_that_the_storage_is_not_wired_and_stops() {
-    let folder = Folder::new();
-    let out = run(&["serve", "--config", &site(&folder)]);
-    assert_eq!(out.status.code(), Some(1));
-    assert!(String::from_utf8(out.stderr).unwrap().contains("storage is not wired"));
 }

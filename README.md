@@ -6,9 +6,8 @@ computer, and nothing goes through us.
 
 > **Status: nothing to install yet.** This repository holds the architecture
 > ([`docs/design.md`](docs/design.md)) and the start of the first slice (its section 14): the server
-> reads and checks its [configuration](docs/khairan-server.example.toml)
-> (`khairan-server check-config --config <file>`) and has the storage it will keep things in, but
-> does not serve nor sign anybody in yet.
+> starts from its [configuration](docs/khairan-server.example.toml)
+> (`khairan-server serve --config <file>`) and says what it is, but nobody can sign in or share yet.
 
 ## What it is
 

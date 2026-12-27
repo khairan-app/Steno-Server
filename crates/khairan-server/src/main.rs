@@ -1,12 +1,17 @@
-//! The binary an operator starts. It reads and checks the configuration; `serve` stops there until
-//! the storage is wired to the HTTP service (#32).
+//! The binary an operator starts.
 
 use std::ffi::OsString;
+use std::io::{self, Write as _};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use khairan_server::config::{self, Config, SECRET_VARIABLE};
-use khairan_server::http::panic_report;
+use khairan_server::data::{Data, maintain_daily};
+use khairan_server::http::{Info, Limits, Log, guard, panic_report, routes, serve, stop_signal};
+use khairan_server_store::{Id, Operator, Person, Store, Time, Verification};
+use tokio::net::TcpListener;
+use tokio_rustls::TlsAcceptor;
 
 const USAGE: &str = "\
 Usage: khairan-server <command>
@@ -14,16 +19,23 @@ Usage: khairan-server <command>
 Commands:
   serve --config <file>         Start the server
   check-config --config <file>  Read the configuration and report what is wrong, starting nothing
+  admin list --config <file>    List the people who signed in
+  admin bootstrap <person id> --config <file>
+                                Make one of them the first administrator
+  audit verify --config <file>  Check the audit log's chain
+  audit export --config <file>  Print the audit log as JSON lines
   version                       Print the version of this server
-  help                          Print this help
-
-This version serves nothing yet: its storage is not wired.";
+  help                          Print this help";
 
 /// What the command line asks for.
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
     Serve(PathBuf),
     CheckConfig(PathBuf),
+    ListPeople(PathBuf),
+    Bootstrap(Id, PathBuf),
+    VerifyAudit(PathBuf),
+    ExportAudit(PathBuf),
     Version,
     Help,
 }
@@ -36,16 +48,24 @@ fn parse(args: &[OsString]) -> Result<Command, String> {
     };
     // An argument that is not UTF-8 matches no command and no option: its lossy form is only shown.
     let (command, rest) = match first.to_str() {
-        Some(name @ ("serve" | "check-config")) => {
-            let [option, file, rest @ ..] = rest else {
-                return Err(format!("{name} needs --config <file>"));
-            };
-            if option != "--config" {
-                return Err(format!("unexpected argument: {}", option.to_string_lossy()));
+        Some("serve") => with_config("serve", rest, Command::Serve)?,
+        Some("check-config") => with_config("check-config", rest, Command::CheckConfig)?,
+        Some("admin") => match rest.split_first().and_then(|(what, rest)| Some((what.to_str()?, rest))) {
+            Some(("list", rest)) => with_config("admin list", rest, Command::ListPeople)?,
+            Some(("bootstrap", rest)) => {
+                // Named by id, never by an address: nothing an e-mail claims is trusted.
+                let person = rest.split_first().and_then(|(id, rest)| Some((Id::parse(id.to_str()?)?, rest)));
+                let Some((person, rest)) = person else { return Err("admin bootstrap needs the id that admin list shows".into()) };
+                let (file, rest) = with_config("admin bootstrap", rest, |file| file)?;
+                (Command::Bootstrap(person, file), rest)
             }
-            let file = PathBuf::from(file);
-            (if name == "serve" { Command::Serve(file) } else { Command::CheckConfig(file) }, rest)
-        }
+            _ => return Err("admin needs list or bootstrap".into()),
+        },
+        Some("audit") => match rest.split_first().and_then(|(what, rest)| Some((what.to_str()?, rest))) {
+            Some(("verify", rest)) => with_config("audit verify", rest, Command::VerifyAudit)?,
+            Some(("export", rest)) => with_config("audit export", rest, Command::ExportAudit)?,
+            _ => return Err("audit needs verify or export".into()),
+        },
         Some("version" | "--version" | "-V") => (Command::Version, rest),
         Some("help" | "--help" | "-h") => (Command::Help, rest),
         _ => return Err(format!("unknown command: {}", first.to_string_lossy())),
@@ -56,6 +76,17 @@ fn parse(args: &[OsString]) -> Result<Command, String> {
     }
 }
 
+/// Reads the `--config <file>` of a command, and gives what follows.
+fn with_config<'a, T>(name: &str, args: &'a [OsString], command: fn(PathBuf) -> T) -> Result<(T, &'a [OsString]), String> {
+    let [option, file, rest @ ..] = args else {
+        return Err(format!("{name} needs --config <file>"));
+    };
+    if option != "--config" {
+        return Err(format!("unexpected argument: {}", option.to_string_lossy()));
+    }
+    Ok((command(PathBuf::from(file)), rest))
+}
+
 /// The configuration, or every problem it has, printed.
 fn load(file: PathBuf) -> Option<Config> {
     // A relative file is one typed on the command line, unlike the paths written inside it.
@@ -63,6 +94,103 @@ fn load(file: PathBuf) -> Option<Config> {
     config::load(&file, std::env::var_os(SECRET_VARIABLE))
         .map_err(|problems| problems.iter().for_each(|problem| eprintln!("{problem}")))
         .ok()
+}
+
+/// Serves until the stop signal. The store opens before the port does: nothing listens for a
+/// server that cannot keep what it is sent.
+fn start(config: Config) -> Result<(), String> {
+    let store = Store::open(&config.data_dir).map_err(|e| format!("cannot open the data directory: {e}"))?;
+    let info = Info {
+        server_id: store.server_id().to_string(),
+        name: config.name.clone(),
+        public_url: config.public_url.clone(),
+        policy: config.policy,
+    };
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|e| format!("cannot start: {e}"))?;
+    // Dropping the runtime waits for the store's calls in progress: none is cut in the middle.
+    runtime.block_on(listen(config, info, Data::new(store)))
+}
+
+async fn listen(config: Config, info: Info, data: Data) -> Result<(), String> {
+    let stop = stop_signal().map_err(|e| format!("cannot catch the stop signal: {e}"))?;
+    let cannot = |e: io::Error| format!("cannot listen on {}: {e}", config.listen);
+    let listener = TcpListener::bind(config.listen).await.map_err(cannot)?;
+    let address = listener.local_addr().map_err(cannot)?;
+    // `eprintln` panics when standard error is closed.
+    let log: Log = Arc::new(|line| {
+        let _ = writeln!(io::stderr(), "{line}");
+    });
+    log(format!("listening on {address}, reached at {}", info.public_url));
+    let limits = Limits::default();
+    let app = guard(routes(&info), &info, &limits, log.clone());
+    tokio::spawn(maintain_daily(data, config.audit_retention_days, log));
+    serve(listener, app, config.tls.map(TlsAcceptor::from), limits, stop).await;
+    Ok(())
+}
+
+/// The handle of the operator's commands on the data directory of this configuration.
+fn operator(config: &Config) -> Result<Operator, String> {
+    Operator::open(&config.data_dir).map_err(|e| format!("cannot open the data directory: {e}"))
+}
+
+/// A name or an address as it goes to the operator's terminal: nothing in it can move the cursor,
+/// start a line or turn the text around.
+fn shown(text: &str) -> String {
+    text.chars()
+        .filter(|c| !c.is_control() && !matches!(c, '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+        .collect()
+}
+
+fn address(person: &Person) -> String {
+    person.email.as_deref().map_or_else(|| "-".to_owned(), shown)
+}
+
+fn list_people(config: &Config) -> Result<(), String> {
+    for person in operator(config)?.people().map_err(|e| format!("cannot list the people: {e}"))? {
+        let role = if person.administrator { "administrator" } else { "member" };
+        let account = if person.closed { "closed" } else { "open" };
+        print(format_args!("{}  {role}  {account}  {}  {}", person.id, shown(&person.name), address(&person)))?;
+    }
+    Ok(())
+}
+
+fn bootstrap(config: &Config, person: Id) -> Result<(), String> {
+    let named = operator(config)?.bootstrap_administrator(Time::now(), person).map_err(|e| match e {
+        khairan_server_store::Error::Conflict => "there is already an administrator".to_owned(),
+        khairan_server_store::Error::NotFound => "nobody with this id has signed in, or the account is closed".to_owned(),
+        e => format!("cannot name the administrator: {e}"),
+    })?;
+    print(format_args!("{} ({}) is now an administrator", shown(&named.name), address(&named)))
+}
+
+fn verify_audit(config: &Config) -> Result<(), String> {
+    match operator(config)?.verify_audit().map_err(|e| format!("cannot read the audit log: {e}"))? {
+        Verification::Intact { events } => print(format_args!("the audit log verifies: {events} events")),
+        Verification::Broken { at } => Err(format!("the audit log does not verify: event {at} does not fit")),
+    }
+}
+
+fn export_audit(config: &Config) -> Result<(), String> {
+    let mut out = io::BufWriter::new(io::stdout().lock());
+    operator(config)?.export_audit(&mut out).map_err(|e| format!("the export was cut: {e}"))?;
+    out.flush().map_err(|e| format!("the export was cut: {e}"))
+}
+
+/// `println` panics when the reader has gone.
+fn print(line: std::fmt::Arguments<'_>) -> Result<(), String> {
+    writeln!(io::stdout(), "{line}").map_err(|e| format!("cannot write the answer: {e}"))
+}
+
+/// Runs a command that needs the configuration. Its failure is one sentence.
+fn with(file: PathBuf, run: impl FnOnce(Config) -> Result<(), String>) -> ExitCode {
+    let Some(config) = load(file) else { return ExitCode::FAILURE };
+    match run(config) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(why) => {
+            let _ = writeln!(io::stderr(), "{why}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn main() -> ExitCode {
@@ -75,12 +203,11 @@ fn main() -> ExitCode {
             Some(_) => println!("the configuration is valid"),
             None => return ExitCode::FAILURE,
         },
-        Ok(Command::Serve(file)) => {
-            if load(file).is_some() {
-                eprintln!("the configuration is valid, but this version cannot serve: its storage is not wired yet");
-            }
-            return ExitCode::FAILURE;
-        }
+        Ok(Command::Serve(file)) => return with(file, start),
+        Ok(Command::ListPeople(file)) => return with(file, |config| list_people(&config)),
+        Ok(Command::Bootstrap(person, file)) => return with(file, |config| bootstrap(&config, person)),
+        Ok(Command::VerifyAudit(file)) => return with(file, |config| verify_audit(&config)),
+        Ok(Command::ExportAudit(file)) => return with(file, |config| export_audit(&config)),
         Err(reason) => {
             eprintln!("{reason}\n\n{USAGE}");
             return ExitCode::from(2);
@@ -119,5 +246,7 @@ mod tests {
         assert_eq!(parse(&args(&["serve", "--config"])), Err("serve needs --config <file>".into()));
         assert_eq!(parse(&args(&["serve", "--conf", "a"])), Err("unexpected argument: --conf".into()));
         assert_eq!(parse(&args(&["serve", "--config", "a", "b"])), Err("unexpected argument: b".into()));
+        assert_eq!(parse(&args(&["admin"])), Err("admin needs list or bootstrap".into()));
+        assert_eq!(parse(&args(&["audit", "prune"])), Err("audit needs verify or export".into()));
     }
 }

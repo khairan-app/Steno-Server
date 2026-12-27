@@ -1,9 +1,9 @@
 # Steno-Server design
 
-**Status: only the configuration file, the frame of the HTTP service (section 12), what the server
-keeps (`crates/khairan-server-store`: sections 4, 6, 7 for tokens, and 9) and the checks of a sign-in
-with the identity provider (section 5) are implemented**; they are not wired yet, and no route signs
-anybody in. What the maintainer decided (decision D-009 of the app
+**Status: only the configuration file, the frame of the HTTP service, what the server keeps
+(`crates/khairan-server-store`: sections 4, 6, 7 for tokens, and 9) and the checks of a sign-in with
+the identity provider (section 5) are implemented**; the server serves them only in part, and no
+route signs anybody in. What the maintainer decided (decision D-009 of the app
 repository, the design validated on 2026-12-12, the answers of 2026-12-26 and 2026-12-27) is marked
 **Decided** or **answered**; everything else is a **Proposal** and may change. The questions that came
 before any code were answered on 2026-12-27, so the first slice (section 14) can be built. The
@@ -180,6 +180,12 @@ projects, grants to people, shared meetings, subscriptions and the audit log. Gr
 recordings, policies, team settings and the search index, with the titles it needs, each come in a
 later migration.
 
+**Beside a running server**, the operator's commands use a narrow handle: it takes no lock, asks for
+exactly this version of the schema, creates, migrates and sweeps nothing, and gives no content. Its
+one write, the first administrator and its audit event, is one SQLite transaction, serialised with
+the server's, so the chain keeps one head. It tries often for the write lock: a busy server leaves
+only short moments between two commits.
+
 ### Data model (Proposal)
 
 | Entity | Fields (main ones) |
@@ -229,9 +235,10 @@ directory (OIDC first, then automatic provisioning).
 - **The MCP endpoint** follows the MCP authorization specification: the server is the OAuth
   authorization server, with read-only scopes and the same device and token model as the app.
 - **Administrators** are the members of a group named in the configuration, plus a first
-  administrator set by a command-line bootstrap (so that a fresh server is never open). The group is
-  optional: some providers send no group, and the first administrator of such a server is named on
-  the command line, among the people who already signed in.
+  administrator that the operator names on the server's host among the people who **already signed
+  in** (`admin bootstrap <person id>`): no e-mail address is ever trusted to name one. A fresh server
+  is not open meanwhile: nobody is an administrator until the group or this command says so. The group
+  is optional: some providers send no group.
 - **Small teams**: "adding people by hand" means granting project roles to people who signed in at
   least once, or inviting an email that is matched at first sign-in (its limits are #133). There are
   **no local password accounts** (**decided**, Q8).
@@ -568,7 +575,10 @@ interface is a web one, for browsers, with nothing to install).
 
 ### Configuration and HTTP service
 
-`khairan-server serve --config <file>` and `check-config --config <file>`. One TOML file, shown with
+`khairan-server serve`, `check-config`, `admin list`, `admin bootstrap <person id>`, `audit verify`
+(exit code 1 when the chain does not hold) and `audit export` (JSON lines), each with
+`--config <file>`; run them as the server's user. `serve` opens the store before the port, and
+applies the audit log's retention at start and once a day. One TOML file, shown with
 its keys in [`khairan-server.example.toml`](khairan-server.example.toml). The client secret comes
 from a file its owner alone can reach, or from `KHAIRAN_OIDC_CLIENT_SECRET`. The server does not
 start when:

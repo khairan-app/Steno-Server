@@ -28,11 +28,11 @@ Where things are:
   tokens, who may read a project). It knows nothing of HTTP;
 - `crates/khairan-server-outbound`: the only crate that opens a connection (guarantee G9).
 
-**Status**: the configuration, the frame of the HTTP service, the storage crate and the checks of a
-sign-in with the identity provider; the storage is not wired and no route signs anybody in, so
-`serve` stops after checking the configuration. The maintainer answered the questions that came
-before any code on 2026-12-27: the first slice (`docs/design.md`, section 14) can be built. A part
-whose question is still open waits for its answer.
+**Status**: `serve` opens the store and answers `GET /api/v1/server`; the checks of a sign-in with
+the identity provider are written, but no route signs anybody in. The operator's commands (`admin`,
+`audit`) work on the host. The maintainer answered the questions that came before any code on
+2026-12-27: the first slice (`docs/design.md`, section 14) can be built. A part whose question is
+still open waits for its answer.
 
 ## Commands
 
@@ -138,6 +138,9 @@ Do not settle these in code, in a pull request or in documentation. Write them u
 - **Dependencies**: no new dependency (crate, npm package, container base image, service) without a
   justification in the pull request: what it does, why the standard library or an existing
   dependency is not enough, its licence, and its maintenance.
+- **The service reaches the store through `Data` only**, which runs the call off the async threads:
+  never give a handler the `Store`. The operator's commands go through `Operator`, which takes no
+  lock: it must stay unable to migrate, sweep or give content.
 - **The store**: content leaves only through a method of the store that writes its audit event, and
   anything that reads or changes a project is a method of a `Proof`. Keep it so: no other query for
   content, no public constructor of a proof. Never call the store from inside `Store::transaction`

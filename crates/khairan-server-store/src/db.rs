@@ -23,6 +23,15 @@ pub(crate) fn connect(path: &Path) -> Result<Connection, Error> {
     Ok(db)
 }
 
+/// For a connection that must change nothing about the database it was given: exactly the version
+/// of this code.
+pub(crate) fn check_current(db: &Connection) -> Result<(), Error> {
+    if version(db)? < MIGRATIONS.len() {
+        return Err(Error::OlderDatabase);
+    }
+    Ok(())
+}
+
 /// A removal that was answered must survive a power cut: every commit reaches the disk. `fullfsync`
 /// is what that takes on macOS, and does nothing elsewhere.
 pub(crate) fn configure(db: &Connection) -> Result<(), Error> {
@@ -30,6 +39,11 @@ pub(crate) fn configure(db: &Connection) -> Result<(), Error> {
     if journal != "wal" {
         return Err(Error::Corrupt("the database cannot use a write-ahead log"));
     }
+    harden(db)
+}
+
+/// What every connection that writes is set to.
+pub(crate) fn harden(db: &Connection) -> Result<(), Error> {
     db.execute_batch(
         "PRAGMA synchronous = FULL; PRAGMA fullfsync = ON; PRAGMA checkpoint_fullfsync = ON;
          PRAGMA foreign_keys = ON; PRAGMA trusted_schema = OFF;",

@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use khairan_server_store::{Actor, CheckedMeeting, Error, Id, MeetingFacts, Right, Role, Shared, SignIn, Store, Time, Tokens};
+use khairan_server_store::{Actor, CheckedMeeting, Error, Id, MeetingFacts, Operator, Right, Role, Shared, SignIn, Store, Time, Tokens};
 use rusqlite::Connection;
 
 /// A folder of the test's own, removed when the test ends.
@@ -87,9 +87,9 @@ impl Orbis {
         let store = Store::open(&tmp.data()).unwrap();
         let person = |name: &str| store.authenticate(at(0), &sign_in(&store, name).1.access_token).unwrap();
         let [ada, bob, cleo, dan, zoe] = ["ada", "bob", "cleo", "dan", "zoe"].map(person);
+        Operator::open(&tmp.data()).unwrap().bootstrap_administrator(at(1), zoe.person).unwrap();
         let project = store
             .transaction(at(1), |tx| {
-                tx.bootstrap_administrator(zoe.person)?;
                 let project = tx.create_project(&ada, "Tamarin API")?.project();
                 for (who, role) in [(bob, Role::Contributor), (cleo, Role::Reader)] {
                     tx.authorize(&ada, project, Right::Manage)?.grant(who.person, role)?;
