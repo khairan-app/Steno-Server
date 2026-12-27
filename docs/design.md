@@ -1072,7 +1072,8 @@ routes).
   person and four at once, apart from the administrator's two, so that no one person keeps the log from
   being downloaded. It is read like the administrator's, the most recent event first, cut if retention
   deletes events meanwhile or after an hour, and refused to a browser with a `303` to
-  `/account?download=…`. A file is whole when the HTTP answer came to its end.
+  `/account?download=…`. A file is whole when the HTTP answer came to its end. It is cut
+  once the session that asked ends or the account is closed.
 - **Nothing counts or ranks people** (#125): no total per person, no sorting by person, no list of
   people by what they did.
 - **Verification**: one at a time for the whole server, the daily one included. Who asks while one
@@ -1085,8 +1086,9 @@ routes).
   two pieces. It is cut, without the last chunk of its HTTP answer, if retention passes what was not
   sent, after an hour, or when the client takes nothing for thirty seconds; two run at once at most.
   **Its last line is always its own `audit_exported` event**, whatever the period, so that a file
-  can be seen to be whole even behind a proxy that hides how the answer ended. A download already
-  started is sent to its end, though the person stops being an administrator meanwhile.
+  can be seen to be whole even behind a proxy that hides how the answer ended. Each
+  piece (1,000 events) asks again whether the person is signed in and an administrator: otherwise the file is cut
+  there, and what was sent before stays theirs.
   A refusal would be shown by the browser in place of the pages, as raw text: a form's navigation
   (`Sec-Fetch-Mode: navigate`) refused with a 4xx is answered `303` to `/admin/log?download=…`, with
   one of four words of the server's own, and the pages say the sentence.
