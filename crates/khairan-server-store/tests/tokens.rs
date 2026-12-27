@@ -124,6 +124,20 @@ fn rotation_does_not_extend_the_maximum_lifetime() {
 }
 
 #[test]
+fn a_device_whose_sign_in_reached_its_end_is_no_longer_listed() {
+    let tmp = TempDir::new();
+    let store = Store::open(&tmp.data()).unwrap();
+    let (_, old) = sign_in(&store, "ada");
+    let later = at(7 * 24 * 3600);
+    let who = SignIn { issuer: "https://id.orbis.example", subject: "ada", name: "Ada", email: None, device_name: "Khairan (Linux)" };
+    let (_, new) = store.sign_in(later, &who, WEEK).unwrap();
+    let ada = store.authenticate(later, &new.access_token).unwrap();
+    let listed = store.transaction(later, |tx| tx.devices(&ada)).unwrap();
+    assert_eq!(listed.iter().map(|d| (d.id, d.current)).collect::<Vec<_>>(), [(new.device, true)]);
+    assert_ne!(old.device, new.device);
+}
+
+#[test]
 fn a_token_that_was_not_signed_here_is_a_plain_refusal() {
     let tmp = TempDir::new();
     let store = Store::open(&tmp.data()).unwrap();

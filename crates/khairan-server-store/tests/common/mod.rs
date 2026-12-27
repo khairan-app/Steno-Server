@@ -113,7 +113,7 @@ impl Orbis {
     }
 
     pub(crate) fn withdraw(&self, who: &Actor, entry: Id) -> Result<(), Error> {
-        self.store.transaction(at(5), |tx| tx.authorize_entry(who, entry, Right::Contribute)?.withdraw(entry))
+        self.store.transaction(at(5), |tx| tx.authorize_entry(who, entry, Right::Read)?.withdraw(entry))
     }
 
     pub(crate) fn close_account(&self, who: &Actor) {

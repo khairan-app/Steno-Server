@@ -285,7 +285,6 @@ impl Proof<'_> {
 
     /// Who shared an entry changes it; once their account is closed, an owner does.
     fn may_change(&self, entry: &Entry) -> Result<(), Error> {
-        self.need(Right::Contribute)?;
         if entry.shared_by == self.actor.person {
             return Ok(());
         }
@@ -295,6 +294,7 @@ impl Proof<'_> {
 
     /// Replaces the file of an entry. It stays its sharer's: `shared_by` does not change.
     pub fn replace(&self, entry: Id, meeting: &CheckedMeeting) -> Result<Shared, Error> {
+        self.need(Right::Contribute)?;
         let old = self.entry(entry)?;
         self.may_change(&old)?;
         if meeting.facts.share_id != old.share_id {
@@ -303,7 +303,8 @@ impl Proof<'_> {
         self.update(&old, meeting)
     }
 
-    /// Removes an entry. Its file goes at once when nothing else uses it.
+    /// Removes an entry. Its file goes at once when nothing else uses it. Whoever shared it takes it
+    /// back even as a reader: what one may no longer add to, one may still leave.
     pub fn withdraw(&self, entry: Id) -> Result<(), Error> {
         let old = self.entry(entry)?;
         self.may_change(&old)?;

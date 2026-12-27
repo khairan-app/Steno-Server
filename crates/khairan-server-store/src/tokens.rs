@@ -303,16 +303,18 @@ impl Tx<'_> {
     }
 
     /// The person's devices that are still signed in, the newest first, at most the 100 the app
-    /// accepts.
+    /// accepts. One whose refresh token reached its end is signed out, though nobody revoked it.
     pub fn devices(&self, actor: &Actor) -> Result<Vec<Device>, Error> {
         self.check_actor(actor)?;
         Ok(self
             .db
             .prepare(
-                "SELECT id, name, created_at, last_seen_at FROM device
-                 WHERE person_id = ?1 AND revoked_at IS NULL ORDER BY created_at DESC, id LIMIT 100",
+                "SELECT id, name, created_at, last_seen_at FROM device d
+                 WHERE person_id = ?1 AND revoked_at IS NULL
+                   AND EXISTS (SELECT 1 FROM token t WHERE t.device_id = d.id AND t.kind = 'refresh' AND t.expires_at > ?2)
+                 ORDER BY created_at DESC, id LIMIT 100",
             )?
-            .query_map([actor.person], |r| {
+            .query_map(params![actor.person, self.now], |r| {
                 let id: Id = r.get(0)?;
                 Ok(Device { id, name: r.get(1)?, created_at: r.get(2)?, last_seen_at: r.get(3)?, current: Some(id) == actor.device })
             })?

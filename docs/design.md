@@ -257,7 +257,8 @@ Project roles (a person's role is the highest of their own grant and their group
 | read its meetings (API, sync, web, MCP, AI) | ✓ | ✓ | ✓ | ✗ |
 | subscribe to it | ✓ | ✓ | ✓ | ✗ |
 | share a meeting into it | | ✓ | ✓ | ✗ |
-| update, withdraw or move a meeting they shared | | ✓ | ✓ | ✗ |
+| update or move a meeting they shared | | ✓ | ✓ | ✗ |
+| withdraw a meeting they shared | ✓ | ✓ | ✓ | ✗ |
 | update, withdraw or move what a person who left had shared | ✗ | ✗ | ✓ | ✗ |
 | update, withdraw or move someone else's meeting otherwise | ✗ | ✗ | ✗ (Q12) | ✗ |
 | grant and remove roles, rename the project | | | ✓ | ✓ |

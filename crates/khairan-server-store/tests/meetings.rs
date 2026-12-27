@@ -104,12 +104,26 @@ fn nobody_replaces_withdraws_or_blocks_the_entry_of_another() {
     assert_ne!(adas.id, bobs.id);
     assert_eq!(o.read(&o.cleo, bobs.id).unwrap(), b"bob's minutes");
     assert!(matches!(o.withdraw(&o.ada, bobs.id), Err(Error::NotYours)));
-    assert!(matches!(o.withdraw(&o.cleo, bobs.id), Err(Error::Forbidden)));
+    assert!(matches!(o.withdraw(&o.cleo, bobs.id), Err(Error::NotYours)));
     assert!(matches!(o.withdraw(&o.dan, bobs.id), Err(Error::NotFound)));
     let takeover = o
         .store
         .transaction(at(5), |tx| tx.authorize_entry(&o.ada, bobs.id, Right::Manage)?.replace(bobs.id, &file(share_id, 200, "taken over")));
     assert!(matches!(takeover, Err(Error::NotYours)));
+}
+
+#[test]
+fn a_person_made_a_reader_withdraws_what_they_shared_and_no_longer_changes_it() {
+    let o = Orbis::new();
+    let share_id = new_id();
+    let entry = o.share(&o.bob, share_id, 1, "bob's minutes").unwrap().id;
+    o.store.transaction(at(5), |tx| tx.authorize(&o.ada, o.project, Right::Manage)?.grant(o.bob.person, Role::Reader)).unwrap();
+    assert!(matches!(o.share(&o.bob, share_id, 2, "changed"), Err(Error::Forbidden)));
+    let replaced =
+        o.store.transaction(at(6), |tx| tx.authorize_entry(&o.bob, entry, Right::Read)?.replace(entry, &file(share_id, 2, "changed")));
+    assert!(matches!(replaced, Err(Error::Forbidden)));
+    o.withdraw(&o.bob, entry).unwrap();
+    assert!(o.files().is_empty());
 }
 
 #[test]
