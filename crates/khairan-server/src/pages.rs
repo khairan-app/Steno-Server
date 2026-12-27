@@ -22,7 +22,7 @@ pub struct File {
 pub static BUILT: &[File] = include!(concat!(env!("OUT_DIR"), "/pages.rs"));
 
 /// The server's own paths: an unknown one among them is unknown, never a page of the application.
-const RESERVED: [&str; 4] = ["/api", "/web/api", "/oauth", "/healthz"];
+const RESERVED: [&str; 6] = ["/api", "/web/api", "/oauth", "/healthz", "/readyz", "/metrics"];
 
 /// Where the built files are, but `index.html`. Their names hold a hash of their content.
 const ASSETS: &str = "/assets/";

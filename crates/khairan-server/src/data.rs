@@ -10,7 +10,9 @@ use tokio::sync::Semaphore;
 use tokio::task::spawn_blocking;
 use tokio::time::sleep;
 
-use crate::http::Log;
+use crate::api::kind_of;
+use crate::http::{Line, Log};
+use crate::metrics::Metrics;
 
 /// The most calls waiting for the store at once. Past it, a request waits before anything is queued
 /// for it, so that clients that send and leave cannot pile up work.
@@ -46,12 +48,12 @@ impl Data {
 /// Removes the copy made before an update once it is old, checks the audit log, and deletes what is
 /// older than the retention. A chain that does not verify is said, by the number of the first event
 /// that does not fit, and stops nothing.
-pub async fn maintain(data: &Data, retention_days: u32, log: &Log) {
+pub async fn maintain(data: &Data, retention_days: u32, log: &Log, metrics: &Metrics) {
     let keep = Duration::from_secs(u64::from(retention_days) * 24 * 3600);
     match data.run(|store| store.drop_old_update_copy(SystemTime::now())).await {
-        Ok(true) => log("removed the copy of the database made before an update".to_owned()),
+        Ok(true) => log(Line::info("update_copy_removed")),
         Ok(false) => {}
-        Err(e) => log(format!("the copy of the database made before an update could not be removed: {e}")),
+        Err(e) => log(Line::error("update_copy_not_removed").said("fault", &kind_of(&e).0)),
     }
     let checked = data
         .run(move |store| {
@@ -65,16 +67,19 @@ pub async fn maintain(data: &Data, retention_days: u32, log: &Log) {
         })
         .await;
     match checked {
-        Ok(Verification::Intact { .. }) => {}
-        Ok(Verification::Broken { at }) => log(format!("the audit log does not verify: event {at} does not fit")),
-        Err(e) => log(format!("the audit log could not be looked after: {e}")),
+        Ok(Verification::Intact { .. }) => metrics.audit_checked(true),
+        Ok(Verification::Broken { at }) => {
+            metrics.audit_checked(false);
+            log(Line::error("audit_log_broken").number("seq", u64::try_from(at).unwrap_or_default()));
+        }
+        Err(e) => log(Line::error("audit_log_not_looked_after").said("fault", &kind_of(&e).0)),
     }
 }
 
 /// [`maintain`], now and then once a day, for as long as the server runs.
-pub async fn maintain_daily(data: Data, retention_days: u32, log: Log) {
+pub async fn maintain_daily(data: Data, retention_days: u32, log: Log, metrics: Arc<Metrics>) {
     loop {
-        maintain(&data, retention_days, &log).await;
+        maintain(&data, retention_days, &log, &metrics).await;
         sleep(Duration::from_secs(24 * 3600)).await;
     }
 }

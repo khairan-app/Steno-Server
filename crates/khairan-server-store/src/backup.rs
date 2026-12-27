@@ -37,6 +37,34 @@ const KEPT: [&str; 9] =
 /// The database as it was before the last update, in the data directory.
 const BEFORE_UPDATE: &str = "server.db.before-update";
 const BEFORE_UPDATE_PARTIAL: &str = "server.db.before-update.partial";
+/// In the data directory: when the last backup ended, for the server to say. Nothing depends on it.
+const LAST_BACKUP: &str = "last-backup";
+
+/// The backup is made: a failure to note it does not undo that.
+fn mark(data: &Path, now: Time) {
+    let partial = data.join("last-backup.partial");
+    // The directory is the server's and the backup may be root's: what is there is removed, never
+    // written through, and the new file is made or nothing is.
+    let _ = fs::remove_file(&partial);
+    let written = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&partial)
+        .and_then(|mut file| {
+            file.write_all(now.millis().to_string().as_bytes())?;
+            // The server reads it, whoever ran the backup. The directory lets nobody else in.
+            file.set_permissions(fs::Permissions::from_mode(0o644))
+        })
+        .and_then(|()| fs::rename(&partial, data.join(LAST_BACKUP)));
+    if written.is_err() {
+        let _ = fs::remove_file(&partial);
+    }
+}
+
+pub(crate) fn last(data: &Path) -> Option<Time> {
+    fs::read_to_string(data.join(LAST_BACKUP)).ok()?.parse().ok().map(Time::from_millis)
+}
+
 /// How long it stays. It holds what was withdrawn since, so it does not stay for ever.
 const BEFORE_UPDATE_KEPT: Duration = Duration::from_secs(30 * 24 * 3600);
 
@@ -301,7 +329,9 @@ impl Operator {
             let _ = fs::remove_dir_all(to);
         }
         written?;
-        sync_directory(parent)
+        sync_directory(parent)?;
+        mark(data, now);
+        Ok(())
     }
 
     /// What is damaged in the data directory, while the server runs or not. It changes nothing.

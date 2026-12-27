@@ -45,6 +45,8 @@ pub struct Config {
     pub audit_retention_days: u32,
     /// How long a sign-in of the app lasts before the person goes through the provider again.
     pub sign_in_days: u32,
+    /// Where the metrics are served; `None`, the default, serves them nowhere.
+    pub metrics: Option<SocketAddr>,
 }
 
 #[derive(Debug)]
@@ -207,6 +209,18 @@ fn read_config(table: Table, secret_variable: Option<OsString>) -> Result<Config
     let retention = audit.number(p, "retention_days", 1, 36_500).unwrap_or(365);
     let audit_retention_days = u32::try_from(retention).unwrap_or(365);
     audit.finish(p);
+
+    let metrics = root.section(p, "metrics").and_then(|mut table| {
+        let written = table.string(p, "listen").unwrap_or_else(|| "127.0.0.1:9090".to_owned());
+        let address = written.parse::<SocketAddr>().map_err(|_error| "must be an address and a port, as 127.0.0.1:9090");
+        let address = address.and_then(|address| match Some(address) == listen && address.port() != 0 {
+            true => Err("is the address of the server: the metrics have a port of their own"),
+            false => Ok(address),
+        });
+        let address = table.check(p, "listen", address.map_err(str::to_owned));
+        table.finish(p);
+        address
+    });
     root.finish(p);
 
     let (
@@ -237,6 +251,7 @@ fn read_config(table: Table, secret_variable: Option<OsString>) -> Result<Config
         policy: Policy { transcripts_allowed, min_sync_interval_s, max_file_bytes },
         audit_retention_days,
         sign_in_days,
+        metrics,
     })
 }
 

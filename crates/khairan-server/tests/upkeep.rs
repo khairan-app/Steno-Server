@@ -29,8 +29,8 @@ fn sign_in(store: &Store, at: Time) {
 async fn run(store: Store) -> Vec<String> {
     let lines = Arc::new(Mutex::new(Vec::new()));
     let sink = lines.clone();
-    let log: Log = Arc::new(move |line| sink.lock().unwrap().push(line));
-    maintain(&Data::new(store), 30, &log).await;
+    let log: Log = Arc::new(move |line| sink.lock().unwrap().push(line.to_string()));
+    maintain(&Data::new(store), 30, &log, &Default::default()).await;
     lines.lock().unwrap().split_off(0)
 }
 
@@ -63,5 +63,7 @@ async fn a_chain_that_does_not_verify_is_said_by_the_number_of_the_event() {
         sign_in(&store, Time::now());
     }
     database(&folder).execute("UPDATE audit_event SET at = at + 1 WHERE seq = 2", []).unwrap();
-    assert_eq!(run(store).await, ["the audit log does not verify: event 2 does not fit"]);
+    let lines = run(store).await;
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].ends_with(r#""level":"error","event":"audit_log_broken","seq":2}"#), "{lines:?}");
 }

@@ -507,9 +507,31 @@ pub(crate) fn same(theirs: &str, ours: &str) -> bool {
 }
 
 /// An OAuth error code, or words of our own when it does not look like one.
+/// The codes of RFC 6749 and OpenID Connect. Any other word was chosen by whoever sent it, and
+/// is not written in the log.
+const ERROR_CODES: [&str; 18] = [
+    "access_denied",
+    "account_selection_required",
+    "consent_required",
+    "interaction_required",
+    "invalid_client",
+    "invalid_grant",
+    "invalid_request",
+    "invalid_request_object",
+    "invalid_request_uri",
+    "invalid_scope",
+    "login_required",
+    "registration_not_supported",
+    "request_not_supported",
+    "request_uri_not_supported",
+    "server_error",
+    "temporarily_unavailable",
+    "unauthorized_client",
+    "unsupported_grant_type",
+];
+
 fn error_code(error: &str) -> &str {
-    let code = !error.is_empty() && error.len() <= 64 && error.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
-    if code { error } else { "with no readable error code" }
+    if ERROR_CODES.contains(&error) { error } else { "with no known error code" }
 }
 
 pub(crate) fn encoded(text: &str) -> String {

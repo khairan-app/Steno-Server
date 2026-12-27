@@ -27,7 +27,8 @@ use serde_json::{Value, json};
 use crate::api::{SESSION_COOKIE, kind_of};
 use crate::config::Config;
 use crate::data::Data;
-use crate::http::{Log, Peer};
+use crate::http::{Line, Log, Peer};
+use crate::metrics::{Reached, SignInRefused};
 use crate::sign_in::{CALLBACK_PATH, Failure, Identity, Provider, Return, Trip, encoded, random, same};
 use waiting::{Codes, Presented, Rate, Trips, client, declared};
 
@@ -110,11 +111,9 @@ impl Server {
     fn client(&self, peer: Peer, headers: &HeaderMap) -> IpAddr {
         let forwarded = headers.get_all("x-forwarded-for");
         if forwarded.iter().next().is_some() && !declared(peer.0, &self.proxies) && !self.told_of_forwarder.swap(true, Ordering::Relaxed) {
-            (self.log)(
-                "a request carried X-Forwarded-For from an address that is not in reverse_proxy.addresses: it is \
-                 ignored, and everybody who comes through that address shares its limits"
-                    .to_owned(),
-            );
+            let said = "a request carried X-Forwarded-For from an address that is not in reverse_proxy.addresses: it is \
+                        ignored, and everybody who comes through that address shares its limits";
+            (self.log)(Line::warn("forwarded_address_ignored").said("why", said));
         }
         let forwarded = forwarded.iter().filter_map(|value| value.to_str().ok());
         client(peer.0, forwarded, &self.proxies)
@@ -246,7 +245,9 @@ async fn authorize(
     let now = (server.clock)();
     let (trip, cookie) = match begin(&server, from, now).await {
         Ok(started) => started,
-        Err(NotStarted::Later(wait)) => return later(page(&server.company, &headers, StatusCode::TOO_MANY_REQUESTS), wait),
+        Err(NotStarted::Later(wait)) => {
+            return limited("sign_in_starts", page(&server.company, &headers, StatusCode::TOO_MANY_REQUESTS), wait);
+        }
         Err(NotStarted::Failed) => return back("temporarily_unavailable"),
     };
     let app = Asked { redirect_uri: redirect_uri.to_owned(), state: state.to_owned(), challenge: challenge.to_owned() };
@@ -271,7 +272,7 @@ async fn begin(server: &Server, from: IpAddr, now: SystemTime) -> Result<(Trip, 
         waiting.starts.count(from, now);
     }
     server.provider.begin(now).await.and_then(|trip| Ok((trip, random()?))).map_err(|why| {
-        (server.log)(format!("sign-in not started: {}", why.for_log()));
+        (server.log)(Line::warn("sign_in_not_started").said("why", why.for_log()));
         NotStarted::Failed
     })
 }
@@ -307,9 +308,22 @@ async fn browser_sign_in(
     let nowhere = |status| page(&server.company, &headers, status);
     match begin(&server, from, now).await {
         Ok((trip, cookie)) => set_out(&server, from, now, trip, cookie, Journey::Browser { to }),
-        Err(NotStarted::Later(wait)) => later(nowhere(StatusCode::TOO_MANY_REQUESTS), wait),
+        Err(NotStarted::Later(wait)) => limited("sign_in_starts", nowhere(StatusCode::TOO_MANY_REQUESTS), wait),
         Err(NotStarted::Failed) => nowhere(StatusCode::SERVICE_UNAVAILABLE),
     }
+}
+
+/// [`later`], counted under the limit's name.
+fn limited(limit: &'static str, response: Response, wait: u64) -> Response {
+    let mut response = later(response, wait);
+    response.extensions_mut().insert(Reached(limit));
+    response
+}
+
+/// Counted among the sign-ins that let nobody in.
+fn refused_sign_in(mut response: Response) -> Response {
+    response.extensions_mut().insert(SignInRefused);
+    response
 }
 
 /// The values the browser sent for one of our cookies.
@@ -327,8 +341,9 @@ async fn callback(State(server): State<Arc<Server>>, headers: HeaderMap, RawQuer
     let ours = |pending: &Pending| cookies(&headers, COOKIE).any(|cookie| sha256(cookie) == pending.cookie);
     let pending = server.waiting().trips.take(state, now, ours);
     let Some(Pending { trip, journey, .. }) = pending else {
-        (server.log)("sign-in refused: not one this browser started in the last ten minutes".to_owned());
-        return refused();
+        let why = "not one this browser started in the last ten minutes";
+        (server.log)(Line::warn("sign_in_refused").said("why", why));
+        return refused_sign_in(refused());
     };
     let returned = Return { state: Some(state), code: back.one("code"), error: back.one("error") };
     let identity = server.provider.finish(trip, returned, now).await;
@@ -359,9 +374,10 @@ fn back_to_app(server: &Server, identity: Result<Identity, Failure>, app: Asked,
             redirect(&app.redirect_uri, &[("code", &code), ("state", &app.state)])
         }
         Err(why) => {
-            (server.log)(format!("sign-in not completed: {}", why.for_log()));
+            (server.log)(Line::warn("sign_in_not_completed").said("why", why.for_log()));
             let error = if why.is_temporary() { "temporarily_unavailable" } else { "access_denied" };
-            redirect(&app.redirect_uri, &[("error", error), ("state", &app.state)])
+            let back = redirect(&app.redirect_uri, &[("error", error), ("state", &app.state)]);
+            if why.is_temporary() { back } else { refused_sign_in(back) }
         }
     }
 }
@@ -372,8 +388,11 @@ async fn into_session(server: &Server, headers: &HeaderMap, identity: Result<Ide
     let identity = match identity {
         Ok(identity) => identity,
         Err(why) => {
-            (server.log)(format!("sign-in not completed: {}", why.for_log()));
-            return nowhere(if why.is_temporary() { StatusCode::SERVICE_UNAVAILABLE } else { StatusCode::FORBIDDEN });
+            (server.log)(Line::warn("sign_in_not_completed").said("why", why.for_log()));
+            return match why.is_temporary() {
+                true => nowhere(StatusCode::SERVICE_UNAVAILABLE),
+                false => refused_sign_in(nowhere(StatusCode::FORBIDDEN)),
+            };
         }
     };
     // The session the browser brought, if any, ends: there is one for each sign-in.
@@ -408,8 +427,8 @@ async fn into_session(server: &Server, headers: &HeaderMap, identity: Result<Ide
             (AppendHeaders([(header::SET_COOKIE, session)]), see_other(to)).into_response()
         }
         Err(Error::AccountClosed) => {
-            (server.log)("sign-in not completed: this account is closed".to_owned());
-            nowhere(StatusCode::FORBIDDEN)
+            (server.log)(Line::warn("sign_in_not_completed").said("why", "this account is closed"));
+            refused_sign_in(nowhere(StatusCode::FORBIDDEN))
         }
         Err(why) => {
             let mut response = nowhere(StatusCode::INTERNAL_SERVER_ERROR);
@@ -449,7 +468,7 @@ async fn token(State(server): State<Arc<Server>>, Extension(peer): Extension<Pee
         Err(Refused::Guess) => {
             let mut waiting = server.waiting();
             match waiting.wrong.over(from, now) {
-                Some(wait) => later(oauth_error(StatusCode::TOO_MANY_REQUESTS, "temporarily_unavailable"), wait),
+                Some(wait) => limited("token_guesses", oauth_error(StatusCode::TOO_MANY_REQUESTS, "temporarily_unavailable"), wait),
                 None => {
                     waiting.wrong.count(from, now);
                     oauth_error(StatusCode::BAD_REQUEST, "invalid_grant")

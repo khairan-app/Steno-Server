@@ -191,7 +191,7 @@ async fn serve_for_browsers() {
     let clock: Clock = Arc::new(SystemTime::now);
     let sign_in = oauth::router(&config, Provider::new(&config, client), data.clone(), log.clone(), clock.clone());
     let limits = Limits::default();
-    let app = app(&info, data, sign_in, clock, &limits, log);
+    let app = app(&info, data, sign_in, clock, &limits, log, Default::default());
     tokio::spawn(serve(listener, app, None, limits, std::future::pending()));
     println!("SERVER http://{address}");
 

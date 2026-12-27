@@ -15,6 +15,7 @@ mod operator;
 mod queue;
 mod rights;
 mod sessions;
+mod state;
 #[cfg(test)]
 mod tests;
 mod tokens;
@@ -38,6 +39,7 @@ pub use members::{AdminPerson, AdminProject, Event, Found, HISTORY_PAGE, History
 pub use operator::{Operator, Person};
 pub use rights::{Administration, Proof, Right, Role};
 pub use sessions::{Opened, SESSION_IDLE, SESSION_LIFETIME, Session};
+pub use state::Usage;
 pub use tokens::{ACCESS_LIFETIME, Account, Actor, Device, Refresh, SignIn, Tokens};
 pub use value::{FileHash, Id, Time};
 
@@ -143,9 +145,7 @@ impl Store {
 
     /// Refuses another file when it would eat into [`RESERVE`].
     fn room_for(&self, bytes: usize) -> Result<(), Error> {
-        let disk = rustix::fs::statvfs(&self.files.0).map_err(io::Error::from)?;
-        let free = disk.f_bavail.saturating_mul(disk.f_frsize);
-        if free < self.reserve.saturating_add(bytes as u64) { Err(Error::NoRoom) } else { Ok(()) }
+        if self.free_bytes()? < self.reserve.saturating_add(bytes as u64) { Err(Error::NoRoom) } else { Ok(()) }
     }
 
     /// Runs `work` in one transaction: all of it is kept, or none. What `work` returns reaches the

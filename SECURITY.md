@@ -64,6 +64,10 @@ and this section completed, before any first release. In short:
   interface), with ids only and no IP address. Its events are chained by hashes, which shows a
   change, a removal or a cut end, but not a log rewritten whole by someone with access to the host:
   export it to your own log system if that matters.
+- The server's own log holds ids, rule names, counts, durations and statuses, never a title, a name,
+  an address of a person, a searched text or a token. Metrics are off by default; when on they are
+  served on a port of their own with no sign-in (loopback unless you write another address), and no
+  label names a person, a project or a meeting. `/readyz` answers yes or no to anybody.
 - When a person is removed from a project, the server stops serving it to them at once, and the app
   deletes the copies it fetched at the next sync. **This does not undo an export or a copy made
   before the removal**: once someone has read a meeting, the server cannot take it back.

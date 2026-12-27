@@ -105,9 +105,9 @@ impl World {
         let data = Data::new(store);
         let lines = Arc::new(Mutex::new(Vec::new()));
         let sink = lines.clone();
-        let log: Log = Arc::new(move |line| sink.lock().unwrap().push(line));
+        let log: Log = Arc::new(move |line| sink.lock().unwrap().push(line.to_string()));
         let limits = Limits::default();
-        let router = app(&info, data.clone(), axum::Router::new(), Arc::new(SystemTime::now), &limits, log);
+        let router = app(&info, data.clone(), axum::Router::new(), Arc::new(SystemTime::now), &limits, log, Default::default());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         tokio::spawn(serve(listener, router, None, limits, std::future::pending()));
@@ -591,8 +591,8 @@ async fn a_manifest_past_the_contract_limits_is_an_error_and_never_a_part() {
     let answer = world.call(&world.ada, "GET", "/api/v1/sync").await;
     assert_eq!(answer.refusal(), (409, "limit_reached".to_owned()));
     let lines = world.lines.lock().unwrap().clone();
-    let said = format!("fault=\"the manifest of person {ada} is past the contract's limits\"");
-    assert!(lines.iter().any(|line| line.ends_with(&said)), "{lines:#?}");
+    let said = format!("the manifest of person {ada} is past the contract's limits");
+    assert!(lines.iter().any(|line| serde_json::from_str::<Value>(line).unwrap()["fault"] == said.as_str()), "{lines:#?}");
 }
 
 #[tokio::test]
@@ -603,9 +603,10 @@ async fn a_server_fault_says_nothing_to_the_client_and_one_line_to_the_log() {
     assert_eq!(answer.refusal(), (500, "server_error".to_owned()));
     assert_eq!(answer.json()["error"]["message"], "the server failed");
     let lines = world.lines.lock().unwrap().clone();
-    let last = lines.last().unwrap();
-    assert!(last.starts_with("request method=GET route=/api/v1/meetings/{entry}/file status=500 "), "{last}");
-    assert!(last.ends_with(" fault=\"storage: entity not found\""), "{last}");
+    let last: Value = serde_json::from_str(lines.last().unwrap()).unwrap();
+    let said = ["level", "method", "route", "fault"].map(|key| last[key].as_str().unwrap_or_default().to_owned());
+    assert_eq!(said, ["error", "GET", "/api/v1/meetings/{entry}/file", "storage: entity not found"]);
+    assert_eq!(last["status"], 500);
     for line in &lines {
         for secret in [world.cleo.token(), "Tamarin", "Orbis", "files/", &world.entry.to_string()] {
             assert!(!line.contains(secret), "{secret} in {line}");

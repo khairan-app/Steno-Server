@@ -508,7 +508,7 @@ async fn the_log_holds_no_secret_and_nothing_of_a_person() {
     world.get(&callback_again, &[("Cookie", started_again.cookie().unwrap())]).await;
 
     let lines = world.lines.lock().unwrap().join("\n");
-    assert!(lines.contains("route=/oauth/token") && lines.contains("audience"), "{lines}");
+    assert!(lines.contains(r#""route":"/oauth/token""#) && lines.contains("audience"), "{lines}");
     let provider_code = world.fake.seen(|s| s.last_code.clone());
     let cookie_value = cookie.split_once('=').unwrap().1;
     let secrets = [

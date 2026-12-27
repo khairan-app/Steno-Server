@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 use super::{Refusal, create, id, may_create_projects, ok, role};
 use crate::data::Data;
 use crate::http::{self, Info};
+use crate::metrics::Reached;
 use crate::oauth::waiting::Rate;
 use crate::oauth::{Clock, Parameters, cookies};
 use crate::sign_in::same;
@@ -505,6 +506,7 @@ async fn people(State(web): State<Arc<Web>>, Extension(actor): Extension<Actor>,
     let taken = web.searches.lock().unwrap_or_else(PoisonError::into_inner).take(actor.person, (web.clock)());
     if let Err(wait) = taken {
         let mut response = http::error(StatusCode::TOO_MANY_REQUESTS);
+        response.extensions_mut().insert(Reached("people_search"));
         response.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from(wait));
         return Ok(response);
     }

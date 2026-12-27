@@ -1,7 +1,6 @@
 //! The HTTP service: what every request and answer goes through, whatever the route, and the
 //! connections that carry them.
 
-use std::fmt::Write as _;
 use std::io;
 use std::net::IpAddr;
 use std::panic::{AssertUnwindSafe, PanicHookInfo};
@@ -44,8 +43,8 @@ const PERMISSIONS: &str = "accelerometer=(), autoplay=(), camera=(), display-cap
 const PAGE_POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; \
                            connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
 
-/// Where the log lines go, one call each.
-pub type Log = Arc<dyn Fn(String) + Send + Sync>;
+pub use crate::log::{Line, Log};
+use crate::metrics::Metrics;
 
 /// The address a request's connection comes from, which [`serve`] adds to every request.
 #[derive(Debug, Clone, Copy)]
@@ -125,13 +124,14 @@ struct Guard {
     body_bytes: usize,
     body_timeout: Duration,
     log: Log,
+    metrics: Arc<Metrics>,
 }
 
 /// Puts every route of `router`, and its answers for unknown paths and methods, behind the same
 /// bounds, headers, error shape and log. A route added afterwards is not covered.
-pub fn guard(router: Router, info: &Info, limits: &Limits, log: Log) -> Router {
-    let guard =
-        Guard { https: info.public_url.starts_with("https://"), body_bytes: limits.body_bytes, body_timeout: limits.body_timeout, log };
+pub fn guard(router: Router, info: &Info, limits: &Limits, log: Log, metrics: Arc<Metrics>) -> Router {
+    let https = info.public_url.starts_with("https://");
+    let guard = Guard { https, body_bytes: limits.body_bytes, body_timeout: limits.body_timeout, log, metrics };
     router.layer(from_fn_with_state(guard, guarded))
 }
 
@@ -172,13 +172,17 @@ async fn guarded(State(guard): State<Guard>, request: Request, next: Next) -> Re
         headers.insert(name, HeaderValue::from_static(value));
     }
 
-    let mut line = format!("request method={method} route=");
-    line.push_str(route.as_ref().map_or("-", MatchedPath::as_str));
-    // Writing to a string cannot fail.
-    let _ = write!(line, " status={} duration_ms={}", response.status().as_u16(), started.elapsed().as_millis());
+    let status = response.status();
+    let line = if status.is_server_error() { Line::error("request") } else { Line::info("request") };
+    let mut line = line
+        .word("method", method)
+        .pattern(route.as_ref())
+        .number("status", status.as_u16())
+        .number("duration_ms", u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX));
     if let Some(Fault(what)) = response.extensions().get() {
-        let _ = write!(line, " fault={what:?}");
+        line = line.said("fault", what);
     }
+    guard.metrics.request(route.as_ref(), &response, started.elapsed());
     (guard.log)(line);
     response
 }
@@ -252,10 +256,11 @@ pub(crate) fn error(status: StatusCode) -> Response {
 }
 
 /// What the panic hook writes: where, never the message, which may hold what was being read.
-pub fn panic_report(panic: &PanicHookInfo<'_>) -> String {
+pub fn panic_report(panic: &PanicHookInfo<'_>) -> Line {
+    let line = Line::error("panic");
     match panic.location() {
-        Some(at) => format!("panic at {}:{}:{}", at.file(), at.line(), at.column()),
-        None => "panic".to_owned(),
+        Some(at) => line.said("file", at.file()).number("line", at.line()).number("column", at.column()),
+        None => line,
     }
 }
 

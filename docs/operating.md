@@ -197,19 +197,57 @@ section 2, then `restore`, and start.
 
 ## 8. What the log says
 
-The log is standard error (`docker compose logs server`). No line holds a name, an address, a title or
-a token.
+The log is standard error (`docker compose logs server`): one JSON object a line, with `time` (UTC),
+`level` (`info`, `warn` or `error`) and `event`. No line holds a name, an address of a person, a
+title or a token. The server keeps no log file: keeping and rotating them is your host's.
 
-| Line | What it means, and what to do |
+```json
+{"time":"2027-03-05T09:00:00.123Z","level":"info","event":"request","method":"GET","route":"/api/v1/sync","status":200,"duration_ms":4}
+```
+
+| `event` | What it means, and what to do |
 |---|---|
-| `listening on <address>, reached at <public URL>` | The server is up |
-| `request method=GET route=/api/v1/server status=200 duration_ms=1` | One per request. `route=/healthz` every 30 s is the container's health check. `fault=` names what the server could not do |
-| `sign-in not started: …`, `sign-in not completed: …` | The cause: the provider could not be read or reached, refused, or what it sent did not pass. Check the registration (section 1), the authorities (section 3), and `identity_provider.other_hosts` |
-| `a request carried X-Forwarded-For from an address that is not in reverse_proxy.addresses…` | Put the proxy's address there; until then everybody behind it shares one sign-in limit |
-| `the database was updated: …` | An update changed the schema (section 6) |
-| `removed the copy of the database made before an update` | 30 days passed |
-| `the audit log does not verify: event <n> does not fit` | The log was changed or damaged. Compare with your exports, and find who reached the host |
-| `the audit log could not be looked after: …` | Often a full disk: free some room |
-| `panic at <file>:<line>` | A bug: report it, privately if it looks like a security one |
+| `listening` | The server is up: `address`, `public_url` |
+| `metrics_listening` | The metrics are served on `address` (section 9) |
+| `start_failed` | It did not start: `why`. Fix it, or run `check-config` |
+| `request` | One per request: `method`, `route` (the pattern, `null` for none), `status`, `duration_ms`. `error` when the status is 5xx, and `fault` says what the server could not do |
+| `sign_in_not_started`, `sign_in_not_completed` | `why`: the provider could not be read or reached, refused, or what it sent did not pass. Check the registration (section 1), the authorities (section 3), and `identity_provider.other_hosts` |
+| `sign_in_refused` | Somebody came back from the provider to a sign-in their browser did not start, or too late |
+| `forwarded_address_ignored` | A proxy that is not in `reverse_proxy.addresses` sent `X-Forwarded-For`. Put its address there; until then everybody behind it shares one sign-in limit |
+| `database_updated` | An update changed the schema (section 6) |
+| `update_copy_removed` | 30 days passed since an update |
+| `update_copy_not_removed` | `fault`: often the rights of the data directory |
+| `audit_log_broken` | The event number `seq` does not fit: the log was changed or damaged. Compare with your exports, and find who reached the host |
+| `audit_log_not_looked_after` | `fault`: often a full disk, free some room |
+| `panic` | A bug at `file`, `line`: report it, privately if it looks like a security one |
 
-`docker compose ps` says `unhealthy` when the server does not answer its own `health` command.
+## 9. Health and metrics
+
+- `GET /healthz` answers `ok` while the process answers. The image's health check asks it:
+  `docker compose ps` says `unhealthy` when it does not.
+- `GET /readyz` answers `ok` when the server can also work (database, shared files, free room), and
+  `503` when it cannot. Point your monitoring at it. Do not let a proxy stop sending requests on a
+  `503`: a server short of room still serves reads.
+
+Metrics are off by default. To have them, add to the configuration:
+
+```toml
+[metrics]
+listen = "127.0.0.1:9090"
+```
+
+`GET /metrics` on that address answers in Prometheus's text form. It asks for no sign-in and is plain
+HTTP: leave it on loopback, or write an address that only your monitoring reaches (in a container,
+one of the internal network, never a published port). The counts start again with the server.
+
+| Metric | Use |
+|---|---|
+| `khairan_requests_total{route,status}` | See what is asked and how often it fails |
+| `khairan_request_duration_seconds{route}` | See what became slow |
+| `khairan_sign_ins_refused_total` | Notice a registration that refuses people, or somebody trying |
+| `khairan_limits_reached_total{limit}` | See which limit people or a script run into |
+| `khairan_database_bytes`, `khairan_files_bytes` | Plan the disk and the backups |
+| `khairan_free_bytes` | Alert before the reserve of 1 GiB is reached |
+| `khairan_last_backup_timestamp_seconds` | Alert when backups stopped; absent until one was made |
+| `khairan_audit_chain_intact` | Alert on `0`: the audit log did not verify |
+| `khairan_audit_chain_checked_timestamp_seconds` | Know how old that answer is (checked at start and daily) |

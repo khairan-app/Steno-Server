@@ -50,7 +50,7 @@ async fn start(files: &'static [File]) -> SocketAddr {
     };
     let log: Log = Arc::new(|_| {});
     let limits = Limits { shutdown_grace: Duration::from_millis(100), ..Limits::default() };
-    let router: Router = guard(pages(routes(&info), files), &info, &limits, log);
+    let router: Router = guard(pages(routes(&info), files), &info, &limits, log, Default::default());
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     tokio::spawn(serve(listener, router, None, limits, std::future::pending::<()>()));

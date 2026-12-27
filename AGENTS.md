@@ -198,6 +198,9 @@ Do not settle these in code, in a pull request or in documentation. Write them u
 - The browser tests sign in for real: `crates/khairan-server/tests/browser_server.rs` (ignored by
   `cargo test`, built by `web/e2e/build.ts`) serves the router with the made-up provider and a
   made-up world. It is test code: nothing of it goes into what is installed.
+- The log takes a `Line` (`log.rs`): `said` is for the server's own sentences, never for anything a
+  request or a provider sent. A route is declared with `.route("…", …)` or a `const` path:
+  `logs_hold_no_content` reads the sources to call every one.
 - A route is added to the router **before** `http::guard`: one added after it has no bounds, no
   security headers and no log line. A JSON error a handler writes itself passes the guard unchanged.
 - Tests that need a data directory write under `CARGO_TARGET_TMPDIR`: the system's temporary
