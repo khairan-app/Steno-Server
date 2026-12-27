@@ -59,7 +59,8 @@
     leaver = null;
     if (what !== 'erase') return;
     await tick();
-    setTimeout(() => document.getElementById(`person-${person.id}`)?.focus());
+    // A frame later: WebKit may refuse the focus just after a dialog, and this is the last word on it.
+    requestAnimationFrame(() => document.getElementById(`person-${person.id}`)?.focus());
   }
 
   /** The log's page asks before it shows them. */

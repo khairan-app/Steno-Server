@@ -336,20 +336,26 @@ async fn keys(State(shared): State<Shared>) -> Response {
     json_answer(StatusCode::OK, &json!({ "keys": [{ "kty": "made-up", "kid": "other" }, published] }))
 }
 
-pub(crate) async fn start(key: Key) -> Fake {
+/// A server certificate for `names`, signed by a made-up authority made for it.
+pub(crate) fn certified(names: Vec<String>) -> (ServerConfig, CertifiedIssuer<'static, KeyPair>) {
     let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
     params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     let authority = CertifiedIssuer::self_signed(params, KeyPair::generate().unwrap()).unwrap();
     let pair = KeyPair::generate().unwrap();
-    let names = vec![HOST.to_owned(), KEYS_HOST.to_owned()];
     let certificate = CertificateParams::new(names).unwrap().signed_by(&pair, &authority).unwrap();
     let provider = Arc::new(tokio_rustls::rustls::crypto::aws_lc_rs::default_provider());
-    let tls = ServerConfig::builder_with_provider(provider.clone())
+    let tls = ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .unwrap()
         .with_no_client_auth()
         .with_single_cert(vec![certificate.der().clone()], PrivateKeyDer::try_from(pair.serialize_der()).unwrap())
         .unwrap();
+    (tls, authority)
+}
+
+pub(crate) async fn start(key: Key) -> Fake {
+    let (tls, authority) = certified(vec![HOST.to_owned(), KEYS_HOST.to_owned()]);
+    let provider = Arc::new(tokio_rustls::rustls::crypto::aws_lc_rs::default_provider());
     let mut roots = RootCertStore::empty();
     roots.add(authority.der().clone()).unwrap();
     let client = ClientConfig::builder_with_provider(provider)

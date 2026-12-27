@@ -1,6 +1,8 @@
 //! **Not a test**: the server that the browser tests of `web/` drive, and never a part of what is
 //! installed. It is the real service (router, sign-in, store) with the made-up identity provider,
-//! a made-up world of Orbis, and one change: the provider's name is resolved to this computer.
+//! a made-up world of Orbis, and one change: the provider's name is resolved to this computer. It
+//! is served over `https`, as behind an installation's reverse proxy: WebKit keeps no `Secure` cookie
+//! of an `http` page, the loopback address included.
 //!
 //! It prints `SERVER <address>` and serves until its input closes. A browser chooses who signs in
 //! with a cookie `person=<key>` on the provider's host (see [`PEOPLE`]).
@@ -30,6 +32,7 @@ use khairan_server_store::{Actor, CheckedMeeting, Id, MeetingFacts, Right, Role,
 use provider::{CLIENT_ID, Key, SECRET};
 use serde_json::json;
 use tokio::net::TcpListener;
+use tokio_rustls::TlsAcceptor;
 
 /// The key of the cookie, the name and the address. `lea` administers.
 const PEOPLE: [(&str, &str, &str); 7] = [
@@ -208,7 +211,7 @@ async fn serve_for_browsers() {
     });
     let policy = policy.unwrap_or_default();
     let text = format!(
-        "data_dir = \"{}\"\npublic_url = \"http://{address}\"\ninsecure_development = true\nname = \"Orbis\"\n\
+        "data_dir = \"{}\"\npublic_url = \"https://{address}\"\nname = \"Orbis\"\n\
          listen = \"{address}\"\n[identity_provider]\nissuer = \"{}\"\nclient_id = \"{CLIENT_ID}\"\nca_file = \"{}\"\n\
          [access]\nadmin_group = \"khairan-admins\"\n{policy}",
         data.display(),
@@ -244,8 +247,10 @@ async fn serve_for_browsers() {
     let sign_in = oauth::router(&config, Provider::new(&config, client), data.clone(), log.clone(), clock.clone());
     let limits = Limits::default();
     let app = app(&info, data, sign_in, clock, &limits, log, Default::default());
-    tokio::spawn(serve(listener, app, None, limits, std::future::pending()));
-    println!("SERVER http://{address}");
+    let (tls, _) = provider::certified(vec![address.ip().to_string()]);
+    let acceptor = TlsAcceptor::from(Arc::new(tls));
+    tokio::spawn(serve(listener, app, Some(acceptor), limits, std::future::pending()));
+    println!("SERVER https://{address}");
 
     let closed = tokio::task::spawn_blocking(|| std::io::copy(&mut std::io::stdin(), &mut std::io::sink()));
     closed.await.unwrap().unwrap();

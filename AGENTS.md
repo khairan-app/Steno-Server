@@ -61,12 +61,15 @@ In `web/`, when it or the pages' serving changed:
 npm ci
 npm run check && npm test && npm run build
 npm audit --omit=dev
-npm run test:e2e       # the real service in Playwright's Chromium (npx playwright install chromium)
+npm run test:e2e       # the real service in Playwright's three engines (npx playwright install)
 REQUIRE_WEB_BUILD=1 cargo test -p khairan-server-outbound --test only_way_out   # no address in the pages
 ```
 
 `playwright install` removes the browsers it does not know from the shared cache: on a computer that
 other projects use, set `PLAYWRIGHT_BROWSERS_PATH` to a folder under `target/` first.
+`npx playwright test --project=chromium` (or `firefox`, `webkit`) runs one engine. On a Mac whose
+display is asleep, WebKit's clicks miss ([playwright#44960](https://github.com/microsoft/playwright/issues/44960)):
+run it under `caffeinate -d -u`.
 
 CI runs these with the exact compiler of `.github/workflows/ci.yml` (raise it with `rust-version`),
 and builds the static Linux binary, which must need no library of the system. `CI` is the one check

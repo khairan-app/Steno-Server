@@ -5,6 +5,14 @@ import { as, expect, signIn, test } from './server';
 const folder = process.env.SCREENSHOTS;
 test.skip(!folder, 'set SCREENSHOTS to the folder to write to');
 
+// WebKit's screenshots add a style sheet of Playwright's own, which the pages' policy refuses: the
+// pages' own violations are caught by the tests.
+test.afterEach(({ complaints, browserName }) => {
+  if (browserName !== 'webkit') return;
+  const ours = complaints.filter((said) => !/stylesheet|^style-src-elem inline$/.test(said));
+  complaints.splice(0, complaints.length, ...ours);
+});
+
 const region = (page: Page, name: string) => page.getByRole('region', { name });
 const project = (page: Page, name: string) => page.getByRole('link', { name }).click();
 const member = (page: Page, name: string, button: RegExp) =>
