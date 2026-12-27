@@ -26,6 +26,9 @@ const event = (action: string, more: Partial<LogEvent> = {}): LogEvent => ({
   backup_at: '2027-03-01T08:00:00Z',
   group: { id: '44444444-0000-4000-8000-000000000000', name: 'Engineers' },
   source: 'sign_in',
+  policy: 'sign_in_days',
+  policy_was: '7',
+  policy_now: '30',
   ...more,
 });
 
@@ -61,6 +64,23 @@ describe('the audit log, said', () => {
     expect(sentence(event('account_closed', { by: gone }))).toContain('33333333');
     expect(sentence(event('events_deleted', { by: null, interface: 'admin' }))).toContain('12');
     expect(sentence(event('administrator_bootstrapped', { by: null, interface: 'admin' }))).toMatch(/^L’opérateur/);
+  });
+
+  it('says every rule the server keeps, and what it was', () => {
+    const rules = readFileSync(new URL('../../../crates/khairan-server-store/src/policy.rs', import.meta.url), 'utf8');
+    const named = [...new Set([...rules.matchAll(/(?:plain|listed)\(\s*"([a-z_]+)"/g)].map((found) => found[1]))];
+    expect(named).toHaveLength(8);
+    const said = (policy: string, policy_was: string, policy_now: string) =>
+      sentence(event('policy_changed', { by: null, interface: 'admin', policy, policy_was, policy_now }));
+    for (const rule of named) expect(said(rule, '7', '30'), rule).not.toBe(said('not_a_rule', '7', '30'));
+    expect(said('transcripts_allowed', 'yes', 'no')).toContain('les transcriptions ne peuvent plus être partagées');
+    expect(said('project_creators', 'everyone', 'some_groups')).toMatch(/tout le monde avant, les administrateurs et certains groupes maintenant/);
+    expect(said('project_creators', 'some_groups', 'some_groups')).toContain('la liste des groupes');
+    expect(said('allowed_groups', 'everyone', 'some_groups')).toContain('qui peut se connecter');
+    expect(said('allowed_groups', 'some_groups', 'some_groups')).toContain('la liste des groupes qui peuvent se connecter');
+    expect(said('admin_group', 'one_group', 'one_group')).toContain('c’est désormais un autre');
+    expect(said('admin_group', 'none', 'one_group')).toContain('a désigné un groupe');
+    expect(said('admin_group', 'one_group', 'none')).toContain('a retiré le groupe');
   });
 
   it('says oneself and another apart', () => {

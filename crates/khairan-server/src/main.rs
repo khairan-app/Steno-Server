@@ -17,7 +17,7 @@ use khairan_server::oauth;
 use khairan_server::sign_in::{Provider, outbound};
 use khairan_server::version;
 use khairan_server_outbound::ask_own_health;
-use khairan_server_store::{Id, Operator, Person, Store, Time, Verification, check_backup, restore};
+use khairan_server_store::{Creators, Id, Operator, Person, Rules, Store, Time, Verification, check_backup, restore};
 use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
 
@@ -213,9 +213,31 @@ async fn listen(config: Config, info: Info, data: Data, updated: bool) -> Result
     let clock: oauth::Clock = Arc::new(SystemTime::now);
     let sign_in = oauth::router(&config, provider, data.clone(), log.clone(), clock.clone());
     let app = app(&info, data.clone(), sign_in, clock, &limits, log.clone(), metrics.clone());
+    // Last of what can fail, so that the log says what the server served with, and before the
+    // retention deletes anything.
+    let rules = rules(&config);
+    data.run(move |store| store.keep_rules(Time::now(), &rules)).await.map_err(|e| format!("cannot keep the policy: {e}"))?;
     tokio::spawn(maintain_daily(data, config.audit_retention_days, log, metrics));
     serve(listener, app, config.tls.map(TlsAcceptor::from), limits, stop).await;
     Ok(())
+}
+
+/// What of the configuration the log says when it changes.
+fn rules(config: &Config) -> Rules {
+    Rules {
+        transcripts_allowed: config.policy.transcripts_allowed,
+        min_sync_interval_s: config.policy.min_sync_interval_s,
+        project_creators: match &config.project_creators {
+            None => Creators::Everyone,
+            Some(groups) if groups.is_empty() => Creators::Administrators,
+            Some(groups) => Creators::Groups(groups.clone()),
+        },
+        audit_retention_days: config.audit_retention_days,
+        sign_in_days: config.sign_in_days,
+        max_file_bytes: config.policy.max_file_bytes,
+        allowed_groups: config.allowed_groups.clone(),
+        admin_group: config.admin_group.clone(),
+    }
 }
 
 /// The handle of the operator's commands on the data directory of this configuration.

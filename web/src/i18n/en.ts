@@ -269,6 +269,28 @@ export default {
   'Vous tenez votre rôle de ce groupe : vous ne serez plus membre de ce projet.': 'Your role comes from this group: you will no longer be a member of this project.',
   'Vous tenez votre rôle de ce groupe : il deviendra « {role} ».': 'Your role comes from this group: it will become “{role}”.',
   '{by} a téléchargé le journal.': '{by} downloaded the log.',
+  'tout le monde': 'everyone',
+  'les administrateurs': 'the administrators',
+  'les administrateurs et certains groupes': 'the administrators and some groups',
+  '{by} a changé la configuration : les transcriptions peuvent désormais être partagées.': '{by} changed the configuration: transcripts can now be shared.',
+  '{by} a changé la configuration : les transcriptions ne peuvent plus être partagées.': '{by} changed the configuration: transcripts can no longer be shared.',
+  '{by} a changé le temps minimal entre deux synchronisations, en secondes : {was} avant, {now} maintenant.':
+    '{by} changed the shortest time between two syncs, in seconds: {was} before, {now} now.',
+  '{by} a changé la liste des groupes qui peuvent créer des projets.': '{by} changed the list of groups that may create projects.',
+  '{by} a changé qui peut créer des projets : {was} avant, {now} maintenant.': '{by} changed who may create projects: {was} before, {now} now.',
+  '{by} a changé la durée de conservation du journal, en jours : {was} avant, {now} maintenant.':
+    '{by} changed how long the log is kept, in days: {was} before, {now} now.',
+  '{by} a changé la durée d’une connexion, en jours : {was} avant, {now} maintenant.': '{by} changed how long a sign-in lasts, in days: {was} before, {now} now.',
+  '{by} a changé la taille maximale d’un fichier partagé, en octets : {was} avant, {now} maintenant.':
+    '{by} changed the largest size of a shared file, in bytes: {was} before, {now} now.',
+  '{by} a changé la configuration.': '{by} changed the configuration.',
+  '{by} a changé la liste des groupes qui peuvent se connecter.': '{by} changed the list of groups that may sign in.',
+  '{by} a changé qui peut se connecter : certains groupes avant, tout le monde maintenant.': '{by} changed who may sign in: some groups before, everyone now.',
+  '{by} a changé qui peut se connecter : tout le monde avant, certains groupes maintenant.': '{by} changed who may sign in: everyone before, some groups now.',
+  '{by} a retiré le groupe qui administrait le serveur : plus aucun groupe de l’annuaire ne l’administre.':
+    '{by} removed the group that administered the server: no group of the directory does any more.',
+  '{by} a désigné un groupe de l’annuaire pour administrer le serveur.': '{by} named a group of the directory to administer the server.',
+  '{by} a changé le groupe qui administre le serveur : c’est désormais un autre.': '{by} changed the group that administers the server: it is now another one.',
   'Événements': 'Events',
   'Qui a partagé, lu ou changé quoi, pour la sécurité et pour répondre à « qui a lu ceci ». Aucune réunion ne s’ouvre d’ici.': 'Who shared, read or changed what, for security and to answer “who read this”. No meeting opens from here.',
   'Revenir à tout le journal': 'Back to the whole log',

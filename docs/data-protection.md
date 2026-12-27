@@ -53,7 +53,7 @@ and reopened, the administrator role given or taken, restores, downloads of the 
 administrator's request for everything one person did. It holds ids only: the names are looked up
 when a page is read.
 
-- It is kept **one year**, unless `[audit] retention_days` in the configuration says otherwise (one
+- It is kept **one year**, unless `[audit_log] retention_days` in the configuration says otherwise (one
   day at least). Older events are deleted every day.
 - **Administrators** read and download all of it. **A project's owners** read what concerns their
   project: who received which meeting, among it.

@@ -32,7 +32,7 @@ pub(crate) const RESTORING: &str = "restoring";
 /// a table that is in neither list, so that a new one is looked at.
 const CREDENTIALS: [&str; 3] = ["token", "session", "provider_token"];
 #[cfg(test)]
-const KEPT: [&str; 12] = [
+const KEPT: [&str; 13] = [
     "server",
     "person",
     "device",
@@ -43,6 +43,7 @@ const KEPT: [&str; 12] = [
     "group_grant",
     "shared_meeting",
     "subscription",
+    "policy",
     "audit_event",
     "audit_head",
 ];

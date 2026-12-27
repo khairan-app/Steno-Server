@@ -82,6 +82,10 @@ pub struct LogEvent {
     pub group: Option<Named>,
     /// `sign_in` or `directory`: what told the server who is in a group.
     pub source: Option<String>,
+    /// The rule that changed (`policy_changed`), what it was and what it is.
+    pub policy: Option<String>,
+    pub policy_was: Option<String>,
+    pub policy_now: Option<String>,
 }
 
 #[derive(Debug)]
@@ -101,7 +105,8 @@ enum Through {
 }
 
 const COLUMNS: &str = "seq, at, action, interface, as_administrator, actor, person, role, project, entry, device, \
-                       target_device, deleted_up_to, backup_at, group_id, source";
+                       target_device, deleted_up_to, backup_at, group_id, source, \
+                       policy, policy_was, policy_now";
 
 /// The query of one walk, and its arguments but the last, the number of rows.
 fn walk(through: &Through, action: Action, wanted: &Wanted) -> (String, Vec<Value>) {
@@ -163,6 +168,9 @@ impl Tx<'_> {
                     backup_at: row.get(13)?,
                     group: named(row.get(14)?),
                     source: row.get(15)?,
+                    policy: row.get(16)?,
+                    policy_was: row.get(17)?,
+                    policy_now: row.get(18)?,
                 });
             }
         }
