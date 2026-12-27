@@ -197,7 +197,7 @@
     <p class="quiet" role="status">{t('Chargement…')}</p>
   {/if}
 {:else}
-  {@const data = project.data}
+  {const data = $derived(project.data)}
   {#if data.role}
     <a class="back" href="/">← {t('Mes projets')}</a>
   {:else}
@@ -206,7 +206,7 @@
 
   {#if renaming}
     <form class="form" onsubmit={saveName}>
-      <input class="input" aria-label={t('Nom du projet')} bind:value={name} maxlength="120" required autocomplete="off" use:focus onkeydown={(e) => e.key === 'Escape' && stopRenaming()} />
+      <input class="input" aria-label={t('Nom du projet')} bind:value={name} maxlength="120" required autocomplete="off" {@attach focus} onkeydown={(e) => e.key === 'Escape' && stopRenaming()} />
       <button type="submit" class="btn primary">{t('Enregistrer')}</button>
       <button type="button" class="btn" onclick={stopRenaming}>{t('Annuler')}</button>
     </form>
@@ -214,7 +214,7 @@
     {#if renameFailure && renameFailure.kind !== 'signed-out'}<p class="problem" role="alert">{explain(renameFailure)}</p>{/if}
   {:else}
     <div class="page-head">
-      <h1 class="name" tabindex="-1" use:arrival title={data.name}><bdi>{data.name}</bdi></h1>
+      <h1 class="name" tabindex="-1" {@attach arrival} title={data.name}><bdi>{data.name}</bdi></h1>
       {#if data.may_manage}
         <button type="button" class="btn" bind:this={renameButton} onclick={rename}>{t('Renommer')}</button>
       {/if}
@@ -338,7 +338,7 @@
   {#if lifecycle === 'delete'}
     <DeleteProject name={data.name} path={base} deleted={() => navigate('/')} onclose={() => (lifecycle = null)} />
   {:else if lifecycle}
-    {@const archiving = lifecycle === 'archive'}
+    {const archiving = $derived(lifecycle === 'archive')}
     <Dialog
       title={archiving ? t('Archiver « {project} » ?', { project: data.name }) : t('Rouvrir « {project} » ?', { project: data.name })}
       confirm={archiving ? t('Archiver') : t('Rouvrir')}
@@ -374,7 +374,7 @@
       <EndChoice bind:end {role} />
     </Dialog>
   {:else if asked}
-    {@const leaving = asked.what === 'leave'}
+    {const leaving = $derived(asked.what === 'leave')}
     <Dialog
       title={leaving ? t('Quitter « {project} » ?', { project: data.name }) : t('Retirer {name} du projet ?', { name: asked.what === 'remove' ? asked.member.name : '' })}
       confirm={leaving ? t('Quitter le projet') : t('Retirer du projet')}
@@ -384,7 +384,7 @@
       onclose={() => (asked = null)}
     >
       {#if stays && askedMember}
-        {@const vars = { through: theGroups(askedMember), role: roleName(groupRole(askedMember)) }}
+        {const vars = $derived({ through: theGroups(askedMember), role: roleName(groupRole(askedMember)) })}
         <p>{leaving ? t('Vous restez membre par {through}, avec le rôle {role}.', vars) : t('Cette personne reste membre par {through}, avec le rôle {role}.', vars)}</p>
         <p>{t('Ce rôle se change dans « Groupes », plus bas, ou en sortant la personne du groupe dans l’annuaire.')}</p>
       {:else if leaving}

@@ -45,15 +45,12 @@
     const opener = document.activeElement as HTMLElement | null;
     dialog.showModal();
     dialog.querySelector<HTMLElement>('[data-safe]')?.focus();
-    return {
-      // Back where the person was, or to the page's heading when that is gone.
-      destroy: () =>
-        queueMicrotask(() => (opener?.isConnected ? opener : document.querySelector<HTMLElement>('main h1'))?.focus()),
-    };
+    // Back where the person was, or to the page's heading when that is gone.
+    return () => queueMicrotask(() => (opener?.isConnected ? opener : document.querySelector<HTMLElement>('main h1'))?.focus());
   }
 </script>
 
-<dialog use:modal aria-labelledby="dialog-title" oncancel={(e) => (e.preventDefault(), busy || onclose())}>
+<dialog {@attach modal} aria-labelledby="dialog-title" oncancel={(e) => (e.preventDefault(), busy || onclose())}>
   <form onsubmit={act}>
     <h2 id="dialog-title">{title}</h2>
     <div class="body">{@render children()}</div>

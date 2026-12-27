@@ -8,7 +8,7 @@
 </script>
 
 {#if page}
-  <h1 tabindex="-1" use:arrival>{failure.kind === 'not-found' ? t('Page introuvable') : t('Impossible d’afficher cette page')}</h1>
+  <h1 tabindex="-1" {@attach arrival}>{failure.kind === 'not-found' ? t('Page introuvable') : t('Impossible d’afficher cette page')}</h1>
 {/if}
 <div class="note warn" role="alert">
   <p>{explain(failure)}</p>

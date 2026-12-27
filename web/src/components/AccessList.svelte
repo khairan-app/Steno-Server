@@ -18,7 +18,7 @@
 <div class="opened">
   {#if access.failure}<Problem failure={access.failure} retry={() => access.load()} />{/if}
   {#if access.data}
-    {@const data = access.data}
+    {const data = $derived(access.data)}
     {#if data.closed}
       <p>{t('Ce compte est fermé : il n’ouvre aucun de ces projets.')}</p>
     {/if}

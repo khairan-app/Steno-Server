@@ -11,10 +11,10 @@
 </script>
 
 <p class="eyebrow">{t('Administration')}</p>
-<h1 tabindex="-1" use:arrival>{title}</h1>
+<h1 tabindex="-1" {@attach arrival}>{title}</h1>
 <p class="note">{t('En tant qu’administrateur, vous gérez les personnes et les projets. Ce rôle ne vous ouvre aucune réunion.')}</p>
 {#if server.data}
-  {@const { version, built_at, older_than_set } = server.data}
+  {const { version, built_at, older_than_set } = $derived(server.data)}
   <p class="version">
     {built_at ? t('Version {version}, construite le {date}.', { version, date: day(built_at) }) : t('Version {version}, date de construction inconnue.', { version })}
   </p>
