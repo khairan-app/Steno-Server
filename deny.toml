@@ -50,6 +50,17 @@ deny = [
     { crate = "openssl", reason = "TLS is rustls" },
     { crate = "openssl-sys", reason = "TLS is rustls" },
     { crate = "native-tls", reason = "TLS is rustls" },
+    # Guarantee G9: the one way out is crates/khairan-server-outbound. Ready-made clients are not used
+    # at all, and a new crate that brings hyper with it is looked at before it gets in. Who may turn
+    # its client on is checked by that crate's tests.
+    { crate = "reqwest", reason = "outbound connections go through khairan-server-outbound" },
+    { crate = "ureq", reason = "outbound connections go through khairan-server-outbound" },
+    { crate = "curl", reason = "outbound connections go through khairan-server-outbound" },
+    { crate = "isahc", reason = "outbound connections go through khairan-server-outbound" },
+    { crate = "attohttpc", reason = "outbound connections go through khairan-server-outbound" },
+    { crate = "minreq", reason = "outbound connections go through khairan-server-outbound" },
+    { crate = "hyper-rustls", reason = "outbound connections go through khairan-server-outbound" },
+    { crate = "hyper", wrappers = ["hyper-util", "khairan-server", "khairan-server-outbound"] },
 ]
 
 # Fails on a direct dependency that the standard library replaces.
