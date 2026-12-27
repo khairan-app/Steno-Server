@@ -5,7 +5,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use rustix::fs::{Access, access, statvfs};
+use rustix::fs::{Access, StatVfsMountFlags, access, statvfs};
 
 use crate::{Error, Store, Time, backup};
 
@@ -46,6 +46,12 @@ impl Store {
         let disk = statvfs(&self.files.0).map_err(io::Error::from)?;
         Ok(disk.f_bavail.saturating_mul(disk.f_frsize))
     }
+}
+
+/// Whether `path` is on a read-only mount, where nobody writes whatever its mode says. Here because
+/// this crate already asks the system about a file system.
+pub fn is_read_only(path: &Path) -> io::Result<bool> {
+    Ok(statvfs(path)?.f_flag.contains(StatVfsMountFlags::RDONLY))
 }
 
 /// Zero for a file that is not there.

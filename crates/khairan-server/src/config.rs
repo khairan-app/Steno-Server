@@ -10,7 +10,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use khairan_server_store::{Creators, Rules, is_unclean};
+use khairan_server_store::{Creators, Rules, is_read_only, is_unclean};
 use tokio_rustls::rustls::pki_types::pem::PemObject as _;
 use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use tokio_rustls::rustls::{self, ServerConfig};
@@ -132,11 +132,10 @@ pub fn tls_config(certificates: Vec<CertificateDer<'static>>, key: PrivateKeyDer
 /// [`SECRET_VARIABLE`]. Each problem starts with the key it is about.
 pub fn load(path: &Path, secret_variable: Option<OsString>) -> Result<Config, Vec<String>> {
     // Whoever can write this file chooses the identity provider.
-    let writable = fs::metadata(path).is_ok_and(|file| file.permissions().mode() & 0o002 != 0);
-    let text = match writable {
-        true => Err("anybody can write to it: chmod o-w".to_owned()),
-        false => read_file(path, 64 * 1024, false).and_then(text_of),
-    };
+    let text = only_its_owner_writes(path)
+        .and_then(|()| read_file(path, 64 * 1024, false))
+        .and_then(|bytes| closed_above(path).map(|()| bytes))
+        .and_then(text_of);
     let text = text.map_err(|why| vec![format!("{}: {why}", path.display())])?;
     let table = text.parse::<Table>().map_err(|error| {
         // Not the parser's own report: it quotes the line at fault, which may hold a secret.
@@ -328,10 +327,9 @@ fn certificate_file(path: &Path) -> Result<Vec<CertificateDer<'static>>, String>
 
 /// The company's own authorities. Whoever writes this file chooses whom the server believes.
 fn authority_file(path: &Path) -> Result<Vec<CertificateDer<'static>>, String> {
-    if fs::metadata(path).is_ok_and(|file| file.permissions().mode() & 0o002 != 0) {
-        return Err("anybody can write to it: chmod o-w".to_owned());
-    }
+    only_its_owner_writes(path)?;
     let all = certificate_file(path)?;
+    closed_above(path).map_err(|why| format!("{} {why}", path.display()))?;
     let mut roots = rustls::RootCertStore::empty();
     for certificate in &all {
         roots.add(certificate.clone()).map_err(|_error| "holds a certificate that cannot be used".to_owned())?;
@@ -481,7 +479,12 @@ fn client_secret(file: Option<String>, variable: Option<OsString>) -> Result<Sec
     let value = match (file, variable) {
         (Some(_), Some(_)) => return Err(format!("the secret is given twice: here and in {SECRET_VARIABLE}")),
         (None, None) => return Err(format!("is missing: give it, or set {SECRET_VARIABLE}")),
-        (Some(file), None) => text_of(read_file(Path::new(&file), 4096, true)?)?,
+        (Some(file), None) => {
+            let file = Path::new(&file);
+            let bytes = read_file(file, 4096, true)?;
+            closed_above(file).map_err(|why| format!("{} {why}", file.display()))?;
+            text_of(bytes)?
+        }
         (None, Some(variable)) => variable.into_string().map_err(|_value| format!("{SECRET_VARIABLE} is not text"))?,
     };
     let value = value.trim_end_matches(['\n', '\r']);
@@ -518,6 +521,47 @@ pub(crate) fn read_file(path: &Path, most: u64, private: bool) -> Result<Vec<u8>
     Ok(bytes)
 }
 
+/// A file whose content the server believes is its owner's to change. A file that is not there is
+/// said by who reads it.
+fn only_its_owner_writes(path: &Path) -> Result<(), String> {
+    match fs::metadata(path) {
+        Ok(file) if file.permissions().mode() & 0o022 != 0 => {
+            Err(format!("a group or others can write to it: chmod go-w {}", path.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Nor can others put another file in its place, from a folder above it. A group that can write
+/// there still can (Q51).
+fn closed_above(file: &Path) -> Result<(), String> {
+    let unreadable = |error: std::io::Error| format!("cannot be read: {error}");
+    // As written and as resolved: a link may sit in one place and lead to another.
+    let resolved = fs::canonicalize(file).map_err(unreadable)?;
+    for folder in file.ancestors().skip(1).chain(resolved.ancestors().skip(1)) {
+        if folder.as_os_str().is_empty() {
+            continue;
+        }
+        let mode = fs::metadata(folder).map_err(unreadable)?.permissions().mode();
+        // Asked for each folder: a mount may start at any of them.
+        if mode & 0o002 != 0 && others_write(mode, is_read_only(folder).map_err(unreadable)?) {
+            // A sticky folder is a shared one, as /tmp: closing it would break the system.
+            let todo = match mode & 0o1000 {
+                0 => format!("chmod o-w {}", folder.display()),
+                _ => "move it to a folder of its own".to_owned(),
+            };
+            return Err(format!("is inside {}, which others can write to: {todo}", folder.display()));
+        }
+    }
+    Ok(())
+}
+
+/// Whether others can write into a folder. On a read-only mount nobody can, whatever its mode says:
+/// Kubernetes mounts a `ConfigMap` or a `Secret` as a folder of mode 0777 or 1777.
+fn others_write(mode: u32, read_only: bool) -> bool {
+    mode & 0o002 != 0 && !read_only
+}
+
 /// The data directory must exist, be its owner's alone, and sit where nobody can swap it.
 fn data_directory(dir: &str) -> Result<PathBuf, String> {
     let dir = PathBuf::from(dir);
@@ -540,4 +584,20 @@ fn data_directory(dir: &str) -> Result<PathBuf, String> {
         }
     }
     Ok(dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn others_write_into_a_folder_by_its_mode_unless_its_mount_is_read_only() {
+        for mode in [0o700, 0o755, 0o775, 0o2775, 0o1755] {
+            assert!(!others_write(mode, false), "{mode:o}");
+        }
+        for mode in [0o777, 0o707, 0o1777, 0o2777, 0o3777] {
+            assert!(others_write(mode, false), "{mode:o}");
+            assert!(!others_write(mode, true), "{mode:o} on a read-only mount");
+        }
+    }
 }

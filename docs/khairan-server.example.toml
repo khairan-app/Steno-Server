@@ -2,7 +2,8 @@
 #
 #   khairan-server check-config --config /etc/khairan-server/config.toml
 #
-# This file must not be writable by everyone. An unknown key is an error. A line starting with `#` and no space is an optional key.
+# Only its owner may write this file, and others must not be able to write to the folders above it.
+# An unknown key is an error. A line starting with `#` and no space is an optional key.
 
 # Where the database and the shared files are kept. It must exist, belong to the server's user with
 # mode 700, and have no world-writable directory above it.
@@ -47,7 +48,7 @@ client_secret_file = "/etc/khairan-server/client-secret"
 # from another host needs it listed here, as "host" or "host:port".
 #other_hosts = ["keys.orbis.example"]
 # Authorities of the company that sign the provider's certificate, besides the system's (PEM). No
-# option turns the check of certificates off. Read once, at start.
+# option turns the check of certificates off. Read once, at start. Only its owner may write it.
 #ca_file = "/etc/khairan-server/company-authorities.pem"
 
 [access]

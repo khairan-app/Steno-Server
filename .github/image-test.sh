@@ -40,6 +40,22 @@ chmod 400 "$work/client-secret"
 mkdir -m 700 "$work/backup"
 if linux; then sudo chown 65532:65532 "$work/client-secret" "$work/backup"; fi
 
+# A folder that others can write to is refused (Q51), and accepted when its mount is read-only, as
+# Kubernetes mounts a ConfigMap: the server asks the mount, not the mode alone.
+mkdir "$work/open"
+cp "$work/config.toml" "$work/client-secret" "$work/open"
+chmod 400 "$work/open/client-secret"
+if linux; then sudo chown 65532:65532 "$work/open/client-secret"; fi
+chmod 777 "$work/open"
+check_open() {
+    docker run --rm --network none -v "$work/open:/etc/khairan-server:$1" khairan-server \
+        check-config --config /etc/khairan-server/config.toml 2>&1
+}
+echo "check-config, under a folder of mode 0777:"
+said=$(check_open rw) && { echo "accepted: $said"; exit 1; }
+grep -q 'which others can write to: chmod o-w /etc/khairan-server$' <<<"$said"
+check_open ro | grep -qx 'the configuration is valid'
+
 compose up --detach
 id=$(compose ps --quiet server)
 

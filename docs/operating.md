@@ -233,6 +233,29 @@ each with its key; they are changed here only. Every key is in [`khairan-server.
 start on an unknown key or an unsafe setting, and says all that is wrong at once. A change takes a
 restart (`docker compose restart server`).
 
+### Who can write the configuration
+
+The server does not start, and says what to type, when:
+
+- the client secret can be reached by others than its owner (`chmod 600`);
+- a group or others can write to the configuration file or to `identity_provider.ca_file` (`chmod go-w`);
+- others can write to a folder above any of these three files (`chmod o-w`, or for a shared folder such
+  as `/tmp`, move the file).
+
+A group that can write to such a folder is accepted, and its members can replace the file: check that you
+trust them. **In a container the server sees only its mounts**: a read-only mount passes whatever the
+folder's mode, and who may write to it on the host is for you to check, there:
+
+```sh
+namei -l /srv/khairan/config.toml    # the owner and mode of every folder above, and of the file
+```
+
+No `w` should show for others, nor for a group you do not trust.
+
+**Kubernetes**: a `ConfigMap` or `Secret` mounted read-only, the default, is accepted. A `Secret` with
+`fsGroup` is readable by the group, which the rule of the client secret refuses: give the secret in
+`KHAIRAN_OIDC_CLIENT_SECRET` instead. **systemd's `LoadCredential` was not tried.**
+
 **TLS** ends in one of two places:
 
 - **at a reverse proxy**, as in the Compose example: `[reverse_proxy].addresses` lists where the proxy
