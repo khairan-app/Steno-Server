@@ -267,3 +267,18 @@ async fn projects_are_listed_to_members_and_created_with_their_creator_as_owner(
         assert_eq!(post(body).await.refusal(), (400, "invalid_request".to_owned()), "{body}");
     }
 }
+
+#[tokio::test]
+async fn a_meeting_is_withdrawn_by_who_shared_it() {
+    let world = World::new().await;
+    let path = format!("/api/v1/meetings/{}", world.entry);
+    for who in [&world.ada, &world.cleo] {
+        assert_eq!(world.call(who, "DELETE", &path).await.refusal(), (403, "not_yours".to_owned()));
+    }
+    assert_eq!(world.call(&world.dan, "DELETE", &path).await.refusal(), not_found());
+    let answer = world.call(&world.bob, "DELETE", &path).await;
+    assert_eq!((answer.status, answer.body.as_str()), (204, ""));
+    assert_eq!(std::fs::read_dir(world.folder.0.join("data").join("files")).unwrap().count(), 0);
+    assert_eq!(world.call(&world.bob, "DELETE", &path).await.refusal(), not_found());
+    assert_eq!(world.logged("meeting_withdrawn"), 1);
+}

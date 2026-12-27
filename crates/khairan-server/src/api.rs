@@ -9,12 +9,12 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::body::{Body, Bytes};
-use axum::extract::{Extension, Request, State};
+use axum::extract::{Extension, Path, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
-use khairan_server_store::{Actor, Error, Project, Role, Time};
+use axum::routing::{delete, get};
+use khairan_server_store::{Actor, Error, Id, Project, Right, Role, Time};
 use serde_json::{Value, json};
 
 use crate::data::Data;
@@ -31,8 +31,11 @@ struct Api {
 /// The whole service: the public routes, these, and the bounds every request goes through.
 pub fn app(info: &Info, data: Data, limits: &Limits, log: Log) -> Router {
     let api = Arc::new(Api { data: data.clone() });
-    let signed_in =
-        Router::new().route("/api/v1/me", get(me)).route("/api/v1/projects", get(projects).post(create_project)).with_state(api);
+    let signed_in = Router::new()
+        .route("/api/v1/me", get(me))
+        .route("/api/v1/projects", get(projects).post(create_project))
+        .route("/api/v1/meetings/{entry}", delete(withdraw))
+        .with_state(api);
     let router = routes(info).merge(signed_in).layer(from_fn_with_state(data, authenticate));
     guard(router, info, limits, log)
 }
@@ -106,6 +109,11 @@ fn server_fault(error: &Error) -> Response {
     response
 }
 
+/// An id as the path gives it. One that is not an id names nothing.
+fn id(text: &str) -> Result<Id, Refusal> {
+    Id::parse(text).ok_or(Refusal(Error::NotFound))
+}
+
 fn json_answer(status: StatusCode, body: impl Into<Body>) -> Response {
     (status, [(header::CONTENT_TYPE, "application/json")], body.into()).into_response()
 }
@@ -165,4 +173,14 @@ async fn create_project(State(api): State<Arc<Api>>, Extension(actor): Extension
     let name = name.ok_or(Refusal(Error::InvalidInput("a project needs a name")))?;
     let project = api.data.run(move |store| store.transaction(Time::now(), |tx| tx.create_project(&actor, &name)?.info())).await?;
     Ok(json_answer(StatusCode::CREATED, project_json(&project).to_string()))
+}
+
+async fn withdraw(
+    State(api): State<Arc<Api>>,
+    Extension(actor): Extension<Actor>,
+    Path(entry): Path<String>,
+) -> Result<StatusCode, Refusal> {
+    let entry = id(&entry)?;
+    api.data.run(move |store| store.transaction(Time::now(), |tx| tx.authorize_entry(&actor, entry, Right::Read)?.withdraw(entry))).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
