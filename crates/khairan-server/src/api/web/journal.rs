@@ -2,11 +2,12 @@
 //! Every right is the store's; here are only the words of a request and of an answer.
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use axum::body::{Body, Bytes};
 use axum::extract::{Extension, Path, RawQuery, State};
-use axum::http::{StatusCode, header};
+use axum::http::header;
 use axum::response::{IntoResponse, Response};
 use futures_util::stream;
 use khairan_server_store::{Actor, Cursor, Error, Export, Kind, Log, LogEvent, Period, Time, Verification, Wanted};
@@ -16,8 +17,7 @@ use tokio::time::Instant;
 
 use super::{Answer, Denied, Manager, Web, manager, named, ok, path_id, query, unreadable};
 use crate::data::{Checked, Data};
-use crate::http;
-use crate::metrics::Reached;
+use crate::limits::{Over, Reached};
 use crate::oauth::Parameters;
 
 /// Downloads of the log at once: each is long, and few people make them.
@@ -179,10 +179,12 @@ pub(super) async fn export(State(web): State<Arc<Web>>, Extension(actor): Extens
     web.run(move |tx| tx.administrator(&actor).map(|_| ())).await?;
     // Before the event is written: a download that does not happen is not in the log.
     let Ok(place) = web.downloads.clone().try_acquire_owned() else {
-        let mut response = http::error(StatusCode::TOO_MANY_REQUESTS);
-        response.extensions_mut().insert(Reached("audit_download"));
-        return Ok(response);
+        let first = !web.downloads_full.swap(true, Ordering::Relaxed);
+        let reached = Reached { limit: "audit_download", first, by: Some(("person", actor.person)) };
+        // Nobody knows when a place comes free: a minute is soon enough to look again.
+        return Ok(Over { reached, wait: 60 }.answer());
     };
+    web.downloads_full.store(false, Ordering::Relaxed);
     let export = web.run(move |tx| tx.administrator(&actor)?.export(period)).await?;
     let download = Download { data: web.data.clone(), export, until: Instant::now() + DOWNLOAD_FOR, _place: place };
     let headers =

@@ -48,6 +48,8 @@ pub struct Config {
     pub sign_in_days: u32,
     /// Where the metrics are served; `None`, the default, serves them nowhere.
     pub metrics: Option<SocketAddr>,
+    /// After how many days the administrators are told that this build is old; `None`, never.
+    pub old_after_days: Option<u32>,
 }
 
 #[derive(Debug)]
@@ -217,6 +219,10 @@ fn read_config(table: Table, secret_variable: Option<OsString>) -> Result<Config
     let audit_retention_days = u32::try_from(retention).unwrap_or(365);
     audit.finish(p);
 
+    let mut version = root.section(p, "version").unwrap_or_else(|| Section::empty("version"));
+    let old_after_days = version.number(p, "old_after_days", 1, 36_500).and_then(|days| u32::try_from(days).ok());
+    version.finish(p);
+
     let metrics = root.section(p, "metrics").and_then(|mut table| {
         let written = table.string(p, "listen").unwrap_or_else(|| "127.0.0.1:9090".to_owned());
         let address = written.parse::<SocketAddr>().map_err(|_error| "must be an address and a port, as 127.0.0.1:9090");
@@ -259,6 +265,7 @@ fn read_config(table: Table, secret_variable: Option<OsString>) -> Result<Config
         audit_retention_days,
         sign_in_days,
         metrics,
+        old_after_days,
     })
 }
 

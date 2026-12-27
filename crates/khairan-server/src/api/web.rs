@@ -2,14 +2,15 @@
 //! session cookie only. No `Authorization` header is ever read here.
 
 use std::fmt::Write as _;
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::time::UNIX_EPOCH;
 
 use aws_lc_rs::digest::{SHA256, digest};
 use axum::Router;
 use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::{Extension, Path, RawQuery, Request, State};
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{AppendHeaders, IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
@@ -20,10 +21,11 @@ use tokio::sync::Semaphore;
 use super::{Refusal, create, id, may_create_projects, ok, role};
 use crate::data::{Checked, Data};
 use crate::http::{self, Info, Log};
-use crate::metrics::{Metrics, Reached};
-use crate::oauth::waiting::Rate;
+use crate::limits::Limited;
+use crate::metrics::Metrics;
 use crate::oauth::{Clock, Parameters, cookies};
 use crate::sign_in::same;
+use crate::version;
 
 mod journal;
 
@@ -36,51 +38,33 @@ const EXPORT: &str = "/web/api/admin/log/export";
 /// The most such a form holds: a token and two times.
 const FORM_BYTES: usize = 4096;
 
-/// Searches of the directory a person may make: enough to add people to a project, typing, and too
-/// few to copy a company's directory in an afternoon.
-const SEARCHES_A_MINUTE: u32 = 30;
-const SEARCHES_A_DAY: u32 = 200;
-
 pub(super) struct Web {
     data: Data,
     clock: Clock,
     origin: String,
     everyone_creates_projects: bool,
-    searches: Mutex<Searches>,
+    limited: Arc<Limited>,
     downloads: Arc<Semaphore>,
+    /// Whether the log was told that no download has a place, since one last had.
+    downloads_full: AtomicBool,
     log: Log,
     metrics: Arc<Metrics>,
-}
-
-struct Searches {
-    minute: Rate<Id>,
-    day: Rate<Id>,
-}
-
-impl Searches {
-    /// Counts a search, or says how many seconds to wait.
-    fn take(&mut self, person: Id, now: SystemTime) -> Result<(), u64> {
-        if let Some(wait) = self.minute.over(person, now).max(self.day.over(person, now)) {
-            return Err(wait);
-        }
-        self.minute.count(person, now);
-        self.day.count(person, now);
-        Ok(())
-    }
+    old_after_days: Option<u32>,
 }
 
 impl Web {
-    pub(super) fn new(info: &Info, data: Data, clock: Clock, log: Log, metrics: Arc<Metrics>) -> Arc<Self> {
-        let searches = Searches { minute: Rate::new(SEARCHES_A_MINUTE), day: Rate::per(Duration::from_secs(24 * 3600), SEARCHES_A_DAY) };
+    pub(super) fn new(info: &Info, data: Data, clock: Clock, log: Log, metrics: Arc<Metrics>, limited: Arc<Limited>) -> Arc<Self> {
         Arc::new(Self {
             data,
             clock,
             origin: info.public_url.clone(),
             everyone_creates_projects: info.everyone_creates_projects,
-            searches: Mutex::new(searches),
+            limited,
             downloads: journal::downloads(),
+            downloads_full: AtomicBool::new(false),
             log,
             metrics,
+            old_after_days: info.old_after_days,
         })
     }
 
@@ -120,6 +104,7 @@ pub(super) fn routes(web: Arc<Web>) -> Router {
         .route("/web/api/admin/log/verification", get(journal::last_verification).post(journal::verify))
         .route(EXPORT, post(journal::export))
         .route("/web/api/people", get(people))
+        .route("/web/api/admin/server", get(server))
         .route("/web/api/admin/people", get(all_people))
         .route("/web/api/admin/projects", get(all_projects))
         .route("/web/api/admin/projects/{id}", delete(delete_unowned_project))
@@ -165,6 +150,11 @@ pub(super) async fn session(State(web): State<Arc<Web>>, mut request: Request, n
     };
     let method = request.method().clone();
     if method != Method::GET && method != Method::HEAD {
+        // Counted before it is checked, the download's form included: what is refused costs a look
+        // all the same.
+        if let Err(limited) = web.limited.changes.take(actor.person, (web.clock)()) {
+            return limited.answer();
+        }
         if method == Method::POST && request.uri().path() == EXPORT {
             request = match from_our_own_form(request, &web.origin, &csrf).await {
                 Ok(request) => request,
@@ -342,6 +332,9 @@ async fn projects(State(web): State<Arc<Web>>, Extension(actor): Extension<Actor
 
 async fn create_project(State(web): State<Arc<Web>>, Extension(actor): Extension<Actor>, body: Bytes) -> Answer {
     let name = field(&body, "name")?;
+    if let Err(limited) = web.limited.projects.take(actor.person, (web.clock)()) {
+        return Ok(limited.answer());
+    }
     let everyone = web.everyone_creates_projects;
     let project = web.run(move |tx| create(tx, everyone, &actor, &name)).await?;
     Ok((StatusCode::CREATED, [(header::CONTENT_TYPE, "application/json")], listed(&project).to_string()).into_response())
@@ -562,12 +555,8 @@ async fn people(State(web): State<Arc<Web>>, Extension(actor): Extension<Actor>,
     let (Some(project), Some(q)) = (asked.one("project"), asked.one("q")) else { return Err(unreadable("project and q")) };
     let (project, q) = (path_id(project)?, q.to_owned());
     // Every search counts, the refused ones too, whichever of the person's browsers asks.
-    let taken = web.searches.lock().unwrap_or_else(PoisonError::into_inner).take(actor.person, (web.clock)());
-    if let Err(wait) = taken {
-        let mut response = http::error(StatusCode::TOO_MANY_REQUESTS);
-        response.extensions_mut().insert(Reached("people_search"));
-        response.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from(wait));
-        return Ok(response);
+    if let Err(limited) = web.limited.searches.take(actor.person, (web.clock)()) {
+        return Ok(limited.answer());
     }
     let found = web
         .run(move |tx| match manager(tx, &actor, project, false)? {
@@ -577,6 +566,15 @@ async fn people(State(web): State<Arc<Web>>, Extension(actor): Extension<Actor>,
         .await?;
     let found: Vec<Value> = found.iter().map(|p| json!({ "id": p.id.to_string(), "name": p.name, "email": p.email })).collect();
     Ok(ok(&json!({ "people": found })))
+}
+
+/// The version, and whether it is older than the operator set: the server asks nobody (#97).
+async fn server(State(web): State<Arc<Web>>, Extension(actor): Extension<Actor>) -> Answer {
+    web.run(move |tx| tx.administrator(&actor).map(drop)).await?;
+    let built = version::built_at();
+    Ok(ok(&json!({ "version": env!("CARGO_PKG_VERSION"), "built_at": built.map(Time::rfc3339),
+                   "old_after_days": web.old_after_days,
+                   "older_than_set": version::older_than(built, (web.clock)(), web.old_after_days) })))
 }
 
 async fn all_people(State(web): State<Arc<Web>>, Extension(actor): Extension<Actor>) -> Answer {

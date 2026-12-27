@@ -5,8 +5,7 @@
 //! exist included. One layer over all the routes sees to it, so a route added under that prefix is
 //! covered without doing anything.
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
@@ -26,17 +25,13 @@ use tokio::time::Instant;
 
 use crate::data::Data;
 use crate::http::{self, Fault, Info, Limits, Log, guard, routes};
-use crate::metrics::{Metrics, Reached};
+use crate::limits::{Limited, Reached};
+use crate::metrics::Metrics;
 use crate::oauth::Clock;
 use crate::pages::{BUILT, pages};
 
 /// The contract's bounds on the time between two periodic fetches, in seconds.
 const SYNC_INTERVAL: (u64, u64) = (1_800, 86_400);
-/// The sync button: once a minute at most, per device.
-const SYNC_WINDOW: Duration = Duration::from_secs(60);
-/// The most devices remembered within one window.
-const SYNC_DEVICES: usize = 100_000;
-
 /// What the app accepts of a manifest; the two counts are the store's.
 const MANIFEST_BYTES: usize = 16 * 1024 * 1024;
 
@@ -52,19 +47,22 @@ struct Api {
     data: Data,
     server_id: String,
     min_interval_s: u64,
-    syncs: Mutex<Syncs>,
+    clock: Clock,
+    limited: Arc<Limited>,
 }
 
 /// The whole service: the public routes, these, those of `sign_in`, which ask for no token, and the
 /// bounds every request goes through.
 pub fn app(info: &Info, data: Data, sign_in: Router, clock: Clock, limits: &Limits, log: Log, metrics: Arc<Metrics>) -> Router {
-    let web = web::Web::new(info, data.clone(), clock, log.clone(), metrics.clone());
+    let limited = Arc::new(Limited::default());
+    let web = web::Web::new(info, data.clone(), clock.clone(), log.clone(), metrics.clone(), limited.clone());
     let api = Arc::new(Api {
         everyone_creates_projects: info.everyone_creates_projects,
         data: data.clone(),
         server_id: info.server_id.clone(),
         min_interval_s: info.policy.min_sync_interval_s.clamp(SYNC_INTERVAL.0, SYNC_INTERVAL.1),
-        syncs: Mutex::default(),
+        clock: clock.clone(),
+        limited: limited.clone(),
     });
     let signed_in = Router::new()
         .route("/api/v1/me", get(me))
@@ -75,7 +73,7 @@ pub fn app(info: &Info, data: Data, sign_in: Router, clock: Clock, limits: &Limi
         .route("/api/v1/sync", get(sync))
         // There are none yet, which is what the contract's `not_found` says.
         .route("/api/v1/team-settings", get(|| async { Refusal(Error::NotFound) }))
-        .with_state(api);
+        .with_state(api.clone());
     // The layer goes over all of them: a router merged after it would bring a fallback of its own,
     // and unknown paths under `/api/v1` would be answered without a token.
     let readiness = Router::new()
@@ -84,7 +82,7 @@ pub fn app(info: &Info, data: Data, sign_in: Router, clock: Clock, limits: &Limi
     let router = routes(info).merge(readiness).merge(signed_in).merge(web::routes(web.clone())).merge(sign_in);
     let router = pages(router, BUILT);
     // Two doors, a layer each: the app's token opens nothing of the browser's, and the other way round.
-    let router = router.layer(from_fn_with_state(data, authenticate)).layer(from_fn_with_state(web, web::session));
+    let router = router.layer(from_fn_with_state(api, authenticate)).layer(from_fn_with_state(web, web::session));
     guard(router, info, limits, log, metrics)
 }
 
@@ -114,14 +112,19 @@ async fn ready(State(readiness): State<Arc<Readiness>>) -> Response {
 
 /// The one place that reads `Authorization`. Handlers get the [`Actor`] it leaves, and none when
 /// it did not run.
-async fn authenticate(State(data): State<Data>, mut request: Request, next: Next) -> Response {
+async fn authenticate(State(api): State<Arc<Api>>, mut request: Request, next: Next) -> Response {
     let under_api = request.uri().path().strip_prefix("/api/v1").is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
     if !under_api || request.uri().path() == "/api/v1/server" {
         return next.run(request).await;
     }
     let Some(token) = bearer(request.headers()) else { return Refusal(Error::Unauthorized).into_response() };
-    match data.run(move |store| store.authenticate(Time::now(), &token)).await {
+    match api.data.run(move |store| store.authenticate(Time::now(), &token)).await {
         Ok(actor) => {
+            if ![Method::GET, Method::HEAD].contains(request.method())
+                && let Err(limited) = api.limited.changes.take(actor.person, (api.clock)())
+            {
+                return limited.answer();
+            }
             request.extensions_mut().insert(actor);
             next.run(request).await
         }
@@ -168,7 +171,7 @@ impl IntoResponse for Refusal {
         };
         let mut response = http::refusal(status, code, message);
         if matches!(self.0, Error::LimitReached) {
-            response.extensions_mut().insert(Reached("store_count"));
+            response.extensions_mut().insert(Reached::new("store_count"));
         }
         response
     }
@@ -190,7 +193,7 @@ fn server_fault(error: &Error) -> Response {
     let mut response = http::error(StatusCode::INTERNAL_SERVER_ERROR);
     response.extensions_mut().insert(kind_of(error));
     if matches!(error, Error::NoRoom) {
-        response.extensions_mut().insert(Reached("disk_reserve"));
+        response.extensions_mut().insert(Reached::new("disk_reserve"));
     }
     response
 }
@@ -270,6 +273,9 @@ async fn create_project(State(api): State<Arc<Api>>, Extension(actor): Extension
     // Unknown fields are ignored, as the contract says.
     let name = serde_json::from_slice::<Value>(&body).ok().and_then(|body| body.get("name")?.as_str().map(str::to_owned));
     let name = name.ok_or(Refusal(Error::InvalidInput("a project needs a name")))?;
+    if let Err(limited) = api.limited.projects.take(actor.person, (api.clock)()) {
+        return Ok(limited.answer());
+    }
     let everyone = api.everyone_creates_projects;
     let project = api.data.run(move |store| store.transaction(Time::now(), |tx| create(tx, everyone, &actor, &name))).await?;
     Ok(json_answer(StatusCode::CREATED, project_json(&project).to_string()))
@@ -327,6 +333,10 @@ async fn meeting_file(
     headers: HeaderMap,
 ) -> Result<Response, Refusal> {
     let entry = id(&entry)?;
+    let device = actor.device.ok_or(Refusal(Error::Unauthorized))?;
+    if let Err(limited) = api.limited.files.take(device, (api.clock)()) {
+        return Ok(limited.answer());
+    }
     // What the entry is, without its content: enough for a `304` or a `HEAD`, which read nothing
     // and so are no event of the log.
     let meeting: Meeting = api
@@ -359,31 +369,6 @@ async fn meeting_file(
     });
     Ok((StatusCode::OK, [kind, (header::ETAG, etag(hash)), (header::CONTENT_LENGTH, length.to_string())], Body::from_stream(pieces))
         .into_response())
-}
-
-/// When each device last had a manifest, in memory only: nothing is written to count, and what is
-/// older than the window is forgotten.
-#[derive(Default)]
-struct Syncs(HashMap<Id, Instant>);
-
-impl Syncs {
-    /// Lets this device through, or gives the seconds it has to wait.
-    fn take(&mut self, device: Id, now: Instant) -> Result<(), u64> {
-        if let Some(last) = self.0.get(&device) {
-            let since = now.duration_since(*last);
-            if since < SYNC_WINDOW {
-                return Err((SYNC_WINDOW - since).as_secs().max(1));
-            }
-        }
-        if self.0.len() >= 1024 {
-            self.0.retain(|_, last| now.duration_since(*last) < SYNC_WINDOW);
-        }
-        if self.0.len() >= SYNC_DEVICES {
-            return Err(SYNC_WINDOW.as_secs());
-        }
-        self.0.insert(device, now);
-        Ok(())
-    }
 }
 
 struct Listed {
@@ -443,19 +428,15 @@ impl Listed {
 fn too_large(person: Id) -> Response {
     let mut response = Refusal(Error::LimitReached).into_response();
     response.extensions_mut().insert(Fault(format!("the manifest of person {person} is past the contract's limits")));
-    response.extensions_mut().insert(Reached("manifest_size"));
+    response.extensions_mut().insert(Reached::new("manifest_size"));
     response
 }
 
 async fn sync(State(api): State<Arc<Api>>, Extension(actor): Extension<Actor>, headers: HeaderMap) -> Result<Response, Refusal> {
     // Every access token is a device's.
     let device = actor.device.ok_or(Refusal(Error::Unauthorized))?;
-    let taken = api.syncs.lock().unwrap_or_else(PoisonError::into_inner).take(device, Instant::now());
-    if let Err(wait) = taken {
-        let mut response = http::error(StatusCode::TOO_MANY_REQUESTS);
-        response.extensions_mut().insert(Reached("sync_interval"));
-        response.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from(wait));
-        return Ok(response);
+    if let Err(limited) = api.limited.syncs.take(device, (api.clock)()) {
+        return Ok(limited.answer());
     }
     let (server_id, min_interval_s) = (api.server_id.clone(), api.min_interval_s);
     // Written off the async threads too: it can be megabytes.
@@ -486,21 +467,5 @@ mod tests {
         for (error, status) in [(Error::Archived, 409), (Error::NotShared, 412), (Error::HasOwner, 409)] {
             assert_eq!(Refusal(error).into_response().status(), status);
         }
-    }
-
-    #[test]
-    fn a_device_is_let_through_once_a_minute_and_then_forgotten() {
-        let (mut syncs, start) = (Syncs::default(), Instant::now());
-        let device = Id::random().unwrap();
-        assert_eq!(syncs.take(device, start), Ok(()));
-        assert_eq!(syncs.take(device, start + Duration::from_secs(20)), Err(40));
-        // A refused request does not push the next one further.
-        assert_eq!(syncs.take(device, start + Duration::from_millis(59_999)), Err(1));
-        assert_eq!(syncs.take(device, start + SYNC_WINDOW), Ok(()));
-        for _ in 0..1100 {
-            syncs.take(Id::random().unwrap(), start + SYNC_WINDOW).unwrap();
-        }
-        syncs.take(Id::random().unwrap(), start + SYNC_WINDOW * 3).unwrap();
-        assert!(syncs.0.len() < 100, "{}", syncs.0.len());
     }
 }

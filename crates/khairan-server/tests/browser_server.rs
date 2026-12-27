@@ -191,6 +191,7 @@ async fn serve_for_browsers() {
         public_url: config.public_url.clone(),
         policy: config.policy,
         everyone_creates_projects: true,
+        old_after_days: None,
     };
     let data = Data::new(store);
     let log: Log = Arc::new(|line| eprintln!("{line}"));

@@ -4,7 +4,7 @@
 mod common;
 
 use common::*;
-use khairan_server_store::{Error, Interface, SESSION_IDLE, SESSION_LIFETIME, SignIn, Store};
+use khairan_server_store::{Error, Interface, MOST_SIGNED_IN, SESSION_IDLE, SESSION_LIFETIME, SignIn, Store};
 
 const HOUR: i64 = 3600;
 
@@ -162,4 +162,34 @@ fn a_session_left_behind_for_a_closed_account_opens_nothing() {
     // Closed by a path that does not end sessions: the session still asks about the account.
     raw(&tmp.data()).execute("UPDATE person SET closed_at = 1", []).unwrap();
     assert!(matches!(store.session(at(1), &opened.token), Err(Error::Unauthorized)));
+}
+
+/// Twenty browsers: the one seen longest ago makes room, and a sign-in is never refused.
+#[test]
+fn a_person_keeps_twenty_sessions() {
+    let tmp = TempDir::new();
+    let store = Store::open(&tmp.data()).unwrap();
+    let other = store.open_session(at(0), &who("bob")).unwrap();
+    let opened: Vec<_> = (0..i64::from(MOST_SIGNED_IN) + 2).map(|n| store.open_session(at(n), &who("ada")).unwrap()).collect();
+    let open = |token: &str| store.session(at(100), token).is_ok();
+    assert!(!open(&opened[0].token) && !open(&opened[1].token));
+    assert!(opened[2..].iter().all(|session| open(&session.token)));
+    assert!(open(&other.token), "somebody else's");
+    let ended = events(&store).iter().filter(|line| line.contains("\"signed_out\"")).count();
+    assert_eq!(ended, 2);
+}
+
+/// And twenty computers: the one that came longest ago is signed out, as the log says.
+#[test]
+fn a_person_keeps_twenty_devices() {
+    let tmp = TempDir::new();
+    let store = Store::open(&tmp.data()).unwrap();
+    let (_, other) = sign_in(&store, "bob");
+    let signed_in: Vec<_> = (0..MOST_SIGNED_IN + 2).map(|_| sign_in(&store, "ada").1).collect();
+    let open = |token: &str| store.authenticate(at(1), token).is_ok();
+    assert!(!open(&signed_in[0].access_token) && !open(&signed_in[1].access_token));
+    assert!(signed_in[2..].iter().all(|tokens| open(&tokens.access_token)));
+    assert!(open(&other.access_token), "somebody else's");
+    let revoked = events(&store).iter().filter(|line| line.contains("\"device_revoked\"")).count();
+    assert_eq!(revoked, 2);
 }

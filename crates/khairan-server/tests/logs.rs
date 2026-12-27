@@ -201,6 +201,7 @@ async fn upkeep_and_a_panic_write_no_content() {
         public_url: ORIGIN.to_owned(),
         policy: Policy { transcripts_allowed: true, min_sync_interval_s: 1800, max_file_bytes: 1 },
         everyone_creates_projects: true,
+        old_after_days: None,
     };
     let panics = Router::new().route("/panics/{id}", get(|| async { boom() }));
     let app = guard(panics, &info, &Limits::default(), log.clone(), Default::default());

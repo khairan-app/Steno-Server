@@ -9,9 +9,9 @@ use std::time::{Duration, SystemTime};
 const TRIP_LASTS: Duration = Duration::from_secs(10 * 60);
 const CODE_LASTS: Duration = Duration::from_secs(60);
 const WINDOW: Duration = Duration::from_secs(60);
-const MOST_TRIPS: usize = 4096;
+const MOST_TRIPS: usize = 8192;
 /// Unfinished trips of one address. Many people may share one, behind the company's gateway.
-const TRIPS_OF_ONE: usize = 512;
+const TRIPS_OF_ONE: usize = 2048;
 const MOST_CODES: usize = 1024;
 const CODES_OF_ONE: usize = 5;
 const MOST_RATED: usize = 10_000;
@@ -176,7 +176,8 @@ impl<G, D: Copy> Codes<G, D> {
 pub(crate) struct Rate<K = IpAddr> {
     most: u32,
     window: Duration,
-    seen: HashMap<K, (SystemTime, u32)>,
+    /// When its window began, how many it did, and whether it was told that this is too many.
+    seen: HashMap<K, (SystemTime, u32, bool)>,
 }
 
 impl<K: Copy + Eq + Hash> Rate<K> {
@@ -191,7 +192,7 @@ impl<K: Copy + Eq + Hash> Rate<K> {
 
     /// The seconds to wait, when this client has had its share.
     pub(crate) fn over(&self, client: K, now: SystemTime) -> Option<u64> {
-        let &(start, count) = self.seen.get(&client)?;
+        let &(start, count, _) = self.seen.get(&client)?;
         let age = now.duration_since(start).ok().filter(|age| *age < self.window)?;
         (count >= self.most).then(|| (self.window - age).as_secs().max(1))
     }
@@ -199,17 +200,22 @@ impl<K: Copy + Eq + Hash> Rate<K> {
     pub(crate) fn count(&mut self, client: K, now: SystemTime) {
         if !self.seen.contains_key(&client) && self.seen.len() >= MOST_RATED {
             let window = self.window;
-            self.seen.retain(|_, (start, _)| fresh(*start, now, window));
+            self.seen.retain(|_, (start, ..)| fresh(*start, now, window));
             if self.seen.len() >= MOST_RATED {
-                let oldest = self.seen.iter().min_by_key(|(_, (start, _))| *start).map(|(client, _)| *client);
+                let oldest = self.seen.iter().min_by_key(|(_, (start, ..))| *start).map(|(client, _)| *client);
                 oldest.map(|client| self.seen.remove(&client));
             }
         }
-        let seen = self.seen.entry(client).or_insert((now, 0));
+        let seen = self.seen.entry(client).or_insert((now, 0, false));
         if !fresh(seen.0, now, self.window) {
-            *seen = (now, 0);
+            *seen = (now, 0, false);
         }
         seen.1 = seen.1.saturating_add(1);
+    }
+
+    /// Notes that this client is told it is over. `true` the first time in its window.
+    pub(crate) fn tell(&mut self, client: K) -> bool {
+        self.seen.get_mut(&client).is_some_and(|seen| !std::mem::replace(&mut seen.2, true))
     }
 
     #[cfg(test)]

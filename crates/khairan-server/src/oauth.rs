@@ -28,7 +28,8 @@ use crate::api::{SESSION_COOKIE, kind_of};
 use crate::config::Config;
 use crate::data::Data;
 use crate::http::{Line, Log, Peer};
-use crate::metrics::{Reached, SignInRefused};
+use crate::limits::{self, Allowance, Over, Reached};
+use crate::metrics::SignInRefused;
 use crate::sign_in::{CALLBACK_PATH, Failure, Identity, Provider, Return, Trip, encoded, random, same};
 use waiting::{Codes, Presented, Rate, Trips, client, declared};
 
@@ -38,8 +39,9 @@ const APP: &str = "khairan-app";
 const COOKIE: &str = "__Host-khairan-sign-in";
 /// Longer than any the app makes.
 const LONGEST_STATE: usize = 1024;
-/// Sign-ins a client address may start each minute. A whole office can share one address.
-const STARTS: u32 = 300;
+/// Sign-ins a client address may start each minute. A whole company can share one address, and sign
+/// in again on the same morning, after a restore for one.
+const STARTS: u32 = 3_000;
 /// Codes and tokens this server never made that a client address may present each minute, before the
 /// answer says to wait. What is right is never refused for them.
 const WRONG: u32 = 20;
@@ -98,6 +100,7 @@ struct Server {
     /// Whether the log was told of a forwarded address from somewhere that is no declared proxy.
     told_of_forwarder: AtomicBool,
     groups_administer: bool,
+    refreshes: Allowance,
     lifetime: Duration,
     waiting: Mutex<Waiting>,
 }
@@ -133,6 +136,7 @@ pub fn router(config: &Config, provider: Provider, data: Data, log: Log, clock: 
         told_of_forwarder: AtomicBool::new(false),
         groups_administer: config.admin_group.is_some(),
         lifetime: Duration::from_secs(u64::from(config.sign_in_days) * 24 * 3600),
+        refreshes: limits::refreshes(),
         waiting: Mutex::new(Waiting {
             trips: Trips::default(),
             codes: Codes::default(),
@@ -245,9 +249,7 @@ async fn authorize(
     let now = (server.clock)();
     let (trip, cookie) = match begin(&server, from, now).await {
         Ok(started) => started,
-        Err(NotStarted::Later(wait)) => {
-            return limited("sign_in_starts", page(&server.company, &headers, StatusCode::TOO_MANY_REQUESTS), wait);
-        }
+        Err(NotStarted::Later(over)) => return over.on(page(&server.company, &headers, StatusCode::TOO_MANY_REQUESTS)),
         Err(NotStarted::Failed) => return back("temporarily_unavailable"),
     };
     let app = Asked { redirect_uri: redirect_uri.to_owned(), state: state.to_owned(), challenge: challenge.to_owned() };
@@ -256,8 +258,8 @@ async fn authorize(
 
 /// Why no trip to the provider starts.
 enum NotStarted {
-    /// This address started too many: the seconds to wait.
-    Later(u64),
+    /// This address started too many.
+    Later(Over),
     /// The log says why.
     Failed,
 }
@@ -267,7 +269,8 @@ async fn begin(server: &Server, from: IpAddr, now: SystemTime) -> Result<(Trip, 
     {
         let mut waiting = server.waiting();
         if let Some(wait) = waiting.starts.over(from, now) {
-            return Err(NotStarted::Later(wait));
+            let reached = Reached { first: waiting.starts.tell(from), ..Reached::new("sign_in_starts") };
+            return Err(NotStarted::Later(Over { reached, wait }));
         }
         waiting.starts.count(from, now);
     }
@@ -308,16 +311,9 @@ async fn browser_sign_in(
     let nowhere = |status| page(&server.company, &headers, status);
     match begin(&server, from, now).await {
         Ok((trip, cookie)) => set_out(&server, from, now, trip, cookie, Journey::Browser { to }),
-        Err(NotStarted::Later(wait)) => limited("sign_in_starts", nowhere(StatusCode::TOO_MANY_REQUESTS), wait),
+        Err(NotStarted::Later(over)) => over.on(nowhere(StatusCode::TOO_MANY_REQUESTS)),
         Err(NotStarted::Failed) => nowhere(StatusCode::SERVICE_UNAVAILABLE),
     }
-}
-
-/// [`later`], counted under the limit's name.
-fn limited(limit: &'static str, response: Response, wait: u64) -> Response {
-    let mut response = later(response, wait);
-    response.extensions_mut().insert(Reached(limit));
-    response
 }
 
 /// Counted among the sign-ins that let nobody in.
@@ -468,7 +464,10 @@ async fn token(State(server): State<Arc<Server>>, Extension(peer): Extension<Pee
         Err(Refused::Guess) => {
             let mut waiting = server.waiting();
             match waiting.wrong.over(from, now) {
-                Some(wait) => limited("token_guesses", oauth_error(StatusCode::TOO_MANY_REQUESTS, "temporarily_unavailable"), wait),
+                Some(wait) => {
+                    let reached = Reached { first: waiting.wrong.tell(from), ..Reached::new("token_guesses") };
+                    Over { reached, wait }.on(oauth_error(StatusCode::TOO_MANY_REQUESTS, "temporarily_unavailable"))
+                }
                 None => {
                     waiting.wrong.count(from, now);
                     oauth_error(StatusCode::BAD_REQUEST, "invalid_grant")
@@ -554,8 +553,17 @@ async fn exchange(server: &Arc<Server>, form: &Parameters, now: SystemTime) -> R
 
 async fn refresh(server: &Server, form: &Parameters, now: SystemTime) -> Result<Response, Refused> {
     let Some(token) = form.one("refresh_token").map(str::to_owned) else { return Err(Refused::Request("invalid_request")) };
+    // Only a token this server signed names a device: nobody spends another's share by guessing.
+    let signed = token.clone();
+    let device = server.data.run(move |store| Ok(store.signed_device(&signed))).await.map_err(Refused::Store)?;
+    if let Some(Err(over)) = device.map(|device| server.refreshes.over(device, now)) {
+        return Ok(over.on(oauth_error(StatusCode::TOO_MANY_REQUESTS, "temporarily_unavailable")));
+    }
     match server.data.run(move |store| store.refresh(time(now), &token)).await.map_err(Refused::Store)? {
-        Refresh::Rotated(tokens) => Ok(granted(&tokens)),
+        Refresh::Rotated(tokens) => {
+            server.refreshes.count(tokens.device, now);
+            Ok(granted(&tokens))
+        }
         Refresh::Forged => Err(Refused::Guess),
         Refresh::Refused => Err(Refused::Dead),
         Refresh::AccountClosed { server_id, person_id } => Ok(answer(
@@ -597,11 +605,6 @@ fn granted(tokens: &Tokens) -> Response {
     let body = json!({ "access_token": tokens.access_token, "token_type": "Bearer", "expires_in": ACCESS_LIFETIME.as_secs(),
                        "refresh_token": tokens.refresh_token, "device_id": tokens.device.to_string() });
     answer(StatusCode::OK, &body)
-}
-
-fn later(mut response: Response, seconds: u64) -> Response {
-    response.headers_mut().insert(header::RETRY_AFTER, seconds.into());
-    response
 }
 
 fn see_other(location: String) -> Response {

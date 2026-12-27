@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 
 use crate::audit::{Action, Record};
 use crate::value::{Time, hex, random};
-use crate::{Actor, Error, Id, Interface, SignIn, Store, Tx};
+use crate::{Actor, Error, Id, Interface, MOST_SIGNED_IN, SignIn, Store, Tx};
 
 /// Without a request for this long, a session ends: a computer left open is not one signed in for
 /// the day. The identity provider usually signs the person in again without a question.
@@ -66,6 +66,19 @@ impl Store {
                     params![session, person, token_hash(&token), now, now.plus(SESSION_LIFETIME)],
                 )?;
                 tx.record(&Record::by(Action::SignedIn, &web(person, session)))?;
+                let past = tx
+                    .db
+                    .prepare(
+                        "DELETE FROM session WHERE id IN (SELECT id FROM session WHERE person_id = ?1 AND id <> ?2
+                                                          ORDER BY last_seen_at DESC, rowid DESC LIMIT -1 OFFSET ?3)
+                         RETURNING id",
+                    )?
+                    .query_map(params![person, session, MOST_SIGNED_IN - 1], |r| r.get(0))?
+                    .collect::<Result<Vec<Id>, _>>()?;
+                for ended in past {
+                    let by = Record::by(Action::SignedOut, &web(person, session));
+                    tx.record(&Record { session: Some(ended), ..by })?;
+                }
                 Ok(Opened { person, session, token })
             })
         })

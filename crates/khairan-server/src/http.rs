@@ -32,6 +32,7 @@ use tokio::time::{Sleep, sleep, timeout};
 use tokio_rustls::TlsAcceptor;
 
 use crate::config::Policy;
+use crate::limits::Reached;
 use crate::pages::Page;
 
 /// Nothing of a browser's powers is used: this application never records.
@@ -60,6 +61,8 @@ pub struct Info {
     pub policy: Policy,
     /// `false` when `access.project_creators` names who may create a project.
     pub everyone_creates_projects: bool,
+    /// `version.old_after_days`.
+    pub old_after_days: Option<u32>,
 }
 
 /// The bounds on what a client may send and on how long it may take.
@@ -183,6 +186,13 @@ async fn guarded(State(guard): State<Guard>, request: Request, next: Next) -> Re
         line = line.said("fault", what);
     }
     guard.metrics.request(route.as_ref(), &response, started.elapsed());
+    if let Some(&Reached { limit, first: true, by }) = response.extensions().get() {
+        let said = Line::warn("limit_reached").word("limit", limit);
+        (guard.log)(match by {
+            Some((who, id)) => said.id(who, id),
+            None => said,
+        });
+    }
     (guard.log)(line);
     response
 }

@@ -437,6 +437,8 @@ issuer and subject, so a later version can add one without changing what is stor
   keys. The provider usually signs the person in again without a question.
 - A closed account's session stops at the next request. The person sees their sessions beside their
   devices and can end each; an administrator who revokes a person's devices ends their sessions too.
+- A person stays signed in on 20 browsers and 20 computers at most. A sign-in past it is not refused:
+  the one not seen for the longest is signed out, with its event.
 - **Two doors that do not open each other.** `/api/v1` is the app's: `Authorization: Bearer`, no
   cookie is ever read. `/web/api` is internal, for the server's own pages and free to change: the
   session cookie, no `Authorization` is ever read. A layer over each prefix sees to it, for paths
@@ -653,14 +655,14 @@ server (Q19): a meeting is never shared with named people only.
 
 | | Bound |
 |---|---|
-| Unfinished sign-ins | 10 minutes; 512 for an address, 4,096 in all |
+| Unfinished sign-ins | 10 minutes; 2,048 for an address, 8,192 in all |
 | Codes | 1 minute; 5 for a person, 1,024 in all |
-| Sign-ins started, per client address | 300 a minute |
+| Sign-ins started, per client address | 3,000 a minute |
 | Codes and tokens this server never made, per client address | 20 a minute |
 
 A client address is an IPv4 address or an IPv6 /64, the forwarded one only from `proxy_addresses`; a
 refusal is `429` with `Retry-After`. The limits are sized for a whole office behind one gateway that
-signs in on the same morning.
+signs in on the same morning. The other limits, none of which counts an address, are in section 12.
 
 **A right code or token is never refused because of what others presented**: 256 random bits and a
 signature cannot be guessed, so the last limit is only there against the load. What is presented is
@@ -670,9 +672,9 @@ ended, was replaced or was revoked is not a guess and is not counted. Refusing o
 and takes no write lock on the database (a few microseconds), except the one time a replaced token
 revokes its device.
 
-When all 4,096 places are taken, the oldest trip of the network (/24, /48) that holds the most goes,
+When all 8,192 places are taken, the oldest trip of the network (/24, /48) that holds the most goes,
 so whoever floods from a few networks pushes out their own. Residual: a flood from many networks,
-each holding less than an office does, pushes out that office's oldest sign-ins (about twenty
+each holding less than an office does, pushes out that office's oldest sign-ins (about forty
 networks against 200 under way, thousands against a single person).
 
 A request that carries `X-Forwarded-For` from an address that is not in `proxy_addresses` is said
@@ -1102,6 +1104,56 @@ HTTP/1.1 only, TLS 1.2 and 1.3 with `aws-lc-rs`. Before a handler runs:
 | Connections | 512, the next ones wait |
 | Requests in progress when stopping | 10 s |
 
+#### What one person, or one address, may ask (#48)
+
+**No limit counts a client address, but two of the sign-in**: behind a gateway or a proxy a whole
+company comes from one. Those two, and the address a proxy forwards, are in section 5. A test plays
+2,000 people starting their computers at nine from one address, one after the other, and none is
+refused (`tests/company.rs`).
+
+| Limit (`limit` in the log and the metrics) | What it counts |
+|---|---|
+| `changes` | 120 a minute for a person: every request that is not a `GET` or a `HEAD`, through either door |
+| `projects_created` | 50 a day for a person |
+| `people_search` | 30 a minute and 200 a day for a person |
+| `token_refresh` | 10 rotations a minute for a device. A token that opens nothing is not counted |
+| `sync_interval` | 1 manifest a minute for a device |
+| `files` | 5,000 files asked for in 10 minutes for a device, `HEAD` included |
+| `sign_in_starts`, `token_guesses` | The two of section 5, for an address |
+
+Past a limit the answer is `429` with `Retry-After`, and the log has one `limit_reached` line for the
+window, with the person or the device and never an address. The counts are in memory, 10,000 keys at
+most for each limit: past it the oldest is forgotten, which lets somebody start again and refuses
+nobody.
+
+| Route | Rate, beyond `changes` | Other bounds |
+|---|---|---|
+| `GET /api/v1/server`, `/healthz`, the pages' files | none | answered from memory |
+| `GET /readyz` | none | looks at the store once a second at most |
+| `GET /oauth/authorize`, `/sign-in` | `sign_in_starts` | the waiting sign-ins of section 5; `state` 1,024 characters |
+| `GET /oauth/callback` | none | a waiting sign-in and its cookie; the codes of section 5 |
+| `POST /oauth/token` | `token_guesses`, `token_refresh` | 20 computers for a person |
+| `POST /oauth/revoke` | none (and not in `changes`) | writes only for a signed token of a computer signed in |
+| `GET /api/v1/me`, `/api/v1/projects`, `/api/v1/team-settings` | none | a token |
+| `POST /api/v1/projects`, `POST /web/api/projects` | `projects_created` | who may create one |
+| `PUT`, `DELETE /api/v1/subscriptions/{id}` | none | a manifest of 500 projects and 50,000 meetings at most |
+| `DELETE /api/v1/meetings/{entry}` | none | |
+| `GET /api/v1/meetings/{entry}/file` | `files` | 32 MB a file, sent in pieces of 64 KiB |
+| `GET /api/v1/sync` | `sync_interval` | 16 MB |
+| `GET /web/api/…`: `me`, `sessions`, `projects`, a project, its history (50 events a page), `admin/…` | none | a session; `admin/…` for administrators |
+| `GET /web/api/people` | `people_search` | three characters, twenty answers, a project one manages |
+| every other method under `/web/api/…` | none | a session and its CSRF token |
+| `GET /metrics` | none | its own listener |
+| The upload (#43) | to come | its own body limit and time, how many at once, and a rate for a person |
+
+Every route also has the bounds of the table above: size, time and connections. Calls to the store
+wait for one of 64 places, so work does not pile up behind a slow disk.
+
+Residuals. The server counts no connections for an address: one machine can hold the 512, which only
+a proxy or a firewall in front can stop, and a slow reader keeps one as long as it takes a little
+every 30 seconds. A request with a token or a cookie that opens nothing costs a read of the database,
+as often as it comes. Reads by a signed-in person have no rate beyond those above.
+
 `GET /healthz` answers `ok`, for the operator. The log has one line per request: method, route
 pattern, status and duration, nothing the client wrote (section 9). A refusal made before a request is read
 (unreadable or too long headers) is the HTTP library's bare `400` or `431`, without the headers the
@@ -1126,16 +1178,20 @@ ready-made clients.
   and `SSL_CERT_DIR` change that place). A container image made from nothing has none: it needs
   them mounted, or `ca_file`.
 
-### Knowing that a fix exists (Proposal)
+### Knowing that a fix exists
 
 The server never calls the project (G9), so nothing can tell an administrator that it is out of date
 (#97).
 
 - The operator watches two public channels, named in `SECURITY.md`: the releases of this repository and
   its security advisories. The project sends nothing.
-- The server knows only itself: `version` on the command line and the administration tab give the
-  version and its build date. Past an age the operator sets, the tab says "this version was built on
-  <date>: check whether there is a newer one", from the build date alone.
+- The server knows only itself: `version` on the command line, and `GET /web/api/admin/server` for
+  administrators, give the version and the date of its sources. That route also says whether they are
+  older than `version.old_after_days`, unset by default, from the date alone. The administration page
+  does not show it yet.
+- The date is `SOURCE_DATE_EPOCH` when the builder sets it, else the commit's, never the clock: the
+  same sources give the same binary. A build with neither says that it has no date, and is never
+  called old.
 - The release notes say plainly when a version fixes a vulnerability.
 
 ### Reusing the app's file reader
@@ -1182,7 +1238,7 @@ Before any first release this section is reviewed again with the implemented cod
 | Anyone on the network | Signs in as someone else, steals a session | OIDC with PKCE and `state`/`nonce` checks; no passwords; short access tokens; rotating refresh tokens with reuse detection; secure cookies; CSRF tokens; sign-in rate limits |
 | Another site the person visits while signed in | Acts in their name | `SameSite=Lax`; a change needs the CSRF token, which another origin cannot read, and `Sec-Fetch-Site` or `Origin` saying us; `GET` changes nothing; no CORS |
 | A page on another port or subdomain of the company, which can set cookies | Plants a session, or acts with the person's | `__Host-` cookie, which a subdomain cannot set; `same-site` and foreign origins refused. Residual: cookies do not separate ports, so a hostile service on **the same host name** can replace the session with its own author's, and see what it is sent with the cookie. Give the server a host name of its own |
-| A colleague | Guesses ids, or lists the directory letter by letter | Random ids, and the same answer for a project one may not see as for none; the directory searched only for a project one manages, with the bounds of section 6. Residual: whoever may create a project manages one, and can gather names a few hundred a day |
+| A colleague, or whoever holds their session | Guesses ids, lists the directory letter by letter, or writes without end | Random ids, and the same answer for a project one may not see as for none; the directory searched only for a project one manages, with the bounds of section 6. Changes and new projects are counted for a person (section 12). Residual: whoever may create a project manages one, and 200 searches of twenty answers can gather a few thousand names a day |
 | An owner removed while their page is open | Goes on managing | Every request asks the database again: nothing of a right is kept in the session |
 | An administrator who wants to read a project unseen | Joins, reads, leaves | The member list marks them; the history keeps the grant and the removal as long as the log is kept. Residual: an administrator can also remove the owners, who then see nothing of it; the whole log, exported, still says it |
 | An employee | Reads a project they are not a member of (guessing ids, other interfaces) | One authorization function on every path (API, sync, files, web, search, MCP, AI); random ids; tests per interface; search and AI retrieval filtered before ranking, not after |
@@ -1203,7 +1259,7 @@ Before any first release this section is reviewed again with the implemented cod
 | Meeting text | Prompt injection into the company's AI or an MCP client | Meeting text passed as data with clear boundaries; the AI has no tools and no write access; answers are text only; retrieval limited to the asker's rights, so an injected instruction cannot widen what the AI sees |
 | The web interface | Cross-site scripting from meeting text | Rendering escapes text; Markdown rendered with an allowlist sanitizer; strict Content Security Policy; no third-party scripts |
 | A compromised device | Uses its tokens | The person or an administrator revokes the device; refresh tokens have a maximum lifetime |
-| Anyone | Floods the server | Rate limits per person and per address on sign-in, upload and sync; size limits before reading bodies |
+| Anyone | Floods the server | Size and time limits before anything is read; rates for a person, a device and, at sign-in only, an address (section 12). Residual: connections held from one machine, and reads with a credential that opens nothing |
 | The Khairan project, or anyone pretending to be it | Receives data, pushes code or configuration | The server never calls any project host (G9): no update check, no telemetry, no remote configuration. Updates are installed by the operator |
 | The supply chain | A dependency or base image is compromised | Few dependencies, each justified (`AGENTS.md`); lock files; advisory checks in CI; npm packages used at build time only, installed without install scripts; no base image (`FROM scratch`); reproducible builds and signed releases before a first release |
 | A misconfigured identity provider | Anyone in a large directory can sign in | Optional allowed groups; the administrator view shows who signed in |

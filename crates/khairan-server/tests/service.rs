@@ -22,6 +22,7 @@ const ORIGIN: &str = "https://khairan.orbis.example";
 fn info() -> Info {
     Info {
         everyone_creates_projects: true,
+        old_after_days: None,
         server_id: "6b1f0c9e-2f4a-4c55-9a51-0a9d7e3b4c21".to_owned(),
         name: "Orbis".to_owned(),
         public_url: ORIGIN.to_owned(),

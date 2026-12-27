@@ -1118,7 +1118,8 @@ async fn a_download_that_waits_holds_up_nobody_and_one_that_is_cut_shows_it() {
     // Somebody without the role is told so, not that downloads are running.
     assert_eq!(code(&ada.download(&ada.form(), &OUR_FORM).await), (403, "forbidden".to_owned()));
     // No third one, and it leaves no trace of a download.
-    assert_eq!(code(&zoe.download(&zoe.form(), &OUR_FORM).await), (429, "rate_limited".to_owned()));
+    assert!(retry_after(&zoe.download(&zoe.form(), &OUR_FORM).await) <= 60);
+    assert_eq!(told(&world, "audit_download").len(), 1);
     assert_eq!(zoe.actions("/web/api/admin/log?kind=log").await, ["audit_exported", "audit_exported"]);
 
     // Retention passes what was not sent yet: the download ends, and not as a whole one does.
@@ -1131,4 +1132,106 @@ async fn a_download_that_waits_holds_up_nobody_and_one_that_is_cut_shows_it() {
     let (lines, whole) = unchunked(body);
     assert!(!whole, "a cut download ended as a whole one");
     assert!(!lines.lines().last().unwrap().contains("\"audit_exported\""));
+}
+
+fn told(world: &World, limit: &str) -> Vec<String> {
+    let said = format!(r#""event":"limit_reached","limit":"{limit}""#);
+    world.lines.lock().unwrap().iter().filter(|line| line.contains(&said)).cloned().collect()
+}
+
+fn retry_after(answer: &Answer) -> u64 {
+    assert_eq!(code(answer), (429, "rate_limited".to_owned()), "{}", answer.body);
+    answer.header("retry-after").unwrap().parse().unwrap()
+}
+
+#[tokio::test]
+async fn a_person_makes_so_many_changes_a_minute() {
+    let world = world().await;
+    let ada = world.browser("s-ada", "Ada", &["staff"]).await;
+    let bob = world.browser("s-bob", "Bob", &["staff"]).await;
+    let project = format!("/web/api/projects/{}", ada.project("Tamarin API").await);
+    // The creation was the first.
+    for n in 1..120 {
+        assert_eq!(ada.send("PATCH", &project, json!({ "name": format!("Tamarin {n}") })).await.status, 204, "{n}");
+    }
+    for _ in 0..3 {
+        assert!(retry_after(&ada.send("PATCH", &project, json!({ "name": "Sifaka" })).await) <= 60);
+    }
+    let said = told(&world, "changes");
+    assert!(said.len() == 1 && said[0].contains(&format!(r#""person":"{}""#, ada.id)), "{said:?}");
+    // Reading is not a change, and somebody else is not held back.
+    assert_eq!(ada.get(&project).await.status, 200);
+    bob.project("Sifaka").await;
+    world.pass(60);
+    assert_eq!(ada.send("PATCH", &project, json!({ "name": "Sifaka" })).await.status, 204);
+}
+
+#[tokio::test]
+async fn a_person_creates_so_many_projects_a_day() {
+    let world = world().await;
+    let ada = world.browser("s-ada", "Ada", &["staff"]).await;
+    for n in 0..50 {
+        ada.project(&format!("Projet {n}")).await;
+    }
+    let limited = ada.post("/web/api/projects", json!({ "name": "Encore" })).await;
+    assert!(retry_after(&limited) > 3600);
+    assert_eq!(told(&world, "projects_created").len(), 1);
+    world.pass(24 * 3600);
+    let ada = world.browser("s-ada", "Ada", &["staff"]).await;
+    ada.project("Encore").await;
+}
+
+/// Past the limit of the searches, the log says so once.
+#[tokio::test]
+async fn a_limit_reached_is_said_once_in_the_log() {
+    let world = world().await;
+    let (ada, .., project) = people(&world).await;
+    for _ in 0..35 {
+        ada.get(&format!("/web/api/people?project={project}&q=bob")).await;
+    }
+    assert_eq!(told(&world, "people_search").len(), 1);
+}
+
+#[tokio::test]
+async fn a_download_of_the_log_counts_as_a_change_of_the_person() {
+    let world = world().await;
+    let zoe = world.browser("s-zoe", "Zoe", &["khairan-admins"]).await;
+    let project = format!("/web/api/projects/{}", zoe.project("Tamarin API").await);
+    for n in 1..119 {
+        assert_eq!(zoe.send("PATCH", &project, json!({ "name": format!("Tamarin {n}") })).await.status, 204, "{n}");
+    }
+    assert_eq!(zoe.download(&zoe.form(), &OUR_FORM).await.status, 200);
+    retry_after(&zoe.send("PATCH", &project, json!({ "name": "Sifaka" })).await);
+    retry_after(&zoe.download(&zoe.form(), &OUR_FORM).await);
+}
+
+/// The build date comes with the binary, never from the clock: how old it is needs no outbound
+/// call (#97).
+#[tokio::test]
+async fn an_administrator_sees_the_version_and_whether_it_is_older_than_was_set() {
+    let server = |days| async move {
+        let access = match days {
+            Some(days) => format!("admin_group = \"khairan-admins\"\n[version]\nold_after_days = {days}").leak(),
+            None => "admin_group = \"khairan-admins\"",
+        };
+        world_with(Setup { access, ..USUAL }).await
+    };
+    for (days, years_later, old) in [(Some(180), 0, false), (Some(180), 10, true), (None, 10, false)] {
+        let world = server(days).await;
+        // The provider of the tests lives at `NOW`, after every build.
+        world.pass(years_later * 365 * 24 * 3600);
+        let zoe = world.browser("s-zoe", "Zoe", &["khairan-admins"]).await;
+        let shown = zoe.get("/web/api/admin/server").await;
+        assert_eq!(shown.status, 200, "{}", shown.body);
+        let shown = shown.json();
+        assert_eq!(shown["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(shown["built_at"], khairan_server::version::built_at().unwrap().rfc3339());
+        assert_eq!(shown["old_after_days"], serde_json::json!(days));
+        if years_later > 0 {
+            assert_eq!(shown["older_than_set"], old, "{days:?}");
+        }
+    }
+    let world = world().await;
+    let ada = world.browser("s-ada", "Ada", &["staff"]).await;
+    assert_ne!(ada.get("/web/api/admin/server").await.status, 200);
 }
