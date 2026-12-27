@@ -68,7 +68,7 @@ const NOT_YET: &[&str] = &[
 ];
 
 /// Codes that `api.rs` maps for the pages only.
-const PAGES_ONLY: &[&str] = &["has_owner"];
+const PAGES_ONLY: &[&str] = &["account_open", "erased", "has_owner"];
 
 const MINUTES: &[u8] = b"made-up minutes of the made-up company";
 const TEAM_SETTINGS: &str = include_str!("team-settings.toml");
@@ -589,10 +589,10 @@ async fn the_sync(fixtures: &mut Fixtures) {
     let subscribed = move |store: &Store| {
         let project = Id::parse(&project).unwrap();
         store.transaction(Time::now(), |tx| tx.authorize(&actor, project, Right::Read)?.subscribe())?;
-        // Another computer of hers: a device asks once a minute.
-        Ok(sign_in(store, "Cleo"))
+        // Two other computers of hers: a device asks once a minute.
+        Ok([sign_in(store, "Cleo"), sign_in(store, "Cleo")])
     };
-    let second = world.data.run(subscribed).await.unwrap();
+    let [second, third] = world.data.run(subscribed).await.unwrap();
     let person = cleo.id();
     let values = [
         ("access_token", cleo.token.as_str()),
@@ -612,6 +612,24 @@ async fn the_sync(fixtures: &mut Fixtures) {
     let ask = request("GET", "/api/v1/sync").token(&second.token).header("if-none-match", &etag);
     let values = [("access_token", second.token.as_str()), ("manifest_etag", &etag)];
     fixtures.case(world, "sync-not-modified", "Nothing changed: nothing to do.", ask, &values, &[]).await;
+
+    let (zoe, bob) = (administrator(world).await, shared.bob.actor.person);
+    let erased = move |store: &Store| {
+        store.transaction(Time::now(), |tx| tx.administrator(&zoe)?.close_account(bob))?;
+        store.erase_person(Time::now(), &zoe, bob)
+    };
+    world.data.run(erased).await.unwrap();
+    let values = [
+        ("access_token", third.token.as_str()),
+        ("server_id", &shared.server),
+        ("person_id", &person),
+        ("project_id", &shared.project),
+        ("entry_id", &shared.entry),
+        ("share_id", &shared.share),
+    ];
+    let about = "Who shared the meeting left, and the company had their name erased.";
+    let ask = request("GET", "/api/v1/sync").token(&third.token);
+    fixtures.case(world, "sync-former-member", about, ask, &values, &learn).await;
 }
 
 async fn the_team_settings(fixtures: &mut Fixtures) {

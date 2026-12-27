@@ -1,0 +1,43 @@
+{
+  "about": "Who shared the meeting left, and the company had their name erased.",
+  "answer": {
+    "body": {
+      "min_interval_s": 1800,
+      "person_id": "{person_id}",
+      "projects": [
+        {
+          "id": "{project_id}",
+          "meetings": [
+            {
+              "etag": "sha256:9a9377e53af43e51331bbc777a391ec69ff3b3a96f3604141e9eef1abff127fd",
+              "exported_at": "2026-12-11T14:40:00Z",
+              "id": "{entry_id}",
+              "same_as": [],
+              "share_id": "{share_id}",
+              "shared_by": null,
+              "sharer_left": true,
+              "transcript": false
+            }
+          ],
+          "name": "Tamarin API",
+          "role": "reader",
+          "template_etag": null
+        }
+      ],
+      "server_id": "{server_id}",
+      "team_settings_etag": "sha256:8434cac429578213a46800b94704ec01737cec956fca70febbe60c901e0c094a"
+    },
+    "headers": {
+      "content-type": "application/json",
+      "etag": "{manifest_etag}"
+    },
+    "status": 200
+  },
+  "request": {
+    "headers": {
+      "authorization": "Bearer {access_token}"
+    },
+    "method": "GET",
+    "path": "/api/v1/sync"
+  }
+}
