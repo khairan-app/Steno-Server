@@ -310,6 +310,22 @@ is let go, as after a withdrawal: otherwise a share of the same bytes could name
 it is removed. A crash between the commit and the last file leaves unused files, which the next start
 removes.
 
+**The pages of the audit log** (section 9), over **a million events** on the same machine, what is
+looked for being few and among the oldest:
+
+| | |
+|---|---|
+| A page, whatever its filter | 0.07 to 0.9 ms |
+| A page of one person's events, with the write of the request | 5 to 16 ms, nearly all of it the commit |
+| Verifying the chain | 1.0 s; reads meanwhile take 14 ms at the 99th percentile, 17 ms at worst |
+| Downloading the whole log | 1.6 s without HTTP; reads meanwhile take 12 ms at the 99th percentile, 16 ms at worst |
+
+A page holds the writing connection; verifying and downloading use the read-only one. The pages have
+four indexes of their own, and they cost: the database of that million events is 510 MB with them and
+257 MB without, and writing it a thousand events to a commit takes 110 s rather than 22 s, so about
+90 µs an event. A read of a file commits on its own, which takes milliseconds: what the indexes add
+to it was not measured apart.
+
 ### Data model (Proposal)
 
 | Entity | Fields (main ones) |
@@ -791,6 +807,44 @@ the table it reserves, `[company_ai]`; its own policies (transcripts allowed, sy
   membership an administrator granted themselves. A person who already had as high a role there makes no
   event.
 - Exportable as JSON lines, so that a company can send it to its own log system.
+
+### The log in the pages
+
+`/web/api` only: the app's door has no route to the log (`journal.rs` in the store and beside the
+routes).
+
+| Route | Who | What |
+|---|---|---|
+| `GET /web/api/admin/log` | administrator | the log; `from`, `until`, `kind`, `project`, `meeting`, `before` |
+| `GET /web/api/projects/{id}/log` | owner, or administrator | what it says about one project; `from`, `until`, `kind`, `meeting`, `before` |
+| `POST /web/api/admin/log/person` | administrator | everything one person did, each page asked written as `person_looked_up` |
+| `GET`, `POST /web/api/admin/log/verification` | administrator | the last verification of the chain; verify now |
+| `POST /web/api/admin/log/export` | administrator | the lines `audit export` writes, whole or for a period, written as `audit_exported` |
+
+- A page is fifty events, the most recent first. `from` and `until` are milliseconds since 1970, the
+  second excluded: the browser says where a day of its time zone begins and ends. `before` is what
+  the page before gave: a time and a number, so that events deleted by retention meanwhile make the
+  next page neither fail nor skip.
+- The kinds are `sign_ins` (and devices), `projects` (and roles), `sharing`, `reading`,
+  `administration` and `log`. Each action has one, in the same list that gives it its name.
+- **Names, never titles.** An event holds ids; the names of people and projects are read when the
+  page is. A meeting is its entry's id, and who shared it as the log says it. To an administrator who
+  is not a member, that id opens nothing: there is no route that gives a meeting for this role.
+- An owner is not told the computers an event names.
+- **Nothing counts or ranks people** (#125): no total per person, no sorting by person, no list of
+  people by what they did.
+- **Verification**: one at a time for the whole server, the daily one included. Who asks while one
+  runs waits for it and gets its answer.
+- **A download** is started by a form, so that the browser writes it to a file as it comes and
+  neither the server nor the page holds it. A form sets no header: the CSRF token is one of its
+  fields, and since the pages send no referrer, which makes a browser say `Origin: null`,
+  `Sec-Fetch-Site: same-origin` is what says where it comes from. A link cannot start one.
+  The log is read a thousand events at a time on the read-only connection, with nothing held between
+  two pieces. It is cut, without the last chunk of its HTTP answer, if retention passes what was not
+  sent, after an hour, or when the client takes nothing for thirty seconds; two run at once at most.
+  **Its last line is always its own `audit_exported` event**, whatever the period, so that a file
+  can be seen to be whole even behind a proxy that hides how the answer ended. A download already
+  started is sent to its end, though the person stops being an administrator meanwhile.
 
 ### The server's own log and metrics
 

@@ -206,6 +206,10 @@ backups too: a meeting withdrawn since is still in them.
 `check` without a folder looks for damage in the live data. `audit verify` checks the audit log's
 chain, and `audit export` prints it as JSON lines, for your own log system.
 
+An administrator also reads, verifies and downloads the log in the pages. A downloaded file is whole
+when its last line holds `"action":"audit_exported"`; otherwise it was cut, and must be downloaded
+again.
+
 ## 6. Update
 
 Back up first.

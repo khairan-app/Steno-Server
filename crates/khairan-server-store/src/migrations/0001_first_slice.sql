@@ -121,6 +121,13 @@ CREATE TABLE audit_event (
 
 -- The index of a project's history is made in db.rs, from the list its query reads.
 
+-- One for each way into the pages of the log (journal.rs), each in the order of a page: by time,
+-- then by number, which every index ends with. Each costs at every event written.
+CREATE INDEX audit_event_action ON audit_event (action, at);
+CREATE INDEX audit_event_project ON audit_event (project, action, at) WHERE project IS NOT NULL;
+CREATE INDEX audit_event_entry ON audit_event (entry, action, at) WHERE entry IS NOT NULL;
+CREATE INDEX audit_event_actor ON audit_event (actor, action, at) WHERE actor IS NOT NULL;
+
 -- Where the chain starts (retention moves it) and where it ends (so that a cut end shows).
 CREATE TABLE audit_head (
     one INTEGER PRIMARY KEY CHECK (one = 1),

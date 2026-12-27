@@ -10,7 +10,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use rusqlite::types::Value;
-use rusqlite::{Connection, OpenFlags, params, params_from_iter};
+use rusqlite::{Connection, OpenFlags, Row, Statement, params, params_from_iter};
 use sha2::{Digest, Sha256};
 
 use crate::value::{Time, hex};
@@ -44,73 +44,105 @@ impl Interface {
     }
 }
 
-/// Everything that can be logged. A closed list.
+/// What a page of the log is asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Action {
-    SignedIn,
-    SignedOut,
-    /// A rotated refresh token came back: its device was revoked.
-    TokenReused,
-    /// An authorization code came a second time: what the first use gave was revoked.
-    CodeReused,
-    DeviceRevoked,
-    AccountClosed,
-    AccountReopened,
-    AdministratorBootstrapped,
-    AdministratorGrantedByGroup,
-    AdministratorRemovedByGroup,
-    ProjectCreated,
-    ProjectRenamed,
-    ProjectArchived,
-    ProjectReopened,
-    ProjectDeleted,
-    RoleGranted,
-    RoleChanged,
-    RoleRemoved,
-    MeetingShared,
-    MeetingUpdated,
-    /// The same bytes shared again.
-    MeetingUnchanged,
-    MeetingWithdrawn,
-    /// An owner removed what someone else had shared.
-    MeetingRemoved,
-    FileFetched,
-    EventsDeleted,
-    /// The data directory was filled from a backup.
-    Restored,
+pub enum Kind {
+    /// Sign-ins and devices.
+    SignIns,
+    /// Projects and roles.
+    Projects,
+    /// Meetings shared, withdrawn or removed.
+    Sharing,
+    /// Meetings read.
+    Reading,
+    /// Accounts and the administrator role.
+    Administration,
+    /// What happens to the log itself.
+    Log,
 }
 
-impl Action {
-    fn name(self) -> &'static str {
+impl Kind {
+    pub const ALL: [Self; 6] = [Self::SignIns, Self::Projects, Self::Sharing, Self::Reading, Self::Administration, Self::Log];
+
+    pub fn name(self) -> &'static str {
         match self {
-            Self::SignedIn => "signed_in",
-            Self::SignedOut => "signed_out",
-            Self::TokenReused => "token_reused",
-            Self::CodeReused => "code_reused",
-            Self::DeviceRevoked => "device_revoked",
-            Self::AccountClosed => "account_closed",
-            Self::AccountReopened => "account_reopened",
-            Self::AdministratorBootstrapped => "administrator_bootstrapped",
-            Self::AdministratorGrantedByGroup => "administrator_granted_by_group",
-            Self::AdministratorRemovedByGroup => "administrator_removed_by_group",
-            Self::ProjectCreated => "project_created",
-            Self::ProjectRenamed => "project_renamed",
-            Self::ProjectArchived => "project_archived",
-            Self::ProjectReopened => "project_reopened",
-            Self::ProjectDeleted => "project_deleted",
-            Self::RoleGranted => "role_granted",
-            Self::RoleChanged => "role_changed",
-            Self::RoleRemoved => "role_removed",
-            Self::MeetingShared => "meeting_shared",
-            Self::MeetingUpdated => "meeting_updated",
-            Self::MeetingUnchanged => "meeting_unchanged",
-            Self::MeetingWithdrawn => "meeting_withdrawn",
-            Self::MeetingRemoved => "meeting_removed",
-            Self::FileFetched => "file_fetched",
-            Self::EventsDeleted => "events_deleted",
-            Self::Restored => "restored",
+            Self::SignIns => "sign_ins",
+            Self::Projects => "projects",
+            Self::Sharing => "sharing",
+            Self::Reading => "reading",
+            Self::Administration => "administration",
+            Self::Log => "log",
         }
     }
+
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.name() == name)
+    }
+}
+
+/// Everything that can be logged: a closed list, each with the name it is written under and the
+/// kind a page finds it by. The list, the names and the kinds are one, so none can be forgotten.
+macro_rules! actions {
+    ($($(#[$said:meta])* $action:ident $name:literal $kind:ident,)*) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub(crate) enum Action {
+            $($(#[$said])* $action,)*
+        }
+
+        impl Action {
+            pub(crate) const ALL: &[Self] = &[$(Self::$action,)*];
+
+            pub(crate) fn name(self) -> &'static str {
+                match self {
+                    $(Self::$action => $name,)*
+                }
+            }
+
+            pub(crate) fn kind(self) -> Kind {
+                match self {
+                    $(Self::$action => Kind::$kind,)*
+                }
+            }
+        }
+    };
+}
+
+actions! {
+    SignedIn "signed_in" SignIns,
+    SignedOut "signed_out" SignIns,
+    /// A rotated refresh token came back: its device was revoked.
+    TokenReused "token_reused" SignIns,
+    /// An authorization code came a second time: what the first use gave was revoked.
+    CodeReused "code_reused" SignIns,
+    DeviceRevoked "device_revoked" SignIns,
+    AccountClosed "account_closed" Administration,
+    AccountReopened "account_reopened" Administration,
+    AdministratorBootstrapped "administrator_bootstrapped" Administration,
+    AdministratorGrantedByGroup "administrator_granted_by_group" Administration,
+    AdministratorRemovedByGroup "administrator_removed_by_group" Administration,
+    ProjectCreated "project_created" Projects,
+    ProjectRenamed "project_renamed" Projects,
+    ProjectArchived "project_archived" Projects,
+    ProjectReopened "project_reopened" Projects,
+    ProjectDeleted "project_deleted" Projects,
+    RoleGranted "role_granted" Projects,
+    RoleChanged "role_changed" Projects,
+    RoleRemoved "role_removed" Projects,
+    MeetingShared "meeting_shared" Sharing,
+    MeetingUpdated "meeting_updated" Sharing,
+    /// The same bytes shared again.
+    MeetingUnchanged "meeting_unchanged" Sharing,
+    MeetingWithdrawn "meeting_withdrawn" Sharing,
+    /// An owner removed what someone else had shared.
+    MeetingRemoved "meeting_removed" Sharing,
+    FileFetched "file_fetched" Reading,
+    EventsDeleted "events_deleted" Log,
+    /// The data directory was filled from a backup.
+    Restored "restored" Log,
+    /// An administrator asked for everything one person did, for an account thought compromised.
+    PersonLookedUp "person_looked_up" Log,
+    /// An administrator downloaded the log.
+    AuditExported "audit_exported" Log,
 }
 
 /// What happened, before it gets its number and hash. It can hold ids and members of closed lists:
@@ -298,39 +330,91 @@ fn reader(database: &Path) -> Result<Connection, Error> {
     Ok(db)
 }
 
+/// The names of the columns, as an export writes them.
+fn export_names(statement: &Statement<'_>) -> Vec<String> {
+    statement.column_names().map(|n| if n == "at" || n == "backup_at" { format!("{n}_ms") } else { n.into() }).collect()
+}
+
+/// One event as a line of JSON, its newline included.
+fn line(names: &[String], row: &Row<'_>) -> Result<String, Error> {
+    let mut line = String::from("{");
+    for (i, name) in names.iter().enumerate() {
+        let value: Value = row.get(i)?;
+        if value == Value::Null {
+            continue;
+        }
+        if line.len() > 1 {
+            line.push(',');
+        }
+        json_string(&mut line, name);
+        line.push(':');
+        match value {
+            Value::Integer(n) => line.push_str(&n.to_string()),
+            Value::Text(text) => json_string(&mut line, &text),
+            Value::Blob(blob) => json_string(&mut line, &hex(&blob)),
+            Value::Real(_) | Value::Null => return Err(Error::Corrupt("audit event")),
+        }
+    }
+    line.push_str("}\n");
+    Ok(line)
+}
+
 /// Writes the log as JSON lines, one event per line, oldest first, one event in memory at a
 /// time. The caller is the operator, or an administrator.
 pub(crate) fn export(database: &Path, out: &mut impl Write) -> Result<u64, Error> {
     let db = reader(database)?;
     let mut statement = db.prepare(&select(""))?;
-    let names: Vec<String> =
-        statement.column_names().map(|n| if n == "at" || n == "backup_at" { format!("{n}_ms") } else { n.into() }).collect();
+    let names = export_names(&statement);
     let mut rows = statement.query([])?;
     let mut events = 0;
     while let Some(row) = rows.next()? {
-        let mut line = String::from("{");
-        for (i, name) in names.iter().enumerate() {
-            let value: Value = row.get(i)?;
-            if value == Value::Null {
-                continue;
-            }
-            if line.len() > 1 {
-                line.push(',');
-            }
-            json_string(&mut line, name);
-            line.push(':');
-            match value {
-                Value::Integer(n) => line.push_str(&n.to_string()),
-                Value::Text(text) => json_string(&mut line, &text),
-                Value::Blob(blob) => json_string(&mut line, &hex(&blob)),
-                Value::Real(_) | Value::Null => return Err(Error::Corrupt("audit event")),
-            }
-        }
-        line.push_str("}\n");
-        out.write_all(line.as_bytes())?;
+        out.write_all(line(&names, row)?.as_bytes())?;
         events += 1;
     }
     Ok(events)
+}
+
+/// How many events one piece of a download looks at.
+pub(crate) const PIECE: i64 = 1000;
+
+/// A download of the log that was allowed and written in it: what it still has to send. Only
+/// [`crate::Administration::export`] makes one.
+#[derive(Debug)]
+pub struct Export {
+    /// The last event sent.
+    pub(crate) after: i64,
+    /// The last one to send: the event of the download itself.
+    pub(crate) upto: i64,
+    pub(crate) from: Time,
+    pub(crate) until: Time,
+}
+
+/// The next piece of a download, `None` when it is whole. It holds no transaction between two
+/// pieces: a slow client keeps nothing of the database. Retention deleting what was not sent yet
+/// is an error, so that the download is cut rather than short.
+pub(crate) fn export_piece(database: &Path, export: &mut Export) -> Result<Option<String>, Error> {
+    let db = reader(database)?;
+    let snapshot = db.unchecked_transaction()?;
+    let start: i64 = snapshot.query_row("SELECT start_seq FROM audit_head", [], |r| r.get(0))?;
+    let mut piece = String::new();
+    // A period may leave many pieces empty.
+    while piece.is_empty() {
+        if export.after >= export.upto {
+            return Ok(None);
+        }
+        if export.after < start {
+            return Err(Error::Conflict);
+        }
+        let end = export.after.saturating_add(PIECE).min(export.upto);
+        let mut statement = snapshot.prepare(&select("WHERE seq > ?1 AND seq <= ?2 AND (at >= ?3 AND at < ?4 OR seq = ?5)"))?;
+        let names = export_names(&statement);
+        let mut rows = statement.query(params![export.after, end, export.from, export.until, export.upto])?;
+        while let Some(row) = rows.next()? {
+            piece.push_str(&line(&names, row)?);
+        }
+        export.after = end;
+    }
+    Ok(Some(piece))
 }
 
 /// Walks the whole chain and compares its end with the one that was kept.
