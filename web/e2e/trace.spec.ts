@@ -239,6 +239,23 @@ test('a meeting gone meanwhile is said to be, and its line goes', async ({ page 
   await expect(page.getByRole('alert')).toHaveCount(0);
 });
 
+test('a meeting whose reading failed is read again, and may then be withdrawn', async ({ page }) => {
+  await signIn(page, 'lea', '/account');
+  await sharedList(page).click();
+  let fails = true;
+  const refusal = { status: 429, headers: { 'Retry-After': '1' }, json: { error: { code: 'rate_limited', message: '' } } };
+  await page.route(/\/web\/api\/me\/meetings\/[0-9a-f-]+$/, (route) => (fails ? route.fulfill(refusal) : route.continue()));
+  await lines(page).first().getByRole('button', { name: /^Qui l’a reçue : / }).click();
+  const shared = region(page, 'Ce que vous avez partagé');
+  await expect(shared.getByRole('alert')).toHaveCount(1);
+  await expect(withdrawButtons(page)).toHaveCount(0);
+  fails = false;
+  await shared.getByRole('button', { name: 'Réessayer' }).click();
+  await expect(withdrawButtons(page)).toHaveCount(1);
+  await expect(shared.getByRole('alert')).toHaveCount(0);
+  await expect(sharedHeading(page)).toBeFocused();
+});
+
 test('the last line read is withdrawn and there are more: they are read', async ({ page }) => {
   // A first page of one line, as a list of more than fifty would have its fifty.
   await page.route('**/web/api/me/meetings', async (route) => {

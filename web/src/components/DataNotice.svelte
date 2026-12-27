@@ -34,7 +34,7 @@
     {t('Ce journal est gardé un an, sauf si votre entreprise a réglé une autre durée.')}
   </p>
   <p>
-    {t('Une réunion que vous avez partagée se retire depuis l’application Khairan, ou dans « Mon compte » tant que vous lisez son projet ; les propriétaires du projet peuvent aussi la retirer.')}
+    {t('Une réunion que vous avez partagée se retire depuis l’application Khairan, ou dans « Mon compte » tant que vous avez accès à son projet ; les propriétaires du projet peuvent aussi la retirer.')}
     {t('Une fois votre compte fermé, un administrateur peut retirer tout ce que vous avez partagé, et effacer du serveur votre nom et votre adresse.')}
     {t('À la synchronisation suivante, l’application de chacun supprime alors sa copie, mais pas sur un ordinateur qui ne se connecte plus au serveur, ni dans un fichier déjà exporté.')}
   </p>

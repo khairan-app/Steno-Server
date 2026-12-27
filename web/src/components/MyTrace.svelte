@@ -77,6 +77,7 @@
   async function show(meeting: string | null) {
     open = meeting;
     opened = null;
+    failure = null;
     if (meeting === null && meetings === null) await load();
     await tick();
     heading?.focus();
@@ -234,7 +235,7 @@
       <button type="button" class="btn more" disabled={busy} onclick={more}>{t('Voir la suite')}</button>
     {/if}
   {/if}
-  {#if failure && failure.kind !== 'signed-out'}<Problem {failure} retry={() => load(meetings ? next : null)} />{/if}
+  {#if failure && failure.kind !== 'signed-out'}<Problem {failure} retry={() => (open === null ? load(meetings ? next : null) : show(open))} />{/if}
 </section>
 
 {#if asked}
