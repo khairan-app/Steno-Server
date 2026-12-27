@@ -148,7 +148,11 @@ fn address(person: &Person) -> String {
 
 fn list_people(config: &Config) -> Result<(), String> {
     for person in operator(config)?.people().map_err(|e| format!("cannot list the people: {e}"))? {
-        let role = if person.administrator { "administrator" } else { "member" };
+        let role = match (person.administrator, person.by_group) {
+            (false, _) => "member",
+            (true, false) => "administrator",
+            (true, true) => "administrator (by group)",
+        };
         let account = if person.closed { "closed" } else { "open" };
         print(format_args!("{}  {role}  {account}  {}  {}", person.id, shown(&person.name), address(&person)))?;
     }

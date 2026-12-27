@@ -49,6 +49,7 @@ pub(crate) fn sign_in(store: &Store, subject: &str) -> (Id, Tokens) {
         name: subject,
         email: Some("someone@orbis.example"),
         device_name: "Khairan (Linux)",
+        administrator_by_group: None,
     };
     store.sign_in(at(0), &who, WEEK).unwrap()
 }

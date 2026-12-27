@@ -274,14 +274,20 @@ async fn a_discovery_document_that_points_to_another_host_is_refused_with_the_ke
     let world = world().await;
     let port = world.fake.issuer.rsplit(':').next().unwrap().to_owned();
     let elsewhere = format!("https://{KEYS_HOST}:{port}");
+    // Each a few seconds after the last, past what a failure is kept.
+    let mut now = NOW;
+    let mut later = || {
+        now += 6;
+        now
+    };
     for member in ["authorization_endpoint", "token_endpoint", "jwks_uri"] {
         world.fake.behave(|b| b.discovery_changes = json!({ member: format!("{elsewhere}/keys") }));
-        let log = refused(world.sign_in().await, "identity_provider.other_hosts");
+        let log = refused(world.trip(later(), |_| {}).await, "identity_provider.other_hosts");
         assert!(log.contains(&format!("{KEYS_HOST}:{port}")), "{log}");
     }
     for address in [format!("http://{HOST}:{port}/keys"), "nonsense".to_owned()] {
         world.fake.behave(|b| b.discovery_changes = json!({ "jwks_uri": address }));
-        refused(world.sign_in().await, "https");
+        refused(world.trip(later(), |_| {}).await, "https");
     }
     assert_eq!(world.fake.seen(|s| (s.key_reads, s.token_requests)), (0, 0));
 }
@@ -308,10 +314,36 @@ async fn a_redirect_too_much_or_too_slow_is_given_up_on() {
         world.fake.behave(|b| b.discovery = mode);
         let log = refused(world.sign_in().await, about);
         assert!(log.contains(HOST), "{log}");
-        // A failure is not kept: the next sign-in asks again.
+        // A failure is kept a few seconds only, counted from when the reading ended.
         world.fake.behave(|b| b.discovery = Discovery::Right);
-        world.sign_in().await.unwrap();
+        world.fake.behave(|b| b.claim_changes = json!({ "iat": NOW + 10, "exp": NOW + 300 }));
+        world.trip(NOW + 10, |_| {}).await.unwrap();
     }
+}
+
+/// Otherwise every person, and every stranger, who asks to sign in would send it one more request.
+#[tokio::test]
+async fn a_provider_that_is_down_is_not_asked_by_each_sign_in() {
+    let world = world().await;
+    world.fake.behave(|b| b.discovery = Discovery::Down);
+    let begin = |now| world.server.begin(at(now));
+    let (first, second, third) = tokio::join!(begin(NOW), begin(NOW), begin(NOW));
+    assert!(first.is_err() && second.is_err() && third.is_err());
+    assert!(begin(NOW + 4).await.is_err());
+    assert_eq!(world.fake.seen(|s| s.discovery_reads), 1);
+    assert!(begin(NOW + 6).await.is_err());
+    assert_eq!(world.fake.seen(|s| s.discovery_reads), 2);
+}
+
+/// The failure counts from when it happened, not from when the slow reading started.
+#[tokio::test]
+async fn a_provider_that_hangs_is_left_alone_after_it_was_given_up_on() {
+    let world = world().await;
+    world.fake.behave(|b| b.discovery = Discovery::NeverEnds);
+    assert!(world.server.begin(at(NOW)).await.is_err());
+    // The reading took the client's two seconds: this is four seconds after it ended.
+    assert!(world.server.begin(at(NOW + 6)).await.is_err());
+    assert_eq!(world.fake.seen(|s| s.discovery_reads), 1);
 }
 
 #[tokio::test]

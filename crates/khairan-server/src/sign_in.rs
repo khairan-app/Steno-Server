@@ -6,7 +6,7 @@
 
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use aws_lc_rs::constant_time::verify_slices_are_equal;
 use aws_lc_rs::digest::{SHA256, digest};
@@ -27,6 +27,8 @@ pub const CALLBACK_PATH: &str = "/oauth/callback";
 const KEPT: Duration = Duration::from_secs(3600);
 /// The least time between two readings asked for by an unknown key.
 const BETWEEN_READINGS: Duration = Duration::from_secs(60);
+/// How long a reading that failed is answered from memory.
+const FAILURE_KEPT: Duration = Duration::from_secs(5);
 /// How far the provider's clock and this one may differ, in seconds.
 const TOLERANCE: u64 = 60;
 const MOST_GROUPS: usize = 1000;
@@ -159,6 +161,7 @@ struct Cache {
     known: Option<Arc<Known>>,
     /// The last reading asked for by an unknown key.
     asked_again: Option<SystemTime>,
+    failed: Option<(SystemTime, String)>,
 }
 
 /// The configured identity provider. Nothing is read from it until somebody signs in.
@@ -172,6 +175,8 @@ pub struct Provider {
     admin_group: Option<String>,
     outbound: Outbound,
     cache: Mutex<Cache>,
+    /// Held while the provider is read, so that those who arrive meanwhile wait for the answer.
+    reading: tokio::sync::Mutex<()>,
 }
 
 impl fmt::Debug for Provider {
@@ -194,6 +199,7 @@ impl Provider {
             admin_group: config.admin_group.clone(),
             outbound,
             cache: Mutex::default(),
+            reading: tokio::sync::Mutex::default(),
         }
     }
 
@@ -241,15 +247,42 @@ impl Provider {
     }
 
     async fn known(&self, now: SystemTime) -> Result<Arc<Known>, Failure> {
-        let kept = self.cache().known.clone();
-        match kept.filter(|known| now.duration_since(known.read_at).is_ok_and(|age| age < KEPT)) {
+        match self.kept(now) {
             Some(known) => Ok(known),
-            None => self.read(now).await,
+            None => self.read(now, None).await,
         }
     }
 
-    /// Reads the discovery document and the keys. A failure is not kept.
-    async fn read(&self, now: SystemTime) -> Result<Arc<Known>, Failure> {
+    fn kept(&self, now: SystemTime) -> Option<Arc<Known>> {
+        let kept = self.cache().known.clone();
+        kept.filter(|known| now.duration_since(known.read_at).is_ok_and(|age| age < KEPT))
+    }
+
+    /// Reads the provider again, unless somebody just did: `stale` is what the caller found wanting.
+    /// A failure is kept a few seconds, or every sign-in would ask a provider that is down.
+    async fn read(&self, now: SystemTime, stale: Option<&Arc<Known>>) -> Result<Arc<Known>, Failure> {
+        let _turn = self.reading.lock().await;
+        if let Some(known) = self.kept(now).filter(|known| !stale.is_some_and(|stale| Arc::ptr_eq(stale, known))) {
+            return Ok(known);
+        }
+        if let Some((at, why)) = &self.cache().failed
+            // Whoever waited for that very reading asked before it failed: no reading lasts a minute.
+            && now.duration_since(*at).map_or_else(|before| before.duration() < BETWEEN_READINGS, |age| age < FAILURE_KEPT)
+        {
+            return Err(failure(why.clone()));
+        }
+        let started = Instant::now();
+        let read = self.fetch(now).await.map(Arc::new);
+        let mut cache = self.cache();
+        match &read {
+            Ok(known) => (cache.known, cache.failed) = (Some(known.clone()), None),
+            Err(why) => cache.failed = Some((now + started.elapsed(), why.0.clone())),
+        }
+        read
+    }
+
+    /// The discovery document and the keys.
+    async fn fetch(&self, now: SystemTime) -> Result<Known, Failure> {
         let well_known = format!("{}/.well-known/openid-configuration", self.issuer.trim_end_matches('/'));
         let document = self.json(&well_known).await?;
         if document["issuer"].as_str() != Some(self.issuer.as_str()) {
@@ -274,9 +307,7 @@ impl Provider {
         // A key of a kind this server does not know does not hide the others.
         let keys = keys.iter().take(100).filter_map(|key| serde_json::from_value(key.clone()).ok()).collect();
 
-        let known = Arc::new(Known { read_at: now, authorization_endpoint, token_endpoint, secret_in_form, groups_scope, keys });
-        self.cache().known = Some(known.clone());
-        Ok(known)
+        Ok(Known { read_at: now, authorization_endpoint, token_endpoint, secret_in_form, groups_scope, keys })
     }
 
     async fn json(&self, url: &str) -> Result<Value, Failure> {
@@ -327,7 +358,7 @@ impl Provider {
             header.ok_or_else(|| failure("the identity token cannot be read, or is signed with an algorithm that is not accepted"))?;
         let kid = header.kid.as_deref();
         if signing_key(&known.keys, kid).is_none() && self.may_read_again(&known, now) {
-            known = self.read(now).await?;
+            known = self.read(now, Some(&known)).await?;
         }
         let key = signing_key(&known.keys, kid)
             .ok_or_else(|| failure("the identity token is signed with a key the provider does not publish"))?;
@@ -439,14 +470,14 @@ fn signing_key<'a>(keys: &'a [Jwk], kid: Option<&str>) -> Option<&'a Jwk> {
 }
 
 /// 256 bits from the system's random source.
-fn random() -> Result<String, Failure> {
+pub(crate) fn random() -> Result<String, Failure> {
     let mut bytes = [0; 32];
     aws_lc_rs::rand::fill(&mut bytes).map_err(|_error| failure("the system gave no random bytes"))?;
     Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
 
 /// Compared in a time that does not depend on where they differ.
-fn same(theirs: &str, ours: &str) -> bool {
+pub(crate) fn same(theirs: &str, ours: &str) -> bool {
     verify_slices_are_equal(theirs.as_bytes(), ours.as_bytes()).is_ok()
 }
 
@@ -456,7 +487,7 @@ fn error_code(error: &str) -> &str {
     if code { error } else { "with no readable error code" }
 }
 
-fn encoded(text: &str) -> String {
+pub(crate) fn encoded(text: &str) -> String {
     let mut encoded = String::with_capacity(text.len());
     for byte in text.bytes() {
         if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {

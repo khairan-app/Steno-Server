@@ -102,6 +102,9 @@ pub struct SignIn<'a> {
     pub name: &'a str,
     pub email: Option<&'a str>,
     pub device_name: &'a str,
+    /// Whether the person is in the group whose members administer the server. `None` when no such
+    /// group is configured: the sign-in then leaves the role as it is.
+    pub administrator_by_group: Option<bool>,
 }
 
 /// Names stay out: what is printed may end up in a log.
@@ -213,6 +216,9 @@ impl Store {
                         id
                     }
                 };
+                if let Some(member) = who.administrator_by_group {
+                    tx.follow_admin_group(person, member)?;
+                }
                 let device = Id::random()?;
                 tx.db.execute(
                     "INSERT INTO device (id, person_id, name, created_at, last_seen_at) VALUES (?1, ?2, ?3, ?4, ?4)",

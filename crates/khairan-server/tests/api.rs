@@ -35,7 +35,14 @@ impl Person {
 /// A signs in on one more computer.
 fn sign_in(store: &Store, subject: &str) -> Person {
     let name = format!("{subject} Orbis");
-    let who = SignIn { issuer: "https://login.orbis.example", subject, name: &name, email: None, device_name: "Khairan (Linux)" };
+    let who = SignIn {
+        issuer: "https://login.orbis.example",
+        subject,
+        name: &name,
+        email: None,
+        device_name: "Khairan (Linux)",
+        administrator_by_group: None,
+    };
     let (_, tokens) = store.sign_in(Time::now(), &who, Duration::from_secs(3600)).unwrap();
     let actor = store.authenticate(Time::now(), &tokens.access_token).unwrap();
     Person { actor, tokens }

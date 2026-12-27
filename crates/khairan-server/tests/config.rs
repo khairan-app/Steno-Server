@@ -412,3 +412,16 @@ fn the_example_file_loads_with_its_commented_keys_too() {
     let problems = load(&path, None).expect_err("TLS files of the example do not exist here");
     assert!(!problems.iter().any(|p| p.contains("not a key")), "{problems:#?}");
 }
+
+/// How long a sign-in lasts is also how long a person removed from the directory can still read.
+#[test]
+fn a_sign_in_lasts_a_week_unless_said_otherwise_and_ninety_days_at_most() {
+    assert_eq!(Site::new().load().unwrap().sign_in_days, 7);
+    let with = |days: &str| Site::new().with("[access]\n", &format!("[access]\nsign_in_days = {days}\n"));
+    for days in [1, 90] {
+        assert_eq!(with(&days.to_string()).load().unwrap().sign_in_days, days);
+    }
+    for bad in ["0", "91", "-1", "1.5", "\"7\""] {
+        with(bad).refused(&["access.sign_in_days"]);
+    }
+}

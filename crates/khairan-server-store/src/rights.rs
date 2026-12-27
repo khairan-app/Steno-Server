@@ -11,7 +11,7 @@
 use rusqlite::{OptionalExtension, params};
 
 use crate::audit::{Action, Record};
-use crate::{Actor, Error, Id, Tx};
+use crate::{Actor, Error, Id, Interface, Tx};
 
 /// A person's role in a project.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -206,8 +206,26 @@ impl<'t> Tx<'t> {
     /// Checks the administrator role. It gives no right on any project.
     pub fn administrator(&'t self, actor: &Actor) -> Result<Administration<'t>, Error> {
         self.check_actor(actor)?;
-        let admin: bool = self.db.query_row("SELECT server_role = 'admin' FROM person WHERE id = ?1", [actor.person], |r| r.get(0))?;
+        let admin: bool = self.db.query_row("SELECT server_role <> 'member' FROM person WHERE id = ?1", [actor.person], |r| r.get(0))?;
         if admin { Ok(Administration { tx: self, actor: *actor }) } else { Err(Error::Forbidden) }
+    }
+
+    /// Gives or takes the administrator role as the group at the identity provider says, and logs
+    /// each change. Who the operator named is not touched.
+    pub(crate) fn follow_admin_group(&self, person: Id, member: bool) -> Result<(), Error> {
+        let (from, to, action) = if member {
+            ("member", "group_admin", Action::AdministratorGrantedByGroup)
+        } else {
+            ("group_admin", "member", Action::AdministratorRemovedByGroup)
+        };
+        self.change(|| {
+            let changed =
+                self.db.execute("UPDATE person SET server_role = ?3 WHERE id = ?1 AND server_role = ?2", params![person, from, to])?;
+            if changed == 1 {
+                self.record(&Record { person: Some(person), ..Record::new(action, Interface::App) })?;
+            }
+            Ok(())
+        })
     }
 }
 

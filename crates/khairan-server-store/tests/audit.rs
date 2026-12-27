@@ -19,6 +19,7 @@ fn five_events(store: &Store) {
             name: "Ada Orbis",
             email: Some("ada@orbis.example"),
             device_name: "Ada's laptop",
+            administrator_by_group: None,
         };
         store.sign_in(at(n * 100 * DAY), &who, WEEK).unwrap();
     }

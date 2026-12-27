@@ -41,6 +41,8 @@ pub struct Person {
     pub name: String,
     pub email: Option<String>,
     pub administrator: bool,
+    /// An administrator because of their group at the identity provider, and only while it says so.
+    pub by_group: bool,
     pub closed: bool,
 }
 
@@ -50,17 +52,28 @@ impl std::fmt::Debug for Person {
         f.debug_struct("Person")
             .field("id", &self.id)
             .field("administrator", &self.administrator)
+            .field("by_group", &self.by_group)
             .field("closed", &self.closed)
             .finish_non_exhaustive()
     }
 }
 
 fn people(db: &Connection, filter: &str, params: impl rusqlite::Params) -> Result<Vec<Person>, Error> {
-    let sql = format!("SELECT id, name, email, server_role = 'admin', closed_at IS NOT NULL FROM person {filter} ORDER BY name, id");
+    let sql = format!(
+        "SELECT id, name, email, server_role <> 'member', server_role = 'group_admin', closed_at IS NOT NULL
+         FROM person {filter} ORDER BY name, id"
+    );
     let people = db
         .prepare(&sql)?
         .query_map(params, |r| {
-            Ok(Person { id: r.get(0)?, name: r.get(1)?, email: r.get(2)?, administrator: r.get(3)?, closed: r.get(4)? })
+            Ok(Person {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                email: r.get(2)?,
+                administrator: r.get(3)?,
+                by_group: r.get(4)?,
+                closed: r.get(5)?,
+            })
         })?
         .collect::<Result<_, _>>()?;
     Ok(people)
@@ -100,7 +113,7 @@ impl Operator {
         let mut db = self.connect()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let exists: bool =
-            tx.query_row("SELECT EXISTS (SELECT 1 FROM person WHERE server_role = 'admin' AND closed_at IS NULL)", [], |r| r.get(0))?;
+            tx.query_row("SELECT EXISTS (SELECT 1 FROM person WHERE server_role <> 'member' AND closed_at IS NULL)", [], |r| r.get(0))?;
         if exists {
             return Err(Error::Conflict);
         }

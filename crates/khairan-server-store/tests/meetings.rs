@@ -267,6 +267,7 @@ fn no_name_is_printed() {
         name: "Ada Orbis",
         email: Some("ada@orbis.example"),
         device_name: "laptop",
+        administrator_by_group: None,
     };
     assert!(!format!("{who:?}").contains("orbis"));
 }
