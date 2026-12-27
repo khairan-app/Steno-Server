@@ -368,11 +368,15 @@ looked for being few and among the oldest:
 | A page of one person's events, with the write of the request | 5 to 16 ms, nearly all of it the commit |
 | Verifying the chain | 1.0 s; reads meanwhile take 14 ms at the 99th percentile, 17 ms at worst |
 | Downloading the whole log | 1.6 s without HTTP; reads meanwhile take 12 ms at the 99th percentile, 16 ms at worst |
+| A page of one's own part, for somebody with 50,000 events of their own and 1,000 about them | 2 ms (#117) |
+| A page of the 2,000 meetings one shared, and who received one that is read a lot | under 1 ms |
+| Downloading those 51,000 events | 1.9 s without HTTP; reads meanwhile take 32 ms at the 99th percentile, 38 ms at worst, on a machine that was busy with other things |
 
 A page holds the writing connection; verifying and downloading use the read-only one. The pages have
 four indexes of their own, and they cost: the database of that million events is 510 MB with them and
 257 MB without, and writing it a thousand events to a commit takes 110 s rather than 22 s, so about
-90 µs an event. A read of a file commits on its own, which takes milliseconds: what the indexes add
+90 µs an event. A fifth, on the person an event is about, holds only the events that have one: writing
+readings takes the same with it and without. A read of a file commits on its own, which takes milliseconds: what the indexes add
 to it was not measured apart.
 
 ### Data model (Proposal)
@@ -959,11 +963,21 @@ upload.
   later tampering visible.
 - **Decided** (Q15): readable by administrators, and by project owners for their project; **no IP
   address** in it; kept **one year** by default, a length the operator can change.
-- **Each person sees their own part** (**decided on 2026-12-27**, #117, to build), under their account: the events
-  about them, which they can download, and, for each meeting they shared, who received or read it, when and
-  through what. By name, since the owners of the project already read it so, and without a count. A meeting
-  they can no longer read shows as its id. The notice in the pages says that who shared a meeting sees who
-  read it.
+- **Each person sees their own part** (**decided on 2026-12-27**, #117), under « Mon compte », each part read
+  when it is opened:
+  - **what the log says of them**: the events they did and those about them, the most recent first, an
+    event once when both are them. That an administrator asked for everything they did
+    (`person_looked_up`) is one of them, and says who asked. They download the same as JSON lines,
+    without `prev` nor `hash`, which say nothing without the lines between;
+  - **who received what they shared**: their meetings that are on the server, by project, and for each
+    one what the log says of it: who received it, when and through what. By name, since the owners of
+    the project already read it so, **without a count, and nothing about who did not receive it** (#125).
+    It stays theirs once they left the project or withdrew the meeting, which their log then leads to.
+    Who may ask is the sharer the meeting names, or, once it is gone, the one the log says shared or
+    lost it; anybody else gets the answer of a meeting that does not exist. A withdrawn meeting whose
+    events retention deleted is nobody's any more.
+
+  Reading or downloading one's own part writes no event.
 - **What it is for** (**decided on 2026-12-27**, #125): security, and answering « who read this ». It is not a
   way to follow what employees do: nothing in the server adds up, ranks or compares people.
   **Proposal** for its page (#75): it starts from a project, a meeting or a security event. Asking for
@@ -1014,6 +1028,10 @@ routes).
 | `POST /web/api/admin/log/person` | administrator | everything one person did, each page asked written as `person_looked_up` |
 | `GET`, `POST /web/api/admin/log/verification` | administrator | the last verification of the chain; verify now |
 | `POST /web/api/admin/log/export` | administrator | the lines `audit export` writes, whole or for a period, written as `audit_exported` |
+| `GET /web/api/me/log` | oneself | what the log says of the session's person; `before` |
+| `GET /web/api/me/log/export` | oneself | the same, whole, as JSON lines |
+| `GET /web/api/me/meetings` | oneself | the meetings they shared that are on the server; `before` |
+| `GET /web/api/me/meetings/{id}/log` | who shared it | what the log says of one of them; `before` |
 
 - A page is fifty events, the most recent first. `from` and `until` are milliseconds since 1970, the
   second excluded: the browser says where a day of its time zone begins and ends. `before` is what
@@ -1024,7 +1042,16 @@ routes).
 - **Names, never titles.** An event holds ids; the names of people and projects are read when the
   page is. A meeting is its entry's id, and who shared it as the log says it. To an administrator who
   is not a member, that id opens nothing: there is no route that gives a meeting for this role.
-- An owner is not told the computers an event names.
+- An owner is not told the computers an event names, nor is a person in their own part.
+- **In one's own part, a name is what the person may read now**: a project they are no member of, and a
+  group that gives no role in a project of theirs, show as the start of their id, so that a later new
+  name is not told to them. People are named. A meeting has no title anywhere.
+- **One's own download** is a `GET`, since it changes nothing and writes nothing, started by a form so
+  that the browser writes the file. Another site's page starts none (`Sec-Fetch-Site`). One runs for a
+  person and four at once, apart from the administrator's two, so that no one person keeps the log from
+  being downloaded. It is read like the administrator's, the most recent event first, cut if retention
+  deletes events meanwhile or after an hour, and refused to a browser with a `303` to
+  `/account?download=…`. A file is whole when the HTTP answer came to its end.
 - **Nothing counts or ranks people** (#125): no total per person, no sorting by person, no list of
   people by what they did.
 - **Verification**: one at a time for the whole server, the daily one included. Who asks while one

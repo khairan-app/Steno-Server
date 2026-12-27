@@ -2,6 +2,7 @@
   import AccessList from '../components/AccessList.svelte';
   import DataNotice from '../components/DataNotice.svelte';
   import Dialog from '../components/Dialog.svelte';
+  import MyTrace from '../components/MyTrace.svelte';
   import Problem from '../components/Problem.svelte';
   import { t } from '../from-app/i18n.svelte';
   import { change } from '../lib/api';
@@ -98,6 +99,8 @@
   <h2 id="access">{t('Les projets que vous lisez, et pourquoi')}</h2>
   <AccessList path="/web/api/me/access" self />
 </section>
+
+<MyTrace />
 
 <DataNotice />
 

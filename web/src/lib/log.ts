@@ -92,6 +92,22 @@ function policy(by: string, { policy, policy_was, policy_now }: LogEvent): strin
   }
 }
 
+/** What an event came through. */
+export function through(via: string): string {
+  switch (via) {
+    case 'app':
+      return t('Par l’application');
+    case 'web':
+      return t('Par ces pages');
+    case 'mcp':
+      return t('Par un assistant IA (MCP)');
+    case 'ai':
+      return t('Par l’IA de l’entreprise');
+    default:
+      return t('Sur la machine du serveur');
+  }
+}
+
 /** One event, as a sentence. */
 export function sentence(event: LogEvent): string {
   const by = event.by ? called(event.by) : event.interface === 'admin' ? t('L’opérateur') : t('Le serveur');
@@ -186,8 +202,10 @@ export function dayBounds(from: string, until: string): { from?: string; until?:
 }
 
 /** Why the server sent a refused download of the log back to the pages (`?download=…`). */
-export function refusedDownload(search: string): string | null {
+export function refusedDownload(search: string, own = false): string | null {
   const why = new URLSearchParams(search).get('download');
+  if (why === 'busy' && own)
+    return t('Le fichier n’a pas été téléchargé : un de vos téléchargements est déjà en cours, ou plusieurs autres personnes téléchargent le leur. Réessayez dans une minute.');
   if (why === 'busy') return t('Le fichier n’a pas été téléchargé : deux téléchargements du journal sont déjà en cours. Réessayez dans une minute.');
   if (why === 'limit') return t('Le fichier n’a pas été téléchargé : vous avez fait trop de demandes en une minute. Réessayez dans une minute.');
   if (why === 'signed-out') return t('Le fichier n’a pas été téléchargé : votre connexion avait pris fin.');

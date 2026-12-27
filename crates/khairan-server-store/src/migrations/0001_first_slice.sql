@@ -159,6 +159,8 @@ CREATE TABLE shared_meeting (
 ) STRICT;
 CREATE INDEX shared_meeting_project ON shared_meeting (project_id);
 CREATE INDEX shared_meeting_file ON shared_meeting (file_hash);
+-- What one person shared, a page at a time (trace.rs).
+CREATE INDEX shared_meeting_sharer ON shared_meeting (shared_by, project_id, uploaded_at, id);
 
 CREATE TABLE subscription (
     person_id TEXT NOT NULL REFERENCES person (id),
@@ -208,6 +210,7 @@ CREATE INDEX audit_event_action ON audit_event (action, at);
 CREATE INDEX audit_event_project ON audit_event (project, action, at) WHERE project IS NOT NULL;
 CREATE INDEX audit_event_entry ON audit_event (entry, action, at) WHERE entry IS NOT NULL;
 CREATE INDEX audit_event_actor ON audit_event (actor, action, at) WHERE actor IS NOT NULL;
+CREATE INDEX audit_event_person ON audit_event (person, action, at) WHERE person IS NOT NULL;
 
 -- Where the chain starts (retention moves it) and where it ends (so that a cut end shows).
 CREATE TABLE audit_head (

@@ -6,7 +6,7 @@
   import type { Answer } from '../lib/api';
   import { moment } from '../lib/dates';
   import type { Failure } from '../lib/failure';
-  import { called, sentence, short, type LogEvent, type LogPage } from '../lib/log';
+  import { called, sentence, short, through, type LogEvent, type LogPage } from '../lib/log';
   import type { Named } from '../lib/projects';
   import Problem from './Problem.svelte';
 
@@ -15,9 +15,19 @@
     onmeeting,
     onproject,
     onperson,
+    opens,
+    projects = false,
+    via = false,
   }: {
     read: (before: string | null) => Promise<Answer<LogPage>>;
-    onmeeting: (id: string) => void;
+    /** Not given where every event is of one meeting: it is then not named. */
+    onmeeting?: (id: string) => void;
+    /** Which events' meetings lead anywhere: all, unless said. */
+    opens?: (event: LogEvent) => boolean;
+    /** Names the project, where events are of several and there is nowhere to go from it. */
+    projects?: boolean;
+    /** Says what each event came through. */
+    via?: boolean;
     /** Given where events are of several projects: they are then named. */
     onproject?: (project: Named) => void;
     /** Given to an administrator only. */
@@ -67,10 +77,17 @@
             {#if onproject && event.project}
               {@const project = event.project}
               <button type="button" class="link" onclick={() => onproject(project)}>{t('Projet : {name}', { name: called(project) })}</button>
+            {:else if projects && event.project}
+              <span>{t('Projet : {name}', { name: called(event.project) })}</span>
             {/if}
-            {#if event.meeting}
+            {#if via}<span>{through(event.interface)}</span>{/if}
+            {#if event.meeting && onmeeting}
               {@const meeting = event.meeting}
-              <button type="button" class="link" onclick={() => onmeeting(meeting.id)}>{t('Réunion {id}', { id: short(meeting.id) })}</button>
+              {#if !opens || opens(event)}
+                <button type="button" class="link" onclick={() => onmeeting(meeting.id)}>{t('Réunion {id}', { id: short(meeting.id) })}</button>
+              {:else}
+                <span>{t('Réunion {id}', { id: short(meeting.id) })}</span>
+              {/if}
               {#if meeting.shared_by}<span>{t('partagée par {name}', { name: called(meeting.shared_by) })}</span>{/if}
             {/if}
             {#if onperson && event.by}

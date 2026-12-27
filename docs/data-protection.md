@@ -24,7 +24,7 @@ host, or with a backup, can read all of it**, meetings included: encrypting the 
 | Projects and roles | A project's name, who created it and when; who has which role, given by whom and when, and until when if it was given an end; who subscribed to it | Its members; administrators | Until removed, or until the end it was given | Removing the person from the project; its end; deleting the project |
 | Groups of the directory | Only those an administrator chose: the value the provider sends and a name; who of those who signed in is in each; their roles on projects. **Nothing of a person's other groups** | Administrators see the groups; a project's owners and members see a group that has a role there, and who of it is known | A membership until the provider says otherwise at a sign-in or when asked again | Leaving the group at the provider; an administrator taking the group off the list |
 | Shared meetings | The file the app sent: summary, decisions, actions, and the transcript only when its sender ticked it. So the names and words of the people in the meeting, **members or not, of Orbis or not**. Beside it: who shared it, into which project, when the meeting started and ended | The members of the project. **An administrator who is not a member does not** | Until removed: nothing deletes one by itself | The person who shared it, or an owner of the project, removes it in the app; or the project is deleted |
-| Audit log | See [below](#the-audit-log) | Administrators; a project's owners for their project | One year unless Orbis sets otherwise | With age only |
+| Audit log | See [below](#the-audit-log) | Administrators; a project's owners for their project; each person for what they did and what is about them; who shared a meeting for that meeting | One year unless Orbis sets otherwise | With age only |
 | The server's own log lines | Route names, counts, durations, statuses; the id of a person or of a computer when they go past a limit (one line a window). No name, address of a person, title or token. A visitor's IP address is held in memory to limit sign-in attempts and is not written | Whoever reads the host's logs | As the host keeps them: the server keeps no file | By the host's log rotation |
 | Backups | A copy of the database and the shared files at a date, without sign-ins | Whoever can read the backup | Until Orbis deletes it | Delete the folder |
 | Exports | What `khairan-server export-all` wrote: every shared meeting, and `export.json` with the projects, the names and addresses of their members and of who shared each meeting, their roles and whether their account is closed. The audit log says that an export was made, not where it went | Whoever can read the folder: no sign-in protects it | Until Orbis deletes it | Delete the folder |
@@ -59,6 +59,10 @@ when a page is read.
   day at least). Older events are deleted every day.
 - **Administrators** read and download all of it. **A project's owners** read what concerns their
   project: who received which meeting, among it.
+- **Each person** reads and downloads, under « Mon compte », what they did and what the log says about
+  them, an administrator's request for it included. A project or group they no longer see is not named.
+- **Whoever shared a meeting** sees who received it, when and through what, by name, also after they
+  left the project or withdrew it. Not a count, and nothing about who did not receive it.
 - **Nothing counts, ranks or compares people.** It is there for security and to answer who read a
   meeting. A downloaded file can be turned into anything outside the server: that is Orbis's
   responsibility.
@@ -77,7 +81,8 @@ under « Mon compte »; it does not replace what Orbis has to tell them.
 |---|---|
 | The person's record | The « Personnes » page of the administration, or `khairan-server admin list` |
 | Their projects and roles, and why they have them | « Projets lisibles » on their line of « Personnes »; the person sees the same under « Mon compte » |
-| What they did | The « Journal » page, « Ses actions » on their line. The request is logged |
+| What they did, and what is about them | The person reads and downloads it under « Mon compte ». An administrator can ask for what they did on the « Journal » page, « Ses actions » on their line: that request is logged |
+| Who received what they shared | Under « Mon compte », for the person |
 | Every event that names them, done by them or about them | `khairan-server audit export`, or the download on the « Journal » page: search the file for their id |
 | Their devices and browsers | Only they see the list, under « Mon compte » |
 

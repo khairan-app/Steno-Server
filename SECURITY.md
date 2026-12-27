@@ -78,7 +78,8 @@ and this section completed, before any first release. In short:
   interface), with ids only and no IP address. Its events are chained by hashes, which shows a
   change, a removal or a cut end, but not a log rewritten whole by someone with access to the host:
   export it to your own log system if that matters.
-  Administrators read it, and a project's owners what it says of their project. What one person did
+  Administrators read it, and a project's owners what it says of their project. Each person reads
+  what they did and what is about them, and who received what they shared. What somebody else did
   can be asked for by an administrator only, and the request is itself in the log; nothing counts or
   ranks people. Reading in the log that a meeting exists gives no way to its content.
 - The server's own log holds ids, rule names, counts, durations and statuses, never a title, a name,

@@ -249,7 +249,7 @@ const EVENTS: usize = 1_000_000;
 fn long_log(world: &World, without_indexes: bool) -> (Duration, Actor, Id, Id) {
     if without_indexes {
         let drop = "DROP INDEX audit_event_action; DROP INDEX audit_event_project;
-                    DROP INDEX audit_event_entry; DROP INDEX audit_event_actor;";
+                    DROP INDEX audit_event_entry; DROP INDEX audit_event_actor; DROP INDEX audit_event_person;";
         world.store.db.lock().unwrap().execute_batch(drop).unwrap();
     }
     let rare = world.people[1];
@@ -285,7 +285,7 @@ fn how_long_a_page_of_a_log_of_a_million_events_takes() {
     for without_indexes in [true, false] {
         let world = world(10);
         let (wrote, ..) = long_log(&world, without_indexes);
-        let which = if without_indexes { "without the four indexes" } else { "with them" };
+        let which = if without_indexes { "without the five indexes" } else { "with them" };
         println!("writing {EVENTS} events {which}: {wrote:?}, database {} MB", size(&world) / 1_000_000);
     }
 
@@ -355,6 +355,73 @@ fn how_long_a_page_of_a_log_of_a_million_events_takes() {
         let (median, p99, longest) = (at(&latencies, 50), at(&latencies, 99), at(&latencies, 100));
         println!("{what}: {took:?}, {} reads meanwhile: median {median:?}, p99 {p99:?}, longest {longest:?}", latencies.len());
     }
+}
+
+/// « Ma trace » (#117) of somebody who did 50,000 of the [`EVENTS`] and about whom 1,000 others
+/// are, and of the one who shared every meeting.
+#[test]
+#[ignore = "a measure, run by hand in a release build"]
+fn how_long_ones_own_part_of_a_log_of_a_million_events_takes() {
+    let world = world(10);
+    let (busy, quiet) = (world.people[1], world.people[0]);
+    for batch in 0..EVENTS / 1000 {
+        let now = Time::from_millis(1_800_000_000_000 + i64::try_from(batch).unwrap() * 31_536_000);
+        world
+            .store
+            .transaction(now, |tx| {
+                for n in 0..999 {
+                    let who = if n % 20 == 0 { busy } else { world.people[2 + n % (PEOPLE - 2)] };
+                    let record = Record::by(Action::FileFetched, &who);
+                    tx.record(&Record { project: Some(world.project), entry: Some(world.entries[n]), ..record })?;
+                }
+                let record = Record::by(Action::RoleChanged, &world.owner);
+                tx.record(&Record { project: Some(world.project), person: Some(busy.person), ..record })
+            })
+            .unwrap();
+    }
+    let time = |label: &str, work: &dyn Fn(&Tx<'_>) -> Result<usize, Error>| {
+        let mut taken: Vec<(Duration, usize)> = (0..20)
+            .map(|_| {
+                let start = Instant::now();
+                let found = world.store.transaction(Time::now(), work).unwrap();
+                (start.elapsed(), found)
+            })
+            .collect();
+        taken.sort_unstable();
+        println!("{label}: {} rows, median {:?}, longest {:?}", taken[0].1, taken[10].0, taken[19].0);
+    };
+    let old = Cursor { at: Time::from_millis(1_800_000_100_000), seq: i64::MAX };
+    time("my log, the first page", &|tx| Ok(tx.own_log(&busy, None)?.events.len()));
+    time("my log, a page a year back", &|tx| Ok(tx.own_log(&busy, Some(old))?.events.len()));
+    time("my log, somebody who did nothing", &|tx| Ok(tx.own_log(&quiet, None)?.events.len()));
+    time("what I shared, a page of 2,000 meetings", &|tx| Ok(tx.shared_by_me(&world.owner, None)?.meetings.len()));
+    time("who received a meeting read a lot", &|tx| Ok(tx.shared_log(&world.owner, world.entries[0], None)?.events.len()));
+
+    let stop = AtomicBool::new(false);
+    let (took, events, latencies) = thread::scope(|scope| {
+        let reader = scope.spawn(|| {
+            let mut latencies = Vec::new();
+            while !stop.load(Ordering::Relaxed) {
+                latencies.push(read(&world, &world.people[0], world.entries[0]).0);
+            }
+            latencies.sort_unstable();
+            latencies
+        });
+        let start = Instant::now();
+        let mut export = world.store.transaction(Time::now(), |tx| tx.own_export(&busy)).unwrap();
+        let mut events = 0;
+        while let Some(piece) = world.store.own_piece(Time::now(), &mut export).unwrap() {
+            events += piece.len();
+        }
+        let took = start.elapsed();
+        stop.store(true, Ordering::Relaxed);
+        (took, events, reader.join().unwrap())
+    });
+    let (median, p99, longest) = (at(&latencies, 50), at(&latencies, 99), at(&latencies, 100));
+    println!(
+        "my download: {events} events in {took:?}, {} reads meanwhile: median {median:?}, p99 {p99:?}, longest {longest:?}",
+        latencies.len()
+    );
 }
 
 /// A group of 5,000 people, all subscribed, is given a role in a project, then loses it; and one

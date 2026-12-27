@@ -2,7 +2,8 @@
 //! only, as the log holds them, with the names read now.
 //!
 //! An administrator reads it, and an owner what is about their project: as everywhere, each is a
-//! method of an [`Administration`] or of a [`Proof`]. **Nothing here counts, ranks or compares
+//! method of an [`Administration`] or of a [`Proof`]. What each person reads of their own part is in
+//! `trace.rs`. **Nothing here counts, ranks or compares
 //! people** (#125), and what one person did is asked for in one way only,
 //! [`Administration::look_up`], which writes in the log that it was asked.
 //!
@@ -14,7 +15,7 @@ use std::cmp::Reverse;
 use std::collections::HashMap;
 
 use rusqlite::types::Value;
-use rusqlite::{OptionalExtension, params, params_from_iter};
+use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 
 use crate::audit::{Action, Export, Kind, Record};
 use crate::members::Named;
@@ -99,11 +100,16 @@ pub struct Log {
 }
 
 /// The index a page goes through, and what it is asked for with.
-enum Through {
+pub(crate) enum Through {
     All,
     Project(Id),
-    Meeting { entry: Id, project: Option<Id> },
+    Meeting {
+        entry: Id,
+        project: Option<Id>,
+    },
     Actor(Id),
+    /// The events about a person, whoever did them.
+    Person(Id),
 }
 
 const COLUMNS: &str = "seq, at, action, interface, as_administrator, actor, person, role, project, entry, device, \
@@ -126,6 +132,7 @@ fn walk(through: &Through, action: Action, wanted: &Wanted) -> (String, Vec<Valu
             ("audit_event_entry", wheres, values)
         }
         Through::Actor(person) => ("audit_event_actor", vec!["actor = ?".to_owned()], vec![text(person)]),
+        Through::Person(person) => ("audit_event_person", vec!["person = ?".to_owned()], vec![text(person)]),
     };
     wheres.push("action = ?".to_owned());
     values.push(Value::Text(action.name().into()));
@@ -143,13 +150,15 @@ fn walk(through: &Through, action: Action, wanted: &Wanted) -> (String, Vec<Valu
     (sql, values)
 }
 
-impl Tx<'_> {
-    fn log(&self, through: &Through, wanted: &Wanted) -> Result<Log, Error> {
-        let mut events = Vec::new();
+/// The newest `page` events that any of these ways finds, an event two of them find once, with ids
+/// only.
+pub(crate) fn newest(db: &Connection, ways: &[Through], wanted: &Wanted, page: usize) -> Result<Log, Error> {
+    let mut events = Vec::new();
+    for through in ways {
         for &action in Action::ALL.iter().filter(|a| wanted.kind.is_none_or(|kind| a.kind() == kind)) {
             let (sql, mut values) = walk(through, action, wanted);
-            values.push(Value::Integer(i64::try_from(LOG_PAGE + 1).unwrap_or(i64::MAX)));
-            let mut statement = self.db.prepare(&sql)?;
+            values.push(Value::Integer(i64::try_from(page + 1).unwrap_or(i64::MAX)));
+            let mut statement = db.prepare(&sql)?;
             let mut rows = statement.query(params_from_iter(values))?;
             while let Some(row) = rows.next()? {
                 let named = |id: Option<Id>| id.map(|id| Named { id, name: String::new() });
@@ -177,57 +186,85 @@ impl Tx<'_> {
                 });
             }
         }
-        events.sort_unstable_by_key(|event| Reverse((event.at, event.seq)));
-        let more = events.len() > LOG_PAGE;
-        events.truncate(LOG_PAGE);
-        let next = events.last().filter(|_| more).map(|event| Cursor { at: event.at, seq: event.seq });
-        self.name(&mut events)?;
-        Ok(Log { events, next })
     }
+    events.sort_unstable_by_key(|event| Reverse((event.at, event.seq)));
+    events.dedup_by_key(|event| event.seq);
+    let more = events.len() > page;
+    events.truncate(page);
+    let next = events.last().filter(|_| more).map(|event| Cursor { at: event.at, seq: event.seq });
+    Ok(Log { events, next })
+}
 
-    /// Puts the names of today in place of the ids, each looked up once.
-    fn name(&self, events: &mut [LogEvent]) -> Result<(), Error> {
-        let mut people: HashMap<Id, String> = HashMap::new();
-        let mut projects: HashMap<Id, String> = HashMap::new();
-        let mut groups: HashMap<Id, String> = HashMap::new();
-        let mut sharers: HashMap<Id, Option<Id>> = HashMap::new();
-        let found = |cache: &mut HashMap<Id, String>, sql: &str, id: Id| -> Result<String, Error> {
-            if let Some(name) = cache.get(&id) {
-                return Ok(name.clone());
-            }
-            let name: String = self.db.prepare(sql)?.query_row([id], |r| r.get(0)).optional()?.unwrap_or_default();
-            cache.insert(id, name.clone());
-            Ok(name)
-        };
-        let person = "SELECT name FROM person WHERE id = ?1";
-        for event in events {
-            for named in [&mut event.by, &mut event.person].into_iter().flatten() {
-                named.name = found(&mut people, person, named.id)?;
-            }
-            if let Some(project) = &mut event.project {
-                project.name = found(&mut projects, "SELECT name FROM project WHERE id = ?1", project.id)?;
-            }
-            if let Some(group) = &mut event.group {
-                group.name = found(&mut groups, "SELECT name FROM directory_group WHERE id = ?1", group.id)?;
-            }
-            if let Some(meeting) = &mut event.meeting {
-                let sharer = match sharers.get(&meeting.id) {
-                    Some(sharer) => *sharer,
-                    // The log rather than the meeting: it says it of a meeting that is gone too.
-                    None => {
-                        let sql = "SELECT actor FROM audit_event INDEXED BY audit_event_entry
-                                   WHERE entry = ?1 AND action = 'meeting_shared' LIMIT 1";
-                        let sharer: Option<Id> = self.db.prepare(sql)?.query_row([meeting.id], |r| r.get(0)).optional()?;
-                        sharers.insert(meeting.id, sharer);
-                        sharer
-                    }
-                };
-                if let Some(id) = sharer {
-                    meeting.shared_by = Some(Named { id, name: found(&mut people, person, id)? });
+/// A person's name. The one place that says it for the log.
+const PERSON_NAME: &str = "SELECT name FROM person WHERE id = ?1";
+
+/// A project's name, for a `reader` only while they are one of its members.
+pub(crate) fn project_name(db: &Connection, project: Id, reader: Option<Id>) -> Result<String, Error> {
+    let sql = "SELECT name FROM project WHERE id = ?1
+               AND (?2 IS NULL OR EXISTS (SELECT 1 FROM project_role WHERE project_id = ?1 AND person_id = ?2))";
+    Ok(db.prepare(sql)?.query_row(params![project, reader], |r| r.get(0)).optional()?.unwrap_or_default())
+}
+
+/// A group's name, for a `reader` only while it has a role in one of their projects.
+fn group_name(db: &Connection, group: Id, reader: Option<Id>) -> Result<String, Error> {
+    let sql = "SELECT name FROM directory_group WHERE id = ?1
+               AND (?2 IS NULL OR EXISTS (SELECT 1 FROM group_grant g JOIN project_role r ON r.project_id = g.project_id
+                                          WHERE g.group_id = ?1 AND r.person_id = ?2))";
+    Ok(db.prepare(sql)?.query_row(params![group, reader], |r| r.get(0)).optional()?.unwrap_or_default())
+}
+
+/// Puts the names of today in place of the ids, each looked up once. With a `reader`, only those
+/// they may read now: a project or a group they lost says nothing of what it is called since.
+pub(crate) fn name(db: &Connection, events: &mut [LogEvent], reader: Option<Id>) -> Result<(), Error> {
+    let mut people: HashMap<Id, String> = HashMap::new();
+    let mut projects: HashMap<Id, String> = HashMap::new();
+    let mut groups: HashMap<Id, String> = HashMap::new();
+    let mut sharers: HashMap<Id, Option<Id>> = HashMap::new();
+    let found = |cache: &mut HashMap<Id, String>, id: Id, read: &dyn Fn() -> Result<String, Error>| -> Result<String, Error> {
+        if let Some(name) = cache.get(&id) {
+            return Ok(name.clone());
+        }
+        let name = read()?;
+        cache.insert(id, name.clone());
+        Ok(name)
+    };
+    let person =
+        |id: Id| -> Result<String, Error> { Ok(db.prepare(PERSON_NAME)?.query_row([id], |r| r.get(0)).optional()?.unwrap_or_default()) };
+    for event in events {
+        for named in [&mut event.by, &mut event.person].into_iter().flatten() {
+            named.name = found(&mut people, named.id, &|| person(named.id))?;
+        }
+        if let Some(project) = &mut event.project {
+            project.name = found(&mut projects, project.id, &|| project_name(db, project.id, reader))?;
+        }
+        if let Some(group) = &mut event.group {
+            group.name = found(&mut groups, group.id, &|| group_name(db, group.id, reader))?;
+        }
+        if let Some(meeting) = &mut event.meeting {
+            let sharer = match sharers.get(&meeting.id) {
+                Some(sharer) => *sharer,
+                // The log rather than the meeting: it says it of a meeting that is gone too.
+                None => {
+                    let sql = "SELECT actor FROM audit_event INDEXED BY audit_event_entry
+                               WHERE entry = ?1 AND action = 'meeting_shared' LIMIT 1";
+                    let sharer: Option<Id> = db.prepare(sql)?.query_row([meeting.id], |r| r.get(0)).optional()?;
+                    sharers.insert(meeting.id, sharer);
+                    sharer
                 }
+            };
+            if let Some(id) = sharer {
+                meeting.shared_by = Some(Named { id, name: found(&mut people, id, &|| person(id))? });
             }
         }
-        Ok(())
+    }
+    Ok(())
+}
+
+impl Tx<'_> {
+    fn log(&self, through: &Through, wanted: &Wanted) -> Result<Log, Error> {
+        let mut log = newest(&self.db, std::slice::from_ref(through), wanted, LOG_PAGE)?;
+        name(&self.db, &mut log.events, None)?;
+        Ok(log)
     }
 }
 
@@ -277,8 +314,6 @@ impl Administration<'_> {
 
 #[cfg(test)]
 mod tests {
-    use rusqlite::Connection;
-
     use super::*;
 
     /// A page is read on the one connection, however long the log: every way in searches its index,
@@ -294,6 +329,7 @@ mod tests {
             (Through::Meeting { entry: id, project: None }, "audit_event_entry"),
             (Through::Meeting { entry: id, project: Some(id) }, "audit_event_entry"),
             (Through::Actor(id), "audit_event_actor"),
+            (Through::Person(id), "audit_event_person"),
         ];
         let before = Some(Cursor { at: Time::from_millis(5), seq: 5 });
         for (through, index) in &ways {

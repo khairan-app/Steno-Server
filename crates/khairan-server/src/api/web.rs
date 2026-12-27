@@ -32,6 +32,7 @@ use crate::sign_in::same;
 use crate::version;
 
 mod journal;
+mod trace;
 
 /// The session's cookie. `__Host-`: only this origin, over HTTPS, can set it.
 pub(crate) const SESSION_COOKIE: &str = "__Host-khairan-session";
@@ -39,6 +40,8 @@ pub(crate) const SESSION_COOKIE: &str = "__Host-khairan-session";
 const CSRF_HEADER: &str = "x-csrf-token";
 /// The one change that a form makes rather than a script, so that the browser saves what it gets.
 const EXPORT: &str = "/web/api/admin/log/export";
+/// A download a form asks for too, with a `GET`: it changes nothing.
+const OWN_EXPORT: &str = "/web/api/me/log/export";
 /// The most such a form holds: a token and two times.
 const FORM_BYTES: usize = 4096;
 
@@ -53,6 +56,7 @@ pub(super) struct Web {
     downloads: Arc<Semaphore>,
     /// Whether the log was told that no download has a place, since one last had.
     downloads_full: AtomicBool,
+    own_downloads: trace::Places,
     log: Log,
     metrics: Arc<Metrics>,
     old_after_days: Option<u32>,
@@ -79,6 +83,7 @@ impl Web {
             directory,
             downloads: journal::downloads(),
             downloads_full: AtomicBool::new(false),
+            own_downloads: trace::Places::default(),
             log,
             metrics,
             old_after_days: info.old_after_days,
@@ -108,6 +113,10 @@ pub(super) fn routes(web: Arc<Web>) -> Router {
         .route("/web/api/me", get(me))
         .route("/web/api/me/notice", post(read_notice))
         .route("/web/api/me/access", get(my_access))
+        .route("/web/api/me/log", get(trace::log))
+        .route(OWN_EXPORT, get(trace::export))
+        .route("/web/api/me/meetings", get(trace::meetings))
+        .route("/web/api/me/meetings/{id}/log", get(trace::meeting_log))
         .route("/web/api/sign-out", post(sign_out))
         .route("/web/api/sessions", get(sessions))
         .route("/web/api/sessions/{id}", delete(end_session))
@@ -162,23 +171,29 @@ impl Csrf {
 pub(super) async fn session(State(web): State<Arc<Web>>, request: Request, next: Next) -> Response {
     // A browser shows the answer to a form in place of the pages: what refuses the download there
     // is said by them.
-    let form = request.method() == Method::POST
-        && request.uri().path() == EXPORT
-        && matches!(only(request.headers(), "sec-fetch-mode"), Ok(Some("navigate")));
+    let form = match (request.method(), request.uri().path()) {
+        (&Method::POST, EXPORT) => Some("/admin/log"),
+        (&Method::GET, OWN_EXPORT) => Some("/account"),
+        _ => None,
+    };
+    let form = form.filter(|_| matches!(only(request.headers(), "sec-fetch-mode"), Ok(Some("navigate"))));
     let answer = admit(web, request, next).await;
-    if form && answer.status().is_client_error() { back_to_the_log(answer) } else { answer }
+    match form {
+        Some(page) if answer.status().is_client_error() => back_to(page, answer),
+        _ => answer,
+    }
 }
 
-/// To the log page, with why among four words of ours: nothing of the request is in the
+/// To the page the form is on, with why among four words of ours: nothing of the request is in the
 /// address. The log and the metrics still learn which limit refused.
-fn back_to_the_log(mut refused: Response) -> Response {
+fn back_to(page: &str, mut refused: Response) -> Response {
     let why = match (refused.status(), refused.extensions().get::<Reached>()) {
         (StatusCode::UNAUTHORIZED, _) => "signed-out",
-        (StatusCode::TOO_MANY_REQUESTS, Some(Reached { limit: "audit_download", .. })) => "busy",
+        (StatusCode::TOO_MANY_REQUESTS, Some(Reached { limit: "audit_download" | "own_download", .. })) => "busy",
         (StatusCode::TOO_MANY_REQUESTS, _) => "limit",
         _ => "failed",
     };
-    let mut back = Redirect::to(&format!("/admin/log?download={why}")).into_response();
+    let mut back = Redirect::to(&format!("{page}?download={why}")).into_response();
     *back.extensions_mut() = std::mem::take(refused.extensions_mut());
     back
 }
