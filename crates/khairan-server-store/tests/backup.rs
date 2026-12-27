@@ -311,3 +311,29 @@ fn a_backup_taken_while_meetings_come_and_go_passes_the_check() {
         stop.store(true, std::sync::atomic::Ordering::SeqCst);
     });
 }
+
+#[test]
+fn a_session_cookie_from_before_a_backup_opens_nothing_after_its_restore() {
+    let world = World::new();
+    let who = khairan_server_store::SignIn {
+        issuer: "https://id.orbis.example",
+        subject: "bob",
+        name: "bob",
+        email: None,
+        device_name: "",
+        administrator_by_group: None,
+        project_creator: false,
+    };
+    let opened = world.orbis.store.open_session(at(99), &who).unwrap();
+    world.orbis.store.session(at(99), &opened.token).unwrap();
+    let folder = world.back_up();
+    let copy = rusqlite::Connection::open(folder.join("server.db")).unwrap();
+    assert_eq!(copy.query_row("SELECT count(*) FROM session", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    let dir = world.empty();
+    restore(at(101), &folder, &dir).unwrap();
+
+    let store = Store::open(&dir).unwrap();
+    assert!(matches!(store.session(at(102), &opened.token), Err(Error::Unauthorized)));
+    // The live server's is untouched.
+    world.orbis.store.session(at(102), &opened.token).unwrap();
+}

@@ -17,6 +17,8 @@ CREATE TABLE person (
     -- provider says so.
     server_role TEXT NOT NULL DEFAULT 'member' CHECK (server_role IN ('member', 'admin', 'group_admin')),
     closed_at INTEGER,
+    -- Whether a group let them create projects at their last sign-in: all that is kept of the groups.
+    project_creator INTEGER NOT NULL DEFAULT 0 CHECK (project_creator IN (0, 1)),
     UNIQUE (issuer, subject)
 ) STRICT;
 
@@ -41,6 +43,17 @@ CREATE TABLE token (
     PRIMARY KEY (device_id, kind)
 ) STRICT;
 
+-- A browser's sign-in, as the SHA-256 of its cookie. A credential: a backup leaves it out.
+CREATE TABLE session (
+    id TEXT PRIMARY KEY,
+    person_id TEXT NOT NULL REFERENCES person (id),
+    hash BLOB NOT NULL UNIQUE,
+    created_at INTEGER NOT NULL,
+    last_seen_at INTEGER NOT NULL,
+    ends_at INTEGER NOT NULL
+) STRICT;
+CREATE INDEX session_person ON session (person_id);
+
 CREATE TABLE project (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -54,6 +67,8 @@ CREATE TABLE project_grant (
     role TEXT NOT NULL CHECK (role IN ('reader', 'contributor', 'owner')),
     granted_by TEXT NOT NULL REFERENCES person (id),
     granted_at INTEGER NOT NULL,
+    -- Given by an administrator at some time since the person joined: shown to the members.
+    by_administrator INTEGER NOT NULL CHECK (by_administrator IN (0, 1)),
     PRIMARY KEY (project_id, person_id)
 ) STRICT;
 CREATE INDEX project_grant_person ON project_grant (person_id);
@@ -98,9 +113,12 @@ CREATE TABLE audit_event (
     role TEXT,
     deleted_up_to INTEGER,
     backup_at INTEGER,
+    session TEXT,
     prev BLOB NOT NULL,
     hash BLOB NOT NULL
 ) STRICT;
+
+CREATE INDEX audit_event_project ON audit_event (project);
 
 -- Where the chain starts (retention moves it) and where it ends (so that a cut end shows).
 CREATE TABLE audit_head (

@@ -33,7 +33,7 @@ fn a_project_one_may_not_read_is_as_one_that_does_not_exist() {
 #[test]
 fn a_closed_account_a_revoked_device_and_an_unknown_person_have_no_right() {
     let o = Orbis::new();
-    let unknown = Actor { person: Id::random().unwrap(), device: None, interface: Interface::Web };
+    let unknown = Actor { person: Id::random().unwrap(), device: None, session: None, interface: Interface::Web };
     // Someone else's device does not lend itself.
     let borrowed = Actor { device: o.ada.device, ..o.bob };
     for who in [unknown, borrowed] {

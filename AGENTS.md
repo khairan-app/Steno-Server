@@ -30,7 +30,8 @@ Where things are:
 
 **Status**: `serve` opens the store, signs the app in with the identity provider (`/oauth/…`) and
 answers `GET /api/v1/server` and, to a token, the app's reads (projects, subscriptions, manifest,
-files, withdrawal). The operator's commands (`admin`, `audit`, `backup`, `restore`, `check`) work on
+files, withdrawal). A browser signs in at `/sign-in` and the server's own pages will call `/web/api/…`
+(session, projects, members, administration); no page is written yet. The operator's commands (`admin`, `audit`, `backup`, `restore`, `check`) work on
 the host. The maintainer answered the questions that came before
 any code on 2026-12-27: the first slice (`docs/design.md`, section 14) can be built. A part whose
 question is still open waits for its answer.
@@ -158,11 +159,15 @@ Do not settle these in code, in a pull request or in documentation. Write them u
 - **Rust**: lints are set once in the root `Cargo.toml`. `unsafe` is forbidden; `unwrap`, `expect` and
   `panic!` are denied outside tests. Each file under `tests/` starts with `#![cfg(test)]`, so that its
   helpers are covered by the exemption too.
-- A route under `/api/v1` asks for a token without doing anything: one layer in `api::app` sees to
-  it, and `/server` is the one exception. A handler takes the `Actor` it leaves; it never reads
-  `Authorization` itself. Errors become a status and a code in one place (`api::Refusal`).
-- A router that asks for no token goes into `api::app` as its `sign_in` argument, under the layer
-  that asks for tokens: merged outside it, its fallback would answer unknown `/api/v1` paths.
+- **Two doors, which do not open each other.** A route under `/api/v1` asks for the app's token
+  without doing anything, and one under `/web/api` for the browser's session: a layer each in
+  `api::app` sees to it (`/api/v1/server` is the one exception). A handler takes the `Actor` the
+  layer leaves; it never reads `Authorization` or a cookie itself. A new page route goes in
+  `api::web::routes`; never make one door accept the other's credential.
+- A `GET` under `/web/api` changes nothing: the layer asks for the CSRF token on the other methods
+  only. Errors become a status and a code in one place (`api::Refusal`, wrapped by `api::web`).
+- A router that asks for neither goes into `api::app` as its `sign_in` argument, under both layers:
+  merged outside them, its fallback would answer unknown paths under their prefixes.
 - A route is added to the router **before** `http::guard`: one added after it has no bounds, no
   security headers and no log line. A JSON error a handler writes itself passes the guard unchanged.
 - Tests that need a data directory write under `CARGO_TARGET_TMPDIR`: the system's temporary

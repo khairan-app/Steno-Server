@@ -7,8 +7,9 @@ computer, and nothing goes through us.
 > **Status: nothing to install yet.** This repository holds the architecture
 > ([`docs/design.md`](docs/design.md)) and the start of the first slice (its section 14): the server
 > starts from its [configuration](docs/khairan-server.example.toml)
-> (`khairan-server serve --config <file>`), signs the app in with the company's identity provider,
-> answers its reads and can be backed up and restored, but nobody can share yet.
+> (`khairan-server serve --config <file>`), signs the app and a browser in with the company's
+> identity provider, answers the app's reads and what the web pages will ask about projects and their
+> members, and can be backed up and restored. There are no pages yet, and nobody can share yet.
 
 ## What it is
 

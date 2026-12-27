@@ -2,7 +2,8 @@
 
 **Status: the configuration, the HTTP service, what the server keeps (`crates/khairan-server-store`:
 sections 4, 6, 7 for tokens, and 9), the sign-in of the app (sections 5 and 7) and the reads it asks
-for are implemented**; nothing can be shared yet, and there is no web interface. What the maintainer decided (decision D-009 of the app
+for, the browser's session and what the web interface will call for the people of a project are
+implemented**; nothing can be shared yet, and there are no pages. What the maintainer decided (decision D-009 of the app
 repository, the design validated on 2026-12-12, the answers of 2026-12-26 and 2026-12-27) is marked
 **Decided** or **answered**; everything else is a **Proposal** and may change. The questions that came
 before any code were answered on 2026-12-27, so the first slice (section 14) can be built. The
@@ -201,8 +202,8 @@ it is made for its owner alone, and cannot be inside the data directory. It hold
 - `complete`, written last, with the time of the backup. A folder without it, left by a crash or a
   full disk, is not a backup: `restore` and `check` refuse it. A command that fails removes it.
 
-No lock is held while it lasts. **It holds no token nor the hash of one**: the `token` table is
-emptied, its bytes overwritten, and every device is marked signed out. The devices themselves stay,
+No lock is held while it lasts. **It holds no token, no session nor the hash of one**: the `token` and
+`session` tables are emptied, their bytes overwritten, and every device is marked signed out. The devices themselves stay,
 so that the old token of a closed account is still answered as one. The provider's client secret is
 not in the data directory. A test fails for a new table until it is said to be kept or emptied.
 
@@ -326,9 +327,7 @@ directory (OIDC first, then automatic provisioning).
   refresh token (`access.sign_in_days`, 7 by default, 90 at most), which is also how long a person
   removed from the directory can still read. Each person sees and revokes their devices; an administrator can
   revoke all of a person's devices.
-- **The web interface** uses a server-side session: an `HttpOnly`, `Secure`, `SameSite=Lax`
-  cookie, with a CSRF token on every state-changing request, an idle timeout and a maximum
-  lifetime.
+- **The web interface** uses a server-side session (below).
 - **The MCP endpoint** follows the MCP authorization specification: the server is the OAuth
   authorization server, with read-only scopes and the same device and token model as the app.
 - **Administrators** are the members of a group named in the configuration, plus a first
@@ -343,6 +342,29 @@ directory (OIDC first, then automatic provisioning).
 - **Small teams**: "adding people by hand" means granting project roles to people who signed in at
   least once, or inviting an email that is matched at first sign-in (its limits are #133). There are
   **no local password accounts** (**decided**, Q8).
+
+### The browser's session
+
+- `GET /sign-in?to=<path>` starts the same trip as the app's, with the same limits. What a trip leads
+  to is kept on the server: an app's ends in a code and never in a session, a browser's the other way
+  round. `to` is a path of this server and nothing else; anything else lands on `/`.
+- The cookie is `__Host-khairan-session`: `Secure`, `HttpOnly`, `SameSite=Lax`, 256 random bits, of
+  which the server keeps the SHA-256. A new one at every sign-in; the one the browser brought ends.
+- Sessions are kept in the database, so a restart signs nobody out, and emptied from every backup.
+- A session ends after **2 hours** without a request (a computer left open), and after **12 hours**
+  in any case (a working day: what the provider says of the person is asked again). Constants, not
+  keys. The provider usually signs the person in again without a question.
+- A closed account's session stops at the next request. The person sees their sessions beside their
+  devices and can end each; an administrator who revokes a person's devices ends their sessions too.
+- **Two doors that do not open each other.** `/api/v1` is the app's: `Authorization: Bearer`, no
+  cookie is ever read. `/web/api` is internal, for the server's own pages and free to change: the
+  session cookie, no `Authorization` is ever read. A layer over each prefix sees to it, for paths
+  that do not exist too.
+- **A change** (anything but `GET` and `HEAD`, which change nothing) needs the cookie, the session's
+  CSRF token in `X-CSRF-Token` (given by `GET /web/api/me`, derived from the cookie), and the
+  browser's word that the request is ours: `Sec-Fetch-Site: same-origin` or an `Origin` equal to
+  `public_url`. At least one of the two must be there, and each one that is must say so. `POST`,
+  `PUT` and `PATCH` bodies are `application/json`.
 
 ### Signing in with the provider
 
@@ -379,6 +401,11 @@ at first only the person who shared a meeting changes it; removal stops serving 
 
 **Proposal**:
 
+Who may create a project is the company's choice (#9, **decided**): everyone signed in; or, with
+`access.project_creators`, the members of the groups it names and the administrators (an empty list:
+the administrators only). Groups are known at a sign-in only, so one yes or no per person is kept
+from the last one, not the groups. A change of group takes effect at the next sign-in.
+
 Server roles:
 
 - **member**: any person who can sign in (optionally restricted to some groups of the identity
@@ -413,6 +440,17 @@ Project roles (a person's role is the highest of their own grant and their group
   gives no content.
 - **A project keeps an owner whose account is open**, unless an administrator says explicitly that
   it may be left without one. Closing an account is never held back by this.
+- **Anybody may leave** a project, whatever their role, the last owner excepted.
+- **Members are shown** with their role, who gave it and when, and a mark when an administrator gave
+  them a role at any time since they joined, themselves included. Changing the role later does not
+  remove the mark.
+- **The history of a project's members** is for its owners and for administrators: who was added,
+  changed or removed, by whom, as an owner or as an administrator, newest first. It is read from the
+  audit log, which holds ids; names are put in when it is shown.
+- **The directory** is not public. Only who may manage a project can search it, for that project:
+  three characters at least, against names and the part of the address before the `@` (the domain is
+  in every address), twenty answers at most, open accounts only, 30 searches a minute and 200 a day
+  per person. Only people who signed in at least once exist: there is no invitation (#133).
 - **An administrator who wants to read a project must add themselves as a member.** That is a
   logged grant, visible to the project's owners in its member list and history. No approval is asked
   (**decided**, Q9).
@@ -539,8 +577,8 @@ once in the log, without the address: behind an undeclared proxy, everyone is co
   answered without one, a path that does not exist included. Two `Authorization` headers name nobody.
 - A file is sent a piece at a time, so many slow downloads cannot fill the memory. Its audit event is
   on disk before the first byte leaves.
-- Who may create a project is the company's choice (#9) and has no configuration key yet: everyone
-  signed in may.
+- `can_create_projects` in `GET /api/v1/me`, and the refusal of `POST /api/v1/projects`, follow
+  `access.project_creators` (section 6).
 
 **Projects and meetings**
 
@@ -612,6 +650,7 @@ the table it reserves, `[company_ai]`; its own policies (transcripts allowed, sy
   question and the meetings it used; role granted or removed; role gained or lost through a group;
   policy and team settings changed;
   link between meetings made or undone; administrator actions.
+- A project renamed is an event too. A browser's sign-in and sign-out name the session, not a device.
 - Each event holds the time, the person, the device or session, the interface, the action, and
   **ids only** (project, share id), never titles or text, so that administrators can read the log
   without reading content.
@@ -854,6 +893,11 @@ Before any first release this section is reviewed again with the implemented cod
 |---|---|---|
 | Anyone on the network | Reads or changes traffic | HTTPS only; the app refuses plain HTTP except to a loopback address for development; HSTS on the web interface |
 | Anyone on the network | Signs in as someone else, steals a session | OIDC with PKCE and `state`/`nonce` checks; no passwords; short access tokens; rotating refresh tokens with reuse detection; secure cookies; CSRF tokens; sign-in rate limits |
+| Another site the person visits while signed in | Acts in their name | `SameSite=Lax`; a change needs the CSRF token, which another origin cannot read, and `Sec-Fetch-Site` or `Origin` saying us; `GET` changes nothing; no CORS |
+| A page on another port or subdomain of the company, which can set cookies | Plants a session, or acts with the person's | `__Host-` cookie, which a subdomain cannot set; `same-site` and foreign origins refused. Residual: cookies do not separate ports, so a hostile service on **the same host name** can replace the session with its own author's, and see what it is sent with the cookie. Give the server a host name of its own |
+| A colleague | Guesses ids, or lists the directory letter by letter | Random ids, and the same answer for a project one may not see as for none; the directory searched only for a project one manages, with the bounds of section 6. Residual: whoever may create a project manages one, and can gather names a few hundred a day |
+| An owner removed while their page is open | Goes on managing | Every request asks the database again: nothing of a right is kept in the session |
+| An administrator who wants to read a project unseen | Joins, reads, leaves | The member list marks them; the history keeps the grant and the removal as long as the log is kept. Residual: an administrator can also remove the owners, who then see nothing of it; the whole log, exported, still says it |
 | An employee | Reads a project they are not a member of (guessing ids, other interfaces) | One authorization function on every path (API, sync, files, web, search, MCP, AI); random ids; tests per interface; search and AI retrieval filtered before ranking, not after |
 | A removed employee | Keeps reading | Rights checked per request; sync lists nothing; devices revocable; SCIM deactivation. Residual: what they exported or copied before |
 | An administrator | Reads content through the administrator role | The role is not an input of the authorization function; the administrator view shows no content; self-granted membership is logged and visible to owners (Q9) |

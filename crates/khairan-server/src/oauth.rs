@@ -5,8 +5,9 @@
 //! Everything a request holds is untrusted. A client or a redirect address that is not the app's is
 //! never redirected to. The log gets causes, never a code, a state, a token, a cookie or a person.
 
-mod waiting;
+pub(crate) mod waiting;
 
+use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -16,18 +17,18 @@ use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{Extension, RawQuery, State};
 use axum::http::{HeaderMap, StatusCode, header};
-use axum::response::{IntoResponse as _, Response};
+use axum::response::{AppendHeaders, IntoResponse as _, Response};
 use axum::routing::{get, post};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use khairan_server_store::{ACCESS_LIFETIME, Error, Id, Refresh, SignIn, Time, Tokens};
 use serde_json::{Value, json};
 
-use crate::api::kind_of;
+use crate::api::{SESSION_COOKIE, kind_of};
 use crate::config::Config;
 use crate::data::Data;
 use crate::http::{Log, Peer};
-use crate::sign_in::{CALLBACK_PATH, Provider, Return, Trip, encoded, random, same};
+use crate::sign_in::{CALLBACK_PATH, Failure, Identity, Provider, Return, Trip, encoded, random, same};
 use waiting::{Codes, Presented, Rate, Trips, client, declared};
 
 /// The one client there is: the app, which holds no secret.
@@ -52,11 +53,19 @@ struct Asked {
     challenge: String,
 }
 
+/// Where a trip leads. Kept on the server, so that neither kind can end as the other.
+enum Journey {
+    /// The app's: it ends in a code, sent to the app.
+    App(Asked),
+    /// A browser's: it ends in a session, and on this path of the server.
+    Browser { to: String },
+}
+
 struct Pending {
     trip: Trip,
     /// The SHA-256 of the browser's cookie.
     cookie: [u8; 32],
-    app: Asked,
+    journey: Journey,
 }
 
 /// What a code stands for. Not the groups: they can be long, and have done their work.
@@ -66,6 +75,7 @@ struct Grant {
     name: Option<String>,
     email: Option<String>,
     administrator: bool,
+    creator: bool,
     redirect_uri: String,
     challenge: String,
 }
@@ -83,7 +93,7 @@ struct Server {
     log: Log,
     clock: Clock,
     company: String,
-    proxies: Vec<std::net::IpAddr>,
+    proxies: Vec<IpAddr>,
     /// Whether the log was told of a forwarded address from somewhere that is no declared proxy.
     told_of_forwarder: AtomicBool,
     groups_administer: bool,
@@ -97,7 +107,7 @@ impl Server {
         self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn client(&self, peer: Peer, headers: &HeaderMap) -> std::net::IpAddr {
+    fn client(&self, peer: Peer, headers: &HeaderMap) -> IpAddr {
         let forwarded = headers.get_all("x-forwarded-for");
         if forwarded.iter().next().is_some() && !declared(peer.0, &self.proxies) && !self.told_of_forwarder.swap(true, Ordering::Relaxed) {
             (self.log)(
@@ -111,7 +121,7 @@ impl Server {
     }
 }
 
-/// The four routes under `/oauth`. Add them before [`crate::http::guard`], and serve them with
+/// The four routes under `/oauth` and the browser's `/sign-in`. Add them before [`crate::http::guard`], and serve them with
 /// [`crate::http::serve`], which says where each request comes from.
 pub fn router(config: &Config, provider: Provider, data: Data, log: Log, clock: Clock) -> Router {
     let server = Server {
@@ -133,6 +143,7 @@ pub fn router(config: &Config, provider: Provider, data: Data, log: Log, clock: 
     };
     Router::new()
         .route("/oauth/authorize", get(authorize))
+        .route("/sign-in", get(browser_sign_in))
         .route(CALLBACK_PATH, get(callback))
         .route("/oauth/token", post(token))
         .route("/oauth/revoke", post(revoke))
@@ -140,11 +151,11 @@ pub fn router(config: &Config, provider: Provider, data: Data, log: Log, clock: 
 }
 
 /// The parameters of a query or of a form body.
-struct Parameters(Vec<(String, String)>);
+pub(crate) struct Parameters(Vec<(String, String)>);
 
 impl Parameters {
     /// `None` when something in it is not the encoding it claims to be.
-    fn read(text: &str) -> Option<Self> {
+    pub(crate) fn read(text: &str) -> Option<Self> {
         let pairs = text.split('&').filter(|pair| !pair.is_empty());
         let pairs = pairs.map(|pair| {
             let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
@@ -154,13 +165,13 @@ impl Parameters {
     }
 
     /// The value of a parameter given once.
-    fn one(&self, name: &str) -> Option<&str> {
+    pub(crate) fn one(&self, name: &str) -> Option<&str> {
         let mut values = self.0.iter().filter(|(n, _)| n == name);
         values.next().filter(|_| values.next().is_none()).map(|(_, value)| value.as_str())
     }
 
     /// Whether any parameter is there twice, which OAuth forbids.
-    fn repeats(&self) -> bool {
+    pub(crate) fn repeats(&self) -> bool {
         let mut names: Vec<_> = self.0.iter().map(|(name, _)| name).collect();
         names.sort_unstable();
         names.windows(2).any(|two| two.first() == two.last())
@@ -233,32 +244,78 @@ async fn authorize(
 
     let from = server.client(peer, &headers);
     let now = (server.clock)();
+    let (trip, cookie) = match begin(&server, from, now).await {
+        Ok(started) => started,
+        Err(NotStarted::Later(wait)) => return later(page(&server.company, &headers, StatusCode::TOO_MANY_REQUESTS), wait),
+        Err(NotStarted::Failed) => return back("temporarily_unavailable"),
+    };
+    let app = Asked { redirect_uri: redirect_uri.to_owned(), state: state.to_owned(), challenge: challenge.to_owned() };
+    set_out(&server, from, now, trip, cookie, Journey::App(app))
+}
+
+/// Why no trip to the provider starts.
+enum NotStarted {
+    /// This address started too many: the seconds to wait.
+    Later(u64),
+    /// The log says why.
+    Failed,
+}
+
+/// A trip and the cookie that will tie it to this browser, within the address's rate.
+async fn begin(server: &Server, from: IpAddr, now: SystemTime) -> Result<(Trip, String), NotStarted> {
     {
         let mut waiting = server.waiting();
         if let Some(wait) = waiting.starts.over(from, now) {
-            return later(page(&server.company, &headers, StatusCode::TOO_MANY_REQUESTS), wait);
+            return Err(NotStarted::Later(wait));
         }
         waiting.starts.count(from, now);
     }
-    let (trip, cookie) = match server.provider.begin(now).await.and_then(|trip| Ok((trip, random()?))) {
-        Ok(started) => started,
-        Err(why) => {
-            (server.log)(format!("sign-in not started: {}", why.for_log()));
-            return back("temporarily_unavailable");
-        }
-    };
+    server.provider.begin(now).await.and_then(|trip| Ok((trip, random()?))).map_err(|why| {
+        (server.log)(format!("sign-in not started: {}", why.for_log()));
+        NotStarted::Failed
+    })
+}
+
+/// Keeps the trip and sends the browser to the provider.
+fn set_out(server: &Server, from: IpAddr, now: SystemTime, trip: Trip, cookie: String, journey: Journey) -> Response {
     let location = trip.url().to_owned();
     let set = format!("{COOKIE}={cookie}; Path=/; Max-Age=600; Secure; HttpOnly; SameSite=Lax");
-    let app = Asked { redirect_uri: redirect_uri.to_owned(), state: state.to_owned(), challenge: challenge.to_owned() };
-    let pending = Pending { cookie: sha256(&cookie), app, trip };
+    let pending = Pending { cookie: sha256(&cookie), journey, trip };
     server.waiting().trips.keep(pending.trip.state().to_owned(), from, now, pending);
     ([(header::SET_COOKIE, set)], see_other(location)).into_response()
 }
 
-/// The values of our cookie the browser sent.
-fn cookies(headers: &HeaderMap) -> impl Iterator<Item = &str> {
+/// Longer than any page's address.
+const LONGEST_PATH: usize = 1024;
+
+/// A path of this server and nothing else. A browser reads `//host` and `/\host` as another
+/// server, and drops tabs and line breaks before it reads.
+fn is_own_path(to: &str) -> bool {
+    to.len() <= LONGEST_PATH && to.starts_with('/') && !to.starts_with("//") && to.bytes().all(|b| b.is_ascii_graphic() && b != b'\\')
+}
+
+async fn browser_sign_in(
+    State(server): State<Arc<Server>>,
+    Extension(peer): Extension<Peer>,
+    headers: HeaderMap,
+    RawQuery(query): RawQuery,
+) -> Response {
+    let query = Parameters::read(&query.unwrap_or_default());
+    let to = query.as_ref().and_then(|query| query.one("to")).filter(|to| is_own_path(to)).unwrap_or("/").to_owned();
+    let from = server.client(peer, &headers);
+    let now = (server.clock)();
+    let nowhere = |status| page(&server.company, &headers, status);
+    match begin(&server, from, now).await {
+        Ok((trip, cookie)) => set_out(&server, from, now, trip, cookie, Journey::Browser { to }),
+        Err(NotStarted::Later(wait)) => later(nowhere(StatusCode::TOO_MANY_REQUESTS), wait),
+        Err(NotStarted::Failed) => nowhere(StatusCode::SERVICE_UNAVAILABLE),
+    }
+}
+
+/// The values the browser sent for one of our cookies.
+pub(crate) fn cookies<'h>(headers: &'h HeaderMap, wanted: &'static str) -> impl Iterator<Item = &'h str> {
     let pairs = headers.get_all(header::COOKIE).iter().filter_map(|value| value.to_str().ok()).flat_map(|v| v.split(';'));
-    pairs.filter_map(|pair| pair.trim().split_once('=')).filter(|(name, _)| *name == COOKIE).map(|(_, value)| value)
+    pairs.filter_map(|pair| pair.trim().split_once('=')).filter(move |(name, _)| *name == wanted).map(|(_, value)| value)
 }
 
 async fn callback(State(server): State<Arc<Server>>, headers: HeaderMap, RawQuery(query): RawQuery) -> Response {
@@ -267,16 +324,25 @@ async fn callback(State(server): State<Arc<Server>>, headers: HeaderMap, RawQuer
     let Some((back, state)) = back.as_ref().and_then(|back| Some((back, back.one("state")?))) else { return refused() };
     let now = (server.clock)();
     // Only the browser that started the trip takes it; anyone else leaves it where it is.
-    let pending = server.waiting().trips.take(state, now, |pending| cookies(&headers).any(|cookie| sha256(cookie) == pending.cookie));
-    let Some(Pending { trip, app, .. }) = pending else {
+    let ours = |pending: &Pending| cookies(&headers, COOKIE).any(|cookie| sha256(cookie) == pending.cookie);
+    let pending = server.waiting().trips.take(state, now, ours);
+    let Some(Pending { trip, journey, .. }) = pending else {
         (server.log)("sign-in refused: not one this browser started in the last ten minutes".to_owned());
         return refused();
     };
     let returned = Return { state: Some(state), code: back.one("code"), error: back.one("error") };
     let identity = server.provider.finish(trip, returned, now).await;
-    let code = identity.and_then(|identity| Ok((identity, random()?)));
-    let forget = [(header::SET_COOKIE, format!("{COOKIE}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax"))];
-    let answer = match code {
+    let forget = (header::SET_COOKIE, format!("{COOKIE}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax"));
+    let answer = match journey {
+        Journey::App(app) => back_to_app(&server, identity, app, now),
+        Journey::Browser { to } => into_session(&server, &headers, identity, to, now).await,
+    };
+    (AppendHeaders([forget]), answer).into_response()
+}
+
+/// The end of the app's trip: a code, or why there is none.
+fn back_to_app(server: &Server, identity: Result<Identity, Failure>, app: Asked, now: SystemTime) -> Response {
+    match identity.and_then(|identity| Ok((identity, random()?))) {
         Ok((identity, code)) => {
             let owner = format!("{}\0{}", identity.issuer, identity.subject);
             let grant = Grant {
@@ -285,6 +351,7 @@ async fn callback(State(server): State<Arc<Server>>, headers: HeaderMap, RawQuer
                 name: identity.name,
                 email: identity.email.map(|email| email.address),
                 administrator: identity.may_administer_server,
+                creator: identity.in_creator_group,
                 redirect_uri: app.redirect_uri.clone(),
                 challenge: app.challenge,
             };
@@ -296,8 +363,60 @@ async fn callback(State(server): State<Arc<Server>>, headers: HeaderMap, RawQuer
             let error = if why.is_temporary() { "temporarily_unavailable" } else { "access_denied" };
             redirect(&app.redirect_uri, &[("error", error), ("state", &app.state)])
         }
+    }
+}
+
+/// The end of a browser's trip: a new session, and the path it asked for.
+async fn into_session(server: &Server, headers: &HeaderMap, identity: Result<Identity, Failure>, to: String, now: SystemTime) -> Response {
+    let nowhere = |status| page(&server.company, headers, status);
+    let identity = match identity {
+        Ok(identity) => identity,
+        Err(why) => {
+            (server.log)(format!("sign-in not completed: {}", why.for_log()));
+            return nowhere(if why.is_temporary() { StatusCode::SERVICE_UNAVAILABLE } else { StatusCode::FORBIDDEN });
+        }
     };
-    (forget, answer).into_response()
+    // The session the browser brought, if any, ends: there is one for each sign-in.
+    let brought: Vec<String> = cookies(headers, SESSION_COOKIE).map(str::to_owned).collect();
+    let groups_administer = server.groups_administer;
+    let opened = server.data.run(move |store| {
+        for token in brought {
+            match store.session(time(now), &token) {
+                Ok(actor) => {
+                    if let Some(session) = actor.session {
+                        store.transaction(time(now), |tx| tx.end_session(&actor, session))?;
+                    }
+                }
+                Err(Error::Unauthorized) => {}
+                Err(why) => return Err(why),
+            }
+        }
+        let who = SignIn {
+            issuer: &identity.issuer,
+            subject: &identity.subject,
+            name: identity.name.as_deref().unwrap_or_default(),
+            email: identity.email.as_ref().map(|email| email.address.as_str()),
+            device_name: "",
+            administrator_by_group: groups_administer.then_some(identity.may_administer_server),
+            project_creator: identity.in_creator_group,
+        };
+        store.open_session(time(now), &who)
+    });
+    match opened.await {
+        Ok(opened) => {
+            let session = format!("{SESSION_COOKIE}={}; Path=/; Secure; HttpOnly; SameSite=Lax", opened.token);
+            (AppendHeaders([(header::SET_COOKIE, session)]), see_other(to)).into_response()
+        }
+        Err(Error::AccountClosed) => {
+            (server.log)("sign-in not completed: this account is closed".to_owned());
+            nowhere(StatusCode::FORBIDDEN)
+        }
+        Err(why) => {
+            let mut response = nowhere(StatusCode::INTERNAL_SERVER_ERROR);
+            response.extensions_mut().insert(kind_of(&why));
+            response
+        }
+    }
 }
 
 /// A form body, as the token and revocation endpoints take it.
@@ -397,6 +516,7 @@ async fn exchange(server: &Arc<Server>, form: &Parameters, now: SystemTime) -> R
             email: grant.email.as_deref(),
             device_name: &device_name,
             administrator_by_group: server.groups_administer.then_some(grant.administrator),
+            project_creator: grant.creator,
         };
         let (_, tokens) = store.sign_in(time(now), &who, server.lifetime)?;
         let reused = server.waiting().codes.gave(&hash, tokens.device);

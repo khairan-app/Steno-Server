@@ -3,6 +3,8 @@
 
 mod common;
 
+use std::time::SystemTime;
+
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -42,6 +44,7 @@ fn sign_in(store: &Store, subject: &str) -> Person {
         email: None,
         device_name: "Khairan (Linux)",
         administrator_by_group: None,
+        project_creator: false,
     };
     let (_, tokens) = store.sign_in(Time::now(), &who, Duration::from_secs(3600)).unwrap();
     let actor = store.authenticate(Time::now(), &tokens.access_token).unwrap();
@@ -93,6 +96,7 @@ impl World {
             .unwrap();
 
         let info = Info {
+            everyone_creates_projects: true,
             server_id: store.server_id().to_string(),
             name: "Orbis".to_owned(),
             public_url: "https://khairan.orbis.example".to_owned(),
@@ -103,7 +107,7 @@ impl World {
         let sink = lines.clone();
         let log: Log = Arc::new(move |line| sink.lock().unwrap().push(line));
         let limits = Limits::default();
-        let router = app(&info, data.clone(), axum::Router::new(), &limits, log);
+        let router = app(&info, data.clone(), axum::Router::new(), Arc::new(SystemTime::now), &limits, log);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         tokio::spawn(serve(listener, router, None, limits, std::future::pending()));
@@ -481,7 +485,7 @@ async fn a_manifest_past_the_contract_limits_is_an_error_and_never_a_part() {
         "BEGIN;
          WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 26)
          INSERT INTO project SELECT printf('00000000-0000-4000-8000-%012d', i), 'Made-up', '{ada}', 0 FROM n;
-         INSERT INTO project_grant SELECT id, '{ada}', 'owner', '{ada}', 0 FROM project WHERE name = 'Made-up';
+         INSERT INTO project_grant SELECT id, '{ada}', 'owner', '{ada}', 0, 0 FROM project WHERE name = 'Made-up';
          INSERT INTO subscription SELECT '{ada}', id FROM project WHERE name = 'Made-up';
          WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 50000)
          INSERT INTO shared_meeting SELECT printf('10000000-0000-4000-8000-%012d', i), printf('20000000-0000-4000-8000-%012d', i), '{ada}',

@@ -2,6 +2,7 @@
 //! A restart loses it, which only means signing in again. The time is always the caller's.
 
 use std::collections::HashMap;
+use std::hash::Hash;
 use std::net::{IpAddr, Ipv6Addr};
 use std::time::{Duration, SystemTime};
 
@@ -171,34 +172,41 @@ impl<G, D: Copy> Codes<G, D> {
     }
 }
 
-/// At most so many of something a minute for each client address.
-pub(super) struct Rate {
+/// At most so many of something in a window of time, for each client address or other key.
+pub(crate) struct Rate<K = IpAddr> {
     most: u32,
-    seen: HashMap<IpAddr, (SystemTime, u32)>,
+    window: Duration,
+    seen: HashMap<K, (SystemTime, u32)>,
 }
 
-impl Rate {
-    pub(super) fn new(most: u32) -> Self {
-        Self { most, seen: HashMap::new() }
+impl<K: Copy + Eq + Hash> Rate<K> {
+    /// So many a minute.
+    pub(crate) fn new(most: u32) -> Self {
+        Self::per(WINDOW, most)
+    }
+
+    pub(crate) fn per(window: Duration, most: u32) -> Self {
+        Self { most, window, seen: HashMap::new() }
     }
 
     /// The seconds to wait, when this client has had its share.
-    pub(super) fn over(&self, client: IpAddr, now: SystemTime) -> Option<u64> {
+    pub(crate) fn over(&self, client: K, now: SystemTime) -> Option<u64> {
         let &(start, count) = self.seen.get(&client)?;
-        let age = now.duration_since(start).ok().filter(|age| *age < WINDOW)?;
-        (count >= self.most).then(|| (WINDOW - age).as_secs().max(1))
+        let age = now.duration_since(start).ok().filter(|age| *age < self.window)?;
+        (count >= self.most).then(|| (self.window - age).as_secs().max(1))
     }
 
-    pub(super) fn count(&mut self, client: IpAddr, now: SystemTime) {
+    pub(crate) fn count(&mut self, client: K, now: SystemTime) {
         if !self.seen.contains_key(&client) && self.seen.len() >= MOST_RATED {
-            self.seen.retain(|_, (start, _)| fresh(*start, now, WINDOW));
+            let window = self.window;
+            self.seen.retain(|_, (start, _)| fresh(*start, now, window));
             if self.seen.len() >= MOST_RATED {
                 let oldest = self.seen.iter().min_by_key(|(_, (start, _))| *start).map(|(client, _)| *client);
                 oldest.map(|client| self.seen.remove(&client));
             }
         }
         let seen = self.seen.entry(client).or_insert((now, 0));
-        if !fresh(seen.0, now, WINDOW) {
+        if !fresh(seen.0, now, self.window) {
             *seen = (now, 0);
         }
         seen.1 = seen.1.saturating_add(1);

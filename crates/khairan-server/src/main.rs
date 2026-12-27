@@ -143,6 +143,7 @@ fn start(config: Config) -> Result<(), String> {
         name: config.name.clone(),
         public_url: config.public_url.clone(),
         policy: config.policy,
+        everyone_creates_projects: config.project_creators.is_none(),
     };
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|e| format!("cannot start: {e}"))?;
     let updated = store.updated_from_copy().is_some();
@@ -166,8 +167,9 @@ async fn listen(config: Config, info: Info, data: Data, updated: bool) -> Result
     let limits = Limits::default();
     let client = outbound(&config, khairan_server_outbound::Limits::default()).map_err(|e| format!("identity_provider: {e}"))?;
     let provider = Provider::new(&config, client);
-    let sign_in = oauth::router(&config, provider, data.clone(), log.clone(), Arc::new(SystemTime::now));
-    let app = app(&info, data.clone(), sign_in, &limits, log.clone());
+    let clock: oauth::Clock = Arc::new(SystemTime::now);
+    let sign_in = oauth::router(&config, provider, data.clone(), log.clone(), clock.clone());
+    let app = app(&info, data.clone(), sign_in, clock, &limits, log.clone());
     tokio::spawn(maintain_daily(data, config.audit_retention_days, log));
     serve(listener, app, config.tls.map(TlsAcceptor::from), limits, stop).await;
     Ok(())

@@ -91,6 +91,7 @@ fn a_minimal_configuration_loads_with_the_contract_defaults() {
     assert_eq!(config.identity_provider.groups_claim, "groups");
     assert_eq!(config.identity_provider.client_secret.expose(), SECRET);
     assert_eq!(config.allowed_groups, None);
+    assert_eq!(config.project_creators, None);
     assert!(config.tls.is_none());
     assert_eq!(config.proxy_addresses, ["10.0.0.2".parse::<IpAddr>().unwrap()]);
 }
@@ -351,6 +352,17 @@ fn values_out_of_bounds_are_refused() {
     }
     // An empty list would read as "nobody" as well as "everybody".
     Site::new().with("[access]", "[access]\nallowed_groups = []").refused(&["access.allowed_groups"]);
+}
+
+#[test]
+fn who_may_create_projects_is_everyone_some_groups_or_the_administrators_alone() {
+    let creators = |value: &str| {
+        let site = Site::new().with("[access]", &format!("[access]\nproject_creators = {value}"));
+        site.load().unwrap().project_creators
+    };
+    assert_eq!(creators("[\"team-leads\"]"), Some(vec!["team-leads".to_owned()]));
+    assert_eq!(creators("[]"), Some(Vec::new()));
+    Site::new().with("[access]", "[access]\nproject_creators = [\"\"]").refused(&["access.project_creators"]);
 }
 
 #[test]

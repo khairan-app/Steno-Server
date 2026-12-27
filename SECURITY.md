@@ -50,6 +50,8 @@ and this section completed, before any first release. In short:
 ### Who can read what
 
 - People sign in through the company's identity provider. The server keeps no passwords.
+- A browser's session ends after two hours without a request and twelve in any case. Give the server
+  a host name of its own: another service on the same name, on another port, could replace the cookie.
 - Somebody removed from the provider can no longer sign in, but the app they signed in with keeps
   reading until that sign-in ends (`access.sign_in_days`, 7 days by default), unless an administrator
   closes their account.

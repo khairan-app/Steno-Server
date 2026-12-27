@@ -41,6 +41,7 @@ fn the_same_issuer_and_subject_are_the_same_person() {
         email: None,
         device_name: "Khairan (macOS)",
         administrator_by_group: None,
+        project_creator: false,
     };
     assert_ne!(store.sign_in(at(0), &other, WEEK).unwrap().0, ada);
 }
@@ -51,7 +52,15 @@ fn oversized_identities_are_refused() {
     let store = Store::open(&tmp.data()).unwrap();
     let long = "x".repeat(3000);
     for (issuer, subject) in [(long.as_str(), "ada"), ("https://id.orbis.example", long.as_str()), ("", "ada")] {
-        let who = SignIn { issuer, subject, name: "Ada", email: None, device_name: "Khairan (Linux)", administrator_by_group: None };
+        let who = SignIn {
+            issuer,
+            subject,
+            name: "Ada",
+            email: None,
+            device_name: "Khairan (Linux)",
+            administrator_by_group: None,
+            project_creator: false,
+        };
         assert!(matches!(store.sign_in(at(0), &who, WEEK), Err(Error::InvalidInput(_))));
     }
 }
@@ -143,6 +152,7 @@ fn a_device_whose_sign_in_reached_its_end_is_no_longer_listed() {
         email: None,
         device_name: "Khairan (Linux)",
         administrator_by_group: None,
+        project_creator: false,
     };
     let (_, new) = store.sign_in(later, &who, WEEK).unwrap();
     let ada = store.authenticate(later, &new.access_token).unwrap();
@@ -197,6 +207,7 @@ fn a_closed_account_is_said_to_every_token_that_was_issued() {
         email: None,
         device_name: "Khairan (Linux)",
         administrator_by_group: None,
+        project_creator: false,
     };
     assert!(matches!(store.sign_in(at(3), &who, WEEK), Err(Error::AccountClosed)));
 }

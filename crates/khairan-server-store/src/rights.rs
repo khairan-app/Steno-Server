@@ -30,7 +30,7 @@ impl Role {
         }
     }
 
-    fn named(name: &str) -> Result<Self, Error> {
+    pub(crate) fn named(name: &str) -> Result<Self, Error> {
         match name {
             "reader" => Ok(Self::Reader),
             "contributor" => Ok(Self::Contributor),
@@ -73,17 +73,28 @@ pub struct Proof<'t> {
 /// meeting, a title or a text.
 #[derive(Debug)]
 pub struct Administration<'t> {
-    tx: &'t Tx<'t>,
-    actor: Actor,
+    pub(crate) tx: &'t Tx<'t>,
+    pub(crate) actor: Actor,
+}
+
+/// A project's name as it is kept.
+pub(crate) fn project_name(name: &str) -> Result<&str, Error> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 120 || name.chars().any(char::is_control) {
+        return Err(Error::InvalidInput("a project name is one line of 1 to 120 characters"));
+    }
+    Ok(name)
 }
 
 impl<'t> Tx<'t> {
-    /// Refuses a closed account, an unknown person, and a device that is revoked or someone else's.
+    /// Refuses a closed account, an unknown person, a device that is revoked or someone else's, and
+    /// a session that was ended.
     pub(crate) fn check_actor(&self, actor: &Actor) -> Result<(), Error> {
         let known: bool = self.db.query_row(
             "SELECT EXISTS (SELECT 1 FROM person WHERE id = ?1 AND closed_at IS NULL)
-             AND (?2 IS NULL OR EXISTS (SELECT 1 FROM device WHERE id = ?2 AND person_id = ?1 AND revoked_at IS NULL))",
-            params![actor.person, actor.device],
+             AND (?2 IS NULL OR EXISTS (SELECT 1 FROM device WHERE id = ?2 AND person_id = ?1 AND revoked_at IS NULL))
+             AND (?3 IS NULL OR EXISTS (SELECT 1 FROM session WHERE id = ?3 AND person_id = ?1))",
+            params![actor.person, actor.device, actor.session],
             |r| r.get(0),
         )?;
         if known { Ok(()) } else { Err(Error::Unauthorized) }
@@ -133,26 +144,27 @@ impl<'t> Tx<'t> {
     /// caller checks it.
     pub fn create_project(&'t self, actor: &Actor, name: &str) -> Result<Proof<'t>, Error> {
         self.check_actor(actor)?;
-        let name = name.trim();
-        if name.is_empty() || name.chars().count() > 120 || name.chars().any(char::is_control) {
-            return Err(Error::InvalidInput("a project name is one line of 1 to 120 characters"));
-        }
+        let name = project_name(name)?;
         let project = Id::random()?;
         self.change(|| {
             self.db.execute(
                 "INSERT INTO project (id, name, created_by, created_at) VALUES (?1, ?2, ?3, ?4)",
                 params![project, name, actor.person, self.now],
             )?;
-            self.write_grant(project, actor.person, Role::Owner, actor.person)?;
+            self.write_grant(project, actor.person, Role::Owner, actor.person, false)?;
             self.record(&Record { project: Some(project), role: Some(Role::Owner), ..Record::by(Action::ProjectCreated, actor) })
         })?;
         self.authorize(actor, project, Right::Manage)
     }
 
-    fn write_grant(&self, project: Id, person: Id, role: Role, by: Id) -> Result<(), Error> {
+    fn write_grant(&self, project: Id, person: Id, role: Role, by: Id, by_administrator: bool) -> Result<(), Error> {
+        // That an administrator stepped in stays shown until the person is removed.
         self.db.execute(
-            "INSERT OR REPLACE INTO project_grant (project_id, person_id, role, granted_by, granted_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![project, person, role.name(), by, self.now],
+            "INSERT INTO project_grant (project_id, person_id, role, granted_by, granted_at, by_administrator)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT (project_id, person_id) DO UPDATE SET role = excluded.role, granted_by = excluded.granted_by,
+                 granted_at = excluded.granted_at, by_administrator = by_administrator OR excluded.by_administrator",
+            params![project, person, role.name(), by, self.now, by_administrator],
         )?;
         Ok(())
     }
@@ -171,7 +183,15 @@ impl<'t> Tx<'t> {
 
     /// Gives or changes a role (`Some`), or removes it (`None`). Every refusal comes before the
     /// first change.
-    fn set_role(&self, event: Record, by: Id, project: Id, person: Id, role: Option<Role>, may_be_ownerless: bool) -> Result<(), Error> {
+    pub(crate) fn set_role(
+        &self,
+        event: Record,
+        by: Id,
+        project: Id,
+        person: Id,
+        role: Option<Role>,
+        may_be_ownerless: bool,
+    ) -> Result<(), Error> {
         let open: bool =
             self.db.query_row("SELECT EXISTS (SELECT 1 FROM person WHERE id = ?1 AND closed_at IS NULL)", [person], |r| r.get(0))?;
         let before = self.role(person, project)?;
@@ -192,7 +212,7 @@ impl<'t> Tx<'t> {
         };
         self.change(|| {
             match role {
-                Some(role) => self.write_grant(project, person, role, by)?,
+                Some(role) => self.write_grant(project, person, role, by, event.as_administrator)?,
                 None => {
                     // The subscription goes with the membership.
                     self.db.execute("DELETE FROM subscription WHERE project_id = ?1 AND person_id = ?2", [project, person])?;
@@ -212,7 +232,7 @@ impl<'t> Tx<'t> {
 
     /// Gives or takes the administrator role as the group at the identity provider says, and logs
     /// each change. Who the operator named is not touched.
-    pub(crate) fn follow_admin_group(&self, person: Id, member: bool) -> Result<(), Error> {
+    pub(crate) fn follow_admin_group(&self, person: Id, member: bool, interface: Interface) -> Result<(), Error> {
         let (from, to, action) = if member {
             ("member", "group_admin", Action::AdministratorGrantedByGroup)
         } else {
@@ -222,7 +242,7 @@ impl<'t> Tx<'t> {
             let changed =
                 self.db.execute("UPDATE person SET server_role = ?3 WHERE id = ?1 AND server_role = ?2", params![person, from, to])?;
             if changed == 1 {
-                self.record(&Record { person: Some(person), ..Record::new(action, Interface::App) })?;
+                self.record(&Record { person: Some(person), ..Record::new(action, interface) })?;
             }
             Ok(())
         })
@@ -258,7 +278,7 @@ impl Proof<'_> {
 }
 
 impl Administration<'_> {
-    fn record(&self, action: Action) -> Record {
+    pub(crate) fn record(&self, action: Action) -> Record {
         Record { as_administrator: true, ..Record::by(action, &self.actor) }
     }
 
@@ -292,14 +312,19 @@ impl Administration<'_> {
                 Some(true) => Ok(()),
                 Some(false) => {
                     db.execute("UPDATE person SET closed_at = ?2 WHERE id = ?1", params![person, self.tx.now])?;
+                    db.execute("DELETE FROM session WHERE person_id = ?1", [person])?;
                     self.tx.record(&Record { person: Some(person), ..self.record(Action::AccountClosed) })
                 }
             }
         })
     }
 
-    /// Signs a person out of all their devices.
+    /// Signs a person out of all their devices and browsers.
     pub fn revoke_devices(&self, person: Id) -> Result<(), Error> {
+        let sql = "SELECT EXISTS (SELECT 1 FROM person WHERE id = ?1)";
+        if !self.tx.db.query_row(sql, [person], |r| r.get::<_, bool>(0))? {
+            return Err(Error::NotFound);
+        }
         self.tx.change(|| {
             let devices = self
                 .tx
@@ -310,6 +335,9 @@ impl Administration<'_> {
             for device in devices {
                 self.tx.revoke(device)?;
                 self.tx.record(&Record { person: Some(person), target_device: Some(device), ..self.record(Action::DeviceRevoked) })?;
+            }
+            for session in self.tx.end_sessions_of(person)? {
+                self.tx.record(&Record { person: Some(person), session: Some(session), ..self.record(Action::SignedOut) })?;
             }
             Ok(())
         })

@@ -268,6 +268,7 @@ fn no_name_is_printed() {
         email: Some("ada@orbis.example"),
         device_name: "laptop",
         administrator_by_group: None,
+        project_creator: false,
     };
     assert!(!format!("{who:?}").contains("orbis"));
 }

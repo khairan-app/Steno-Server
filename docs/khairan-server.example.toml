@@ -54,6 +54,10 @@ client_secret_file = "/etc/khairan-server/client-secret"
 admin_group = "khairan-admins"
 # Only the members of these groups may sign in. Without the key, everyone the provider knows may.
 #allowed_groups = ["staff"]
+# Only the members of these groups, and the administrators, may create a project. Without the key,
+# everyone who signs in may. An empty list, [], means the administrators only (unlike
+# allowed_groups, where an empty list is refused). A change of group counts from the next sign-in.
+#project_creators = ["team-leads"]
 # Days a sign-in of the app lasts, from 1 to 90; then the person signs in with the provider again.
 # It is also how long somebody removed from the directory can still read what they had access to,
 # unless an administrator closes their account.
