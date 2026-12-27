@@ -121,8 +121,9 @@ fn what_is_shown_of_them_has_no_name() {
             let meeting = tx.authorize(&o.ada, o.project, Right::Read)?.meeting(entry)?;
             assert_eq!((meeting.shared_by, meeting.sharer_left), (None, true));
             let people = tx.administrator(&o.zoe)?.people()?;
-            let listed = people.iter().find(|p| p.id == bye.person).unwrap();
-            assert_eq!((&listed.name, &listed.email, listed.projects), (&None, &None, 0));
+            // Last: an empty name would come before everybody's.
+            let listed = people.last().unwrap();
+            assert_eq!((listed.id, &listed.name, &listed.email, listed.projects), (bye.person, &None, &None, 0));
             let history = tx.authorize(&o.ada, o.project, Right::Manage)?.history(None)?;
             let theirs: Vec<_> = history.events.iter().filter_map(|e| e.person.as_ref()).filter(|p| p.id == bye.person).collect();
             assert!(!theirs.is_empty() && theirs.iter().all(|p| p.name.is_none()), "{theirs:?}");

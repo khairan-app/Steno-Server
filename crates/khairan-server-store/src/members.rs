@@ -330,11 +330,11 @@ impl Administration<'_> {
         self.tx.db.query_row(sql, [project], |r| Ok((r.get(0)?, r.get(1)?))).optional()?.ok_or(Error::NotFound)
     }
 
-    /// Everybody who ever signed in.
+    /// Everybody who ever signed in, those without a name any more last.
     pub fn people(&self) -> Result<Vec<AdminPerson>, Error> {
         let sql = "SELECT p.id, iif(p.erased_at IS NULL, p.name, NULL), p.email, p.server_role <> 'member', p.closed_at IS NOT NULL,
                      (SELECT count(DISTINCT r.project_id) FROM project_role r WHERE r.person_id = p.id)
-                   FROM person p ORDER BY p.name, p.id";
+                   FROM person p ORDER BY p.erased_at IS NOT NULL, p.name, p.id";
         let mut statement = self.tx.db.prepare(sql)?;
         let people = statement.query_map([], |r| {
             let (id, name, email) = (r.get(0)?, r.get(1)?, r.get(2)?);

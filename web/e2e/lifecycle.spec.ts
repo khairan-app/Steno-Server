@@ -186,7 +186,7 @@ test('an administrator erases the name of somebody who left, and withdraws what 
 
   const withdraw = erased.getByRole('button', { name: 'Retirer tout ce que cette personne a partagé : ancien membre' });
   await withdraw.click();
-  await expect(dialog).toContainText('1 réunion, dans 1 projet, vont être retirées');
+  await expect(page.getByRole('dialog', { name: 'Retirer tout ce que cette personne a partagé ?' })).toContainText('À retirer : 1 réunion, dans 1 projet');
   await accessible(page);
   await fits();
   await dialog.getByRole('button', { name: 'Retirer définitivement' }).click();

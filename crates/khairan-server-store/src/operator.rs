@@ -64,7 +64,7 @@ impl std::fmt::Debug for Person {
 fn people(db: &Connection, filter: &str, params: impl rusqlite::Params) -> Result<Vec<Person>, Error> {
     let sql = format!(
         "SELECT id, iif(erased_at IS NULL, name, NULL), email, server_role <> 'member', server_role = 'group_admin', closed_at IS NOT NULL
-         FROM person {filter} ORDER BY name, id"
+         FROM person {filter} ORDER BY erased_at IS NOT NULL, name, id"
     );
     let people = db
         .prepare(&sql)?

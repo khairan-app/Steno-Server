@@ -52,7 +52,11 @@
 </script>
 
 <Dialog
-  title={what === 'erase' ? t('Effacer le nom de {name} ?', { name: called }) : t('Retirer tout ce que {name} a partagé ?', { name: called })}
+  title={what === 'erase'
+    ? t('Effacer le nom de {name} ?', { name: called })
+    : name === null
+      ? t('Retirer tout ce que cette personne a partagé ?')
+      : t('Retirer tout ce qu’a partagé {name} ?', { name })}
   confirm={what === 'erase' ? t('Effacer définitivement') : t('Retirer définitivement')}
   danger
   ready={what === 'erase' ? sameName(typed, called) : !!shared?.meetings}
@@ -73,7 +77,7 @@
     {:else}
       {#if shared}
         <p role="status">
-          {t('{meetings}, dans {projects}, vont être retirées, projets archivés compris.', {
+          {t('À retirer : {meetings}, dans {projects}, projets archivés compris.', {
             meetings: tn(shared.meetings, '{n} réunion', '{n} réunions'),
             projects: tn(shared.projects, '{n} projet', '{n} projets'),
           })}
