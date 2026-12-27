@@ -21,6 +21,16 @@ wish.
 None: there is no release yet, and no server code. This section will say which versions receive
 security fixes once a first version is published.
 
+## Knowing that a fix exists
+
+The server never calls the project, so **it cannot tell you that it is out of date, and the project
+cannot tell you either**. Watching for fixes is the operator's job, once there are releases:
+
+- on GitHub, this repository's **Watch → Custom → Releases** and **Security alerts**;
+- or, without an account, the feed of its releases
+  (`https://github.com/khairan-app/Steno-Server/releases.atom`) and its
+  [security advisories](https://github.com/khairan-app/Steno-Server/security/advisories).
+
 ## Security model
 
 The full threat model is in [`docs/design.md`](docs/design.md#threat-model). It must be reviewed,
@@ -63,3 +73,14 @@ TLS in front of the server, the identity provider's configuration, and applying 
 with administrative access to the host or its database can read the stored meetings: the
 "administrators have no access to content" guarantee is about the server's administrator role, not
 about the people who run the machine.
+
+**Whoever administers the identity provider can open any project**: they decide who is in the groups
+that hold a role, and who a person is. A role gained through a group is shown to the project's owners;
+signing in as someone else shows only in the provider's own log. Choose who administers a group that
+holds a role with as much care as who is in it.
+
+### If the server is in the wrong hands
+
+It can read everything that was shared to it, show false minutes in its projects and take back the
+copies it gave, with what a person had merged from them into a meeting of their own. It can do nothing
+else to a meeting recorded on a computer, and receives nothing that a person did not choose to share.
