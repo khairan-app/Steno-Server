@@ -75,14 +75,14 @@
             <time datetime={event.at}>{moment(event.at)}</time>
             {#if event.by_administrator}<span>{t('en tant qu’administrateur')}</span>{/if}
             {#if onproject && event.project}
-              {@const project = event.project}
+              {const project = $derived(event.project)}
               <button type="button" class="link" onclick={() => onproject(project)}>{t('Projet : {name}', { name: called(project) })}</button>
             {:else if projects && event.project}
               <span>{t('Projet : {name}', { name: called(event.project) })}</span>
             {/if}
             {#if via}<span>{through(event.interface)}</span>{/if}
             {#if event.meeting && onmeeting}
-              {@const meeting = event.meeting}
+              {const meeting = $derived(event.meeting)}
               {#if !opens || opens(event)}
                 <button type="button" class="link" onclick={() => onmeeting(meeting.id)}>{t('Réunion {id}', { id: short(meeting.id) })}</button>
               {:else}
@@ -91,7 +91,7 @@
               {#if meeting.shared_by}<span>{t('partagée par {name}', { name: called(meeting.shared_by) })}</span>{/if}
             {/if}
             {#if onperson && event.by}
-              {@const by = event.by}
+              {const by = $derived(event.by)}
               <button type="button" class="link" aria-label={t('Ses actions : {name}', { name: called(by) })} onclick={() => onperson(by)}>{t('Ses actions')}</button>
             {/if}
           </div>

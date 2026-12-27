@@ -55,7 +55,7 @@
         <Icon name="menu" size={18} /> {t('Menu')}
       </button>
     </div>
-    <div class="drawer" class:open id="menu">
+    <div class={['drawer', { open }]} id="menu">
       <nav aria-label={t('Navigation principale')}>
         <ul>
           {#each links as link (link.path)}

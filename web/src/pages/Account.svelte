@@ -44,7 +44,7 @@
 
 <svelte:head><title>{t('Mon compte')} · {session.server || 'Khairan'}</title></svelte:head>
 
-<h1 tabindex="-1" use:arrival>{t('Mon compte')}</h1>
+<h1 tabindex="-1" {@attach arrival}>{t('Mon compte')}</h1>
 <p class="lead"><bdi>{session.me?.name}</bdi> · {session.me?.role === 'admin' ? t('Administrateur') : t('Membre')}</p>
 
 {#if list.failure}<Problem failure={list.failure} retry={() => list.load()} />{/if}

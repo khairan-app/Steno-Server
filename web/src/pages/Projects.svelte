@@ -47,7 +47,7 @@
 <svelte:head><title>{t('Mes projets')} · {session.server || 'Khairan'}</title></svelte:head>
 
 <div class="page-head">
-  <h1 tabindex="-1" use:arrival>{t('Mes projets')}</h1>
+  <h1 tabindex="-1" {@attach arrival}>{t('Mes projets')}</h1>
   {#if session.me?.can_create_projects}
     <button type="button" class="btn primary" onclick={open}><Icon name="plus" /> {t('Nouveau projet')}</button>
   {/if}

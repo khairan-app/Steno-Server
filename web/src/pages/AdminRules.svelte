@@ -34,7 +34,7 @@
 {#if rules.data === null}
   {#if !rules.failure}<p class="quiet section" role="status">{t('Chargement…')}</p>{/if}
 {:else}
-  {@const data = rules.data}
+  {const data = $derived(rules.data)}
   <ul class="rows">
     {#each RULES.filter((rule) => rule.name !== 'team_settings') as rule (rule.name)}
       <li>
@@ -51,7 +51,7 @@
     <p>{ruleSentence('team_settings', data)}</p>
     <code>policy.team_settings_file</code>
     {#if data.team_settings}
-      {@const { text, left_out } = data.team_settings}
+      {const { text, left_out } = $derived(data.team_settings)}
       <!-- Outside data: shown as text. It scrolls inside itself, so the keyboard can reach it. -->
       <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
       <pre tabindex="0" role="region" aria-label={t('Texte des réglages d’équipe')}>{text}</pre>
@@ -64,6 +64,9 @@
 {/if}
 
 <style>
+  .section > button + p {
+    margin-top: 12px;
+  }
   .what p {
     margin: 0 0 2px;
     text-wrap: pretty;

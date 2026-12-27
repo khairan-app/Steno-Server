@@ -105,8 +105,8 @@
 {/if}
 
 {#if asked}
-  {@const { what, person } = asked}
-  {@const name = person.name}
+  {const { what, person } = $derived(asked)}
+  {const name = $derived(person.name)}
   <Dialog
     title={what === 'close'
       ? t('Fermer le compte de {name} ?', { name })

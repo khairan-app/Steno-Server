@@ -183,7 +183,7 @@
   <p>{t('Chaque événement est lié au précédent : un événement changé ou retiré se voit. Le serveur vérifie au démarrage et chaque jour.')}</p>
   {#if verification.failure}<Problem failure={verification.failure} retry={() => verification.load()} />{/if}
   {#if verification.data}
-    {@const last = verification.data.last}
+    {const last = $derived(verification.data.last)}
     <div role="status">
       {#if verifying}
         <p class="quiet">{t('Vérification en cours…')}</p>

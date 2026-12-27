@@ -10,7 +10,7 @@
 
 <div class="card">
   <span class="mark"><Logo size={32} /></span>
-  <h1 tabindex="-1" use:arrival>{t('Page introuvable')}</h1>
+  <h1 tabindex="-1" {@attach arrival}>{t('Page introuvable')}</h1>
   <p>{t('Cette adresse ne mène à rien sur ce serveur. Elle a peut-être été recopiée en partie.')}</p>
   <a class="btn" href="/">{t('Aller à l’accueil')}</a>
 </div>
