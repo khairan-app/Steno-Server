@@ -19,7 +19,8 @@ host, or with a backup, can read all of it**, meetings included: encrypting the 
 | Data | What exactly | Who sees it through the server | How long | How it goes |
 |---|---|---|---|---|
 | People | For each person who signed in once: the name and e-mail address the identity provider gave, updated at each sign-in; the provider's address and the person's id there; whether they administer or may create projects; when their account was closed | Administrators see the name, address, role and projects of everybody. Members of a project see each other's names. An owner or administrator adding somebody to a project finds them by name or address | **For ever**: nothing deletes a person | Not built |
-| Devices and browser sign-ins | Per computer: « Khairan (macOS) » or « Khairan (Linux) », never the computer's name, when it first and last connected, when it was signed out. Per browser: when it signed in and was last used. Only hashes of the keys that open them | The person, in « Mon compte ». Administrators can sign somebody's devices out, without a list of them | A browser's sign-in ends after 2 hours unused and 12 hours at most, and is removed at a later sign-in. A computer's record is kept as long as its person | Signing out, or closing the account. A computer's record stays |
+| Devices and browser sign-ins | Per computer: « Khairan (macOS) » or « Khairan (Linux) », never the computer's name, when it first and last connected, when it was signed out. Per browser: when it signed in and was last used. For both, when the identity provider was last asked about the person and last answered. Only hashes of the keys that open them | The person, in « Mon compte ». Administrators can sign somebody's devices out, without a list of them | A browser's sign-in ends after 2 hours unused and 12 hours at most, and is removed at a later sign-in. A computer's record is kept as long as its person | Signing out, or closing the account. A computer's record stays |
+| The identity provider's refresh tokens | One for each computer and each browser signed in, when the provider gives one, encrypted with the key `directory.key` kept beside the database | Nobody through the server, which only sends it back to the provider. Whoever has the host has the key too | As long as its sign-in | Deleted with the device or the session. In no backup |
 | Projects and roles | A project's name, who created it and when; who has which role, given by whom and when; who subscribed to it | Its members; administrators | Until removed | Removing the person from the project; deleting the project |
 | Shared meetings | The file the app sent: summary, decisions, actions, and the transcript only when its sender ticked it. So the names and words of the people in the meeting, **members or not, of Orbis or not**. Beside it: who shared it, into which project, when the meeting started and ended | The members of the project. **An administrator who is not a member does not** | Until removed: nothing deletes one by itself | The person who shared it, or an owner of the project, removes it in the app; or the project is deleted |
 | Audit log | See [below](#the-audit-log) | Administrators; a project's owners for their project | One year unless Orbis sets otherwise | With age only |
@@ -34,17 +35,20 @@ Orbis's, not the server's.
 
 - **Sound.** Recording and transcription stay on each computer; the server takes text only.
 - **Confidential meetings and projects**: the app does not send them.
-- **Passwords**: people sign in at the identity provider, whose tokens the server does not keep.
+- **Passwords**: people sign in at the identity provider. What the server keeps of it is a refresh
+  token (see the table), never the password.
 - **The titles of meetings, outside the shared file itself**: neither the database nor the log holds
   one, so the log of who read what says no title.
 - **IP addresses in the audit log.**
 
 ## The audit log
 
-It holds who did what and when: sign-ins and sign-outs, devices signed out, projects and roles,
+It holds who did what and when: sign-ins and sign-outs, devices signed out, sign-ins ended because
+the identity provider no longer vouched for the person (`sign_in_ended`), projects and roles,
 meetings shared, updated or removed, **each meeting received by somebody's app**, accounts closed
-and reopened, the administrator role given or taken, restores, downloads of the log. It holds ids
-only: the names are looked up when a page is read.
+and reopened, the administrator role given or taken, restores, downloads of the log, and an
+administrator's request for everything one person did. It holds ids only: the names are looked up
+when a page is read.
 
 - It is kept **one year**, unless `[audit] retention_days` in the configuration says otherwise (one
   day at least). Older events are deleted every day.
@@ -99,9 +103,14 @@ Editing the database by hand is not supported: it can break the log's chain and 
 
 ## After a person leaves
 
-Removing somebody at the identity provider stops new sign-ins, **not the app already signed in**,
-which reads until its sign-in ends (`access.sign_in_days`, 7 days by default): **close their
-account**. A closed account keeps its name, address, roles and devices' records, so that it can be
+Somebody removed at the identity provider, or taken out of the allowed groups, is **not** served for
+as long as a sign-in may last (`access.sign_in_days`): while they use the server, it asks the
+provider about them again every 15 minutes, and signs them out when it says no. When the provider
+does not answer, or gave nothing to ask with, its last word holds for **a day at most**. **Closing
+their account stops them at once.** It also has the app delete the copies it fetched, which a
+sign-in ended by the provider does not.
+
+A closed account keeps its name, address, roles and devices' records, so that it can be
 reopened and the log still says who it was. The meetings they shared stay in their projects, for the
 members, with their name, until an owner removes them.
 
