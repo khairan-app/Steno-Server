@@ -461,7 +461,6 @@ impl Tx<'_> {
         })
     }
 
-    /// Whether this call is the one that revoked the device.
     /// Signs out the computers past [`MOST_SIGNED_IN`], `new` being one that stays. Run inside a
     /// change.
     fn make_room_for_device(&self, person: Id, new: Id) -> Result<(), Error> {
@@ -482,6 +481,7 @@ impl Tx<'_> {
         Ok(())
     }
 
+    /// Whether this call is the one that revoked the device.
     pub(crate) fn revoke(&self, device: Id) -> Result<bool, Error> {
         let revoked =
             self.db.execute("UPDATE device SET revoked_at = ?2 WHERE id = ?1 AND revoked_at IS NULL", params![device, self.now])?;
