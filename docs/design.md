@@ -453,6 +453,8 @@ is its design language and its building blocks, not its screens.
 
 Where the images are published is settled with the first release (#55).
 
+The binary is called `khairan-server`.
+
 ### Stack (decided, Q6)
 
 Two aims decide it: **as secure as possible, and as few resources as possible**.

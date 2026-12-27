@@ -1,0 +1,7 @@
+/target
+.DS_Store
+CLAUDE.local.md
+# What a server writes: never in the repository.
+*.db
+*.db-wal
+*.db-shm

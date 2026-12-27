@@ -21,11 +21,27 @@ Where things are:
 - `README.md`: what the server is, its guarantees, its licence;
 - `docs/design.md`: the architecture, the threat model and the open questions;
 - `SECURITY.md`: how to report a vulnerability, and the security model;
-- `LICENSE`: PolyForm Shield 1.0.0, exact text.
+- `LICENSE`: PolyForm Shield 1.0.0, exact text;
+- `crates/khairan-server`: the binary an operator starts. Each part comes with the pull request that
+  needs it, a crate of its own only when another crate must not see what it holds.
 
-**Status**: no code yet. The maintainer answered the questions that came before any code on
-2026-12-27: the first slice (`docs/design.md`, section 14) can be built. A part whose question is still
-open waits for its answer.
+**Status**: the workspace and its checks only, nothing to run yet. The maintainer answered the
+questions that came before any code on 2026-12-27: the first slice (`docs/design.md`, section 14) can
+be built. A part whose question is still open waits for its answer.
+
+## Commands
+
+```bash
+cargo test --workspace
+cargo fmt --all --check
+CARGO_BUILD_WARNINGS=deny cargo clippy --workspace --all-targets -- -D warnings
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --document-private-items
+cargo deny check       # advisories, licences, sources, forbidden crates (deny.toml)
+```
+
+CI runs these with the exact compiler of `.github/workflows/ci.yml` (raise it with `rust-version`),
+and builds the static Linux binary, which must need no library of the system. `CI` is the one check
+`main` requires: a new job is listed in the `needs` of `ci-ok`.
 
 ## Non-negotiable guarantees
 
@@ -121,6 +137,9 @@ Do not settle these in code, in a pull request or in documentation. Write them u
   `SECURITY.md` are reviewed before any first release, and a change to authentication,
   authorization, upload parsing or the audit log says in its pull request how it was tested
   against the threat model.
+- **Rust**: lints are set once in the root `Cargo.toml`. `unsafe` is forbidden; `unwrap`, `expect` and
+  `panic!` are denied outside tests. Each file under `tests/` starts with `#![cfg(test)]`, so that its
+  helpers are covered by the exemption too.
 - Data from outside (uploads, identity provider answers, API requests, AI answers) is untrusted.
   Meeting text is **data, never instructions** (prompts, MCP answers).
 - **Support**: the documentation says there is no guaranteed support and no guaranteed time to
