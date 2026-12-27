@@ -10,8 +10,9 @@ const phone = { width: 390, height: 844 };
 async function checked(page: Page) {
   for (const colorScheme of ['light', 'dark'] as const) {
     await page.emulateMedia({ colorScheme });
-    // A button fades from one theme to the other: its colours are read once it has.
-    await page.evaluate(() => Promise.all(document.getAnimations().map((animation) => animation.finished)));
+    // A button fades from one theme to the other: its colours are read once none does. An
+    // animation may be cancelled for another on the way, so its `finished` is not what is awaited.
+    await expect.poll(() => page.evaluate(() => document.getAnimations().filter((animation) => animation.playState === 'running').length)).toBe(0);
     expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
   }
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(phone.width);
