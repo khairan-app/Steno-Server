@@ -13,6 +13,7 @@ mod files;
 mod groups;
 mod journal;
 mod lifecycle;
+mod limits;
 #[cfg(test)]
 mod measure;
 mod meetings;
@@ -48,6 +49,7 @@ pub use error::Error;
 pub use export::{Exported, ServedBy};
 pub use groups::{AdminGroup, GroupRole};
 pub use journal::{Cursor, Entry, LOG_PAGE, Log, LogEvent, Period, Wanted};
+pub use limits::{Holding, Limit, StorageLimits};
 pub use meetings::{CheckedMeeting, MANIFEST_ENTRIES, MANIFEST_PROJECTS, Meeting, MeetingFacts, Project, Shared, Status};
 pub use members::{AdminPerson, AdminProject, Event, Found, HISTORY_PAGE, History, Member, Named, OwnRole};
 pub use operator::{Operator, Person};
@@ -81,6 +83,8 @@ pub struct Store {
     server_id: Id,
     /// [`RESERVE`], unless a test sets another.
     reserve: u64,
+    /// The operator's limits, none unless [`Store::limit_storage`] set some.
+    limits: StorageLimits,
     update_copy: Option<PathBuf>,
     _lock: Taken,
 }
@@ -131,6 +135,7 @@ impl Store {
             sealer,
             server_id,
             reserve: RESERVE,
+            limits: StorageLimits::default(),
             update_copy,
             _lock: lock,
         })

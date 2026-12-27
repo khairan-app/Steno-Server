@@ -6,6 +6,11 @@ import { until } from './dates';
 export type Role = 'reader' | 'contributor' | 'owner';
 export const ROLES: Role[] = ['reader', 'contributor', 'owner'];
 
+export interface Storage {
+  bytes: number;
+  limit: number;
+}
+
 export interface Named {
   id: string;
   name: string;
@@ -52,6 +57,8 @@ export interface Project {
   may_manage: boolean;
   members: Member[];
   groups: GroupRole[];
+  /** What it holds of its limit, for who may share there; `null` when there is none to say. */
+  storage: Storage | null;
 }
 
 export interface HistoryEvent {

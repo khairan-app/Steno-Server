@@ -17,6 +17,7 @@
   import { Remote } from '../lib/remote.svelte';
   import { arrival, navigate, router } from '../lib/router.svelte';
   import { session } from '../lib/session.svelte';
+  import { size } from '../lib/size';
   import AddPerson from './AddPerson.svelte';
   import ProjectGroups from './ProjectGroups.svelte';
   import ProjectHistory from './ProjectHistory.svelte';
@@ -226,6 +227,9 @@
     {#if myEnd}{t('Jusqu’au {date}.', { date: until(myEnd) })} {/if}
     {t('Les réunions se partagent depuis l’application Khairan.')}
   </p>
+  {#if data.storage}
+    <p class="held">{t('Ses réunions partagées occupent {held} sur {limit}.', { held: size(data.storage.bytes), limit: size(data.storage.limit) })}</p>
+  {/if}
 
   {#if project.failure}<Problem failure={project.failure} retry={() => project.load()} />{/if}
 

@@ -15,8 +15,8 @@ use axum::middleware::Next;
 use axum::response::{AppendHeaders, IntoResponse, Redirect, Response};
 use axum::routing::{delete, get, patch, post, put};
 use khairan_server_store::{
-    Actor, Administration, Creators, Error, GroupRole, History, Id, Member, Named, PersonAccess, Project, Proof, Reason, Right, Role,
-    Rules, Time, Tx,
+    Actor, Administration, Creators, Error, GroupRole, History, Holding, Id, Member, Named, PersonAccess, Project, Proof, Reason, Right,
+    Role, Rules, Time, Tx,
 };
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
@@ -114,6 +114,7 @@ pub(super) fn routes(web: Arc<Web>) -> Router {
         .route("/web/api/me", get(me))
         .route("/web/api/me/notice", post(read_notice))
         .route("/web/api/me/access", get(my_access))
+        .route("/web/api/me/storage", get(my_storage))
         .route("/web/api/me/log", get(trace::log))
         .route(OWN_EXPORT, get(trace::export))
         .route("/web/api/me/meetings", get(trace::meetings))
@@ -508,6 +509,17 @@ async fn my_access(State(web): State<Arc<Web>>, Extension(actor): Extension<Acto
     Ok(ok(&access(&found)))
 }
 
+/// What the person holds, of their limit. There is no such answer about anybody else.
+async fn my_storage(State(web): State<Arc<Web>>, Extension(actor): Extension<Actor>) -> Answer {
+    let holding = web.run(move |tx| tx.my_storage(&actor)).await?;
+    Ok(ok(&json!({ "storage": held(holding) })))
+}
+
+/// `null` when no limit is set, or for who is not told.
+fn held(holding: Option<Holding>) -> Value {
+    holding.map_or(Value::Null, |h| json!({ "bytes": h.bytes, "limit": h.limit }))
+}
+
 async fn person_access(State(web): State<Arc<Web>>, Extension(actor): Extension<Actor>, Path(person): Path<String>) -> Answer {
     let person = path_id(&person)?;
     let found = web.run(move |tx| tx.administrator(&actor)?.access_of(person)).await?;
@@ -521,18 +533,18 @@ fn group_role(g: &GroupRole) -> Value {
 
 async fn project(State(web): State<Arc<Web>>, Extension(actor): Extension<Actor>, Path(project): Path<String>) -> Answer {
     let project = path_id(&project)?;
-    let (name, mine, archived, may_manage, members, groups) = web
+    let (name, mine, archived, may_manage, members, groups, storage) = web
         .run(move |tx| match tx.authorize(&actor, project, Right::Read) {
             Ok(proof) => {
                 let info = proof.info()?;
                 let may_manage = info.role == Role::Owner || administers(tx, &actor)?;
-                Ok((info.name, Some(info.role), info.archived, may_manage, proof.members()?, proof.groups()?))
+                Ok((info.name, Some(info.role), info.archived, may_manage, proof.members()?, proof.groups()?, proof.storage()?))
             }
             // Not a member: the name and the members are the administrator's to see, no more.
             Err(Error::NotFound) if administers(tx, &actor)? => {
                 let administration = tx.administrator(&actor)?;
                 let (name, archived) = administration.project_summary(project)?;
-                Ok((name, None, archived, true, administration.members(project)?, administration.group_roles(project)?))
+                Ok((name, None, archived, true, administration.members(project)?, administration.group_roles(project)?, None))
             }
             Err(why) => Err(why),
         })
@@ -545,6 +557,7 @@ async fn project(State(web): State<Arc<Web>>, Extension(actor): Extension<Actor>
         "may_manage": may_manage,
         "members": members.iter().map(member).collect::<Vec<_>>(),
         "groups": groups.iter().map(group_role).collect::<Vec<_>>(),
+        "storage": held(storage),
     })))
 }
 
@@ -813,6 +826,7 @@ fn rules(info: &Info) -> Value {
         audit_retention_days,
         sign_in_days,
         max_file_bytes,
+        storage,
         allowed_groups,
         admin_group,
         // A digest, for the log. The text itself is below.
@@ -830,6 +844,9 @@ fn rules(info: &Info) -> Value {
         "audit_retention_days": audit_retention_days,
         "sign_in_days": sign_in_days,
         "max_file_bytes": max_file_bytes,
+        "max_project_bytes": storage.project,
+        "max_person_bytes": storage.person,
+        "max_server_bytes": storage.server,
         "allowed_groups": if allowed_groups.is_some() { "some_groups" } else { "everyone" },
         "admin_group": if admin_group.is_some() { "one_group" } else { "none" },
         "old_after_days": info.old_after_days,
@@ -869,7 +886,7 @@ async fn all_projects(State(web): State<Arc<Web>>, Extension(actor): Extension<A
         .iter()
         .map(|p| {
             json!({ "id": p.id.to_string(), "name": p.name, "members": p.members, "owners": p.owners, "meetings": p.meetings,
-                    "archived": p.archived })
+                    "archived": p.archived, "storage": held(p.storage) })
         })
         .collect();
     Ok(ok(&json!({ "projects": projects })))

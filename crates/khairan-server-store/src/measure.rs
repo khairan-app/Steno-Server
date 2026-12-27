@@ -83,8 +83,8 @@ fn world(size: usize) -> World {
         .transaction(Time::now(), |tx| {
             for (id, hash) in &entries {
                 tx.db.execute(
-                    "INSERT INTO shared_meeting (id, share_id, shared_by, project_id, file_hash, exported_at, uploaded_at, transcript)
-                     VALUES (?1, ?1, ?2, ?3, ?4, 0, 0, 0)",
+                    "INSERT INTO shared_meeting (id, share_id, shared_by, project_id, file_hash, exported_at, uploaded_at, transcript, size)
+                     VALUES (?1, ?1, ?2, ?3, ?4, 0, 0, 0, 0)",
                     rusqlite::params![id, owner.person, project, hash],
                 )?;
             }
@@ -517,8 +517,8 @@ fn a_year_of_a_company_to_measure_the_server_on() {
                 }
                 for (id, hash) in &entries {
                     tx.db.execute(
-                        "INSERT INTO shared_meeting (id, share_id, shared_by, project_id, file_hash, exported_at, uploaded_at, transcript)
-                         VALUES (?1, ?1, ?2, ?3, ?4, 0, 0, 0)",
+                        "INSERT INTO shared_meeting (id, share_id, shared_by, project_id, file_hash, exported_at, uploaded_at, transcript, size)
+                         VALUES (?1, ?1, ?2, ?3, ?4, 0, 0, 0, 0)",
                         rusqlite::params![id, team[0].person, project, hash],
                     )?;
                 }
@@ -566,8 +566,8 @@ fn how_long_an_export_of_a_hundred_thousand_meetings_takes() {
                 fs::write(data.join("files").join(hash.to_string()), bytes)?;
                 let id = Id::random()?;
                 tx.db.execute(
-                    "INSERT INTO shared_meeting (id, share_id, shared_by, project_id, file_hash, exported_at, uploaded_at, transcript)
-                     VALUES (?1, ?1, ?2, ?3, ?4, 0, 0, 0)",
+                    "INSERT INTO shared_meeting (id, share_id, shared_by, project_id, file_hash, exported_at, uploaded_at, transcript, size)
+                     VALUES (?1, ?1, ?2, ?3, ?4, 0, 0, 0, 0)",
                     rusqlite::params![id, world.owner.person, project, hash],
                 )?;
             }
@@ -615,8 +615,8 @@ fn how_long_the_others_wait_while_ten_thousand_meetings_are_withdrawn() {
                 fs::write(data.join("files").join(hash.to_string()), bytes)?;
                 let id = Id::random()?;
                 tx.db.execute(
-                    "INSERT INTO shared_meeting (id, share_id, shared_by, project_id, file_hash, exported_at, uploaded_at, transcript)
-                     VALUES (?1, ?1, ?2, ?3, ?4, 0, 0, 0)",
+                    "INSERT INTO shared_meeting (id, share_id, shared_by, project_id, file_hash, exported_at, uploaded_at, transcript, size)
+                     VALUES (?1, ?1, ?2, ?3, ?4, 0, 0, 0, 0)",
                     rusqlite::params![id, leaver, project, hash],
                 )?;
             }

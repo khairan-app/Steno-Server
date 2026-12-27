@@ -17,7 +17,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, put};
 use futures_util::stream;
 use khairan_server_store::{
-    Account, Actor, Error, FileHash, Id, MANIFEST_ENTRIES, MANIFEST_PROJECTS, Meeting, Project, Right, Role, Store, Time, Tx,
+    Account, Actor, Error, FileHash, Id, Limit, MANIFEST_ENTRIES, MANIFEST_PROJECTS, Meeting, Project, Right, Role, Store, Time, Tx,
 };
 use serde_json::{Value, json};
 use tokio::io::AsyncReadExt as _;
@@ -191,6 +191,11 @@ impl IntoResponse for Refusal {
             }
             Error::Outdated => (StatusCode::CONFLICT, "outdated", "not later than the stored version"),
             Error::LimitReached => (StatusCode::CONFLICT, "limit_reached", "a limit is reached"),
+            Error::StorageFull(Limit::Project) => return storage_full(&self.0, "project", "storage_project"),
+            Error::StorageFull(Limit::Person) => return storage_full(&self.0, "person", "storage_person"),
+            Error::StorageFull(Limit::Server) => return storage_full(&self.0, "server", "storage_server"),
+            // To who shares, the server is full and not broken.
+            Error::NoRoom => return storage_full(&self.0, "server", "disk_reserve"),
             Error::AccountOpen => (StatusCode::CONFLICT, "account_open", "the account is open"),
             Error::Erased => (StatusCode::CONFLICT, "erased", "the person's name was erased"),
             Error::Archived => (StatusCode::CONFLICT, "archived", "the project is archived"),
@@ -222,9 +227,16 @@ pub(crate) fn kind_of(error: &Error) -> Fault {
 fn server_fault(error: &Error) -> Response {
     let mut response = http::error(StatusCode::INTERNAL_SERVER_ERROR);
     response.extensions_mut().insert(kind_of(error));
-    if matches!(error, Error::NoRoom) {
-        response.extensions_mut().insert(Reached::new("disk_reserve"));
-    }
+    response
+}
+
+/// `409 storage_full`, which says which limit. The log line and the metrics tell the operator's
+/// limits from the reserve of free space.
+fn storage_full(error: &Error, limit: &str, reached: &'static str) -> Response {
+    let body = json!({ "error": { "code": "storage_full", "message": "there is no room for this file", "limit": limit } });
+    let mut response = json_answer(StatusCode::CONFLICT, body.to_string());
+    response.extensions_mut().insert(Reached::new(reached));
+    response.extensions_mut().insert(kind_of(error));
     response
 }
 
@@ -522,6 +534,27 @@ mod tests {
     fn a_share_refused_by_an_archived_project_or_a_missing_entry_has_its_status() {
         for (error, status) in [(Error::Archived, 409), (Error::NotShared, 412), (Error::HasOwner, 409)] {
             assert_eq!(Refusal(error).into_response().status(), status);
+        }
+    }
+
+    /// The uploads are not built (#40): the store decides, this maps it. The reserve of free space
+    /// reads as a full server to who shares, and the operator's log and metrics tell the two apart.
+    #[tokio::test]
+    async fn a_file_there_is_no_room_for_is_storage_full_and_says_which_limit() {
+        for (error, limit, reached, fault) in [
+            (Error::StorageFull(Limit::Project), "project", "storage_project", "the project's storage limit is reached"),
+            (Error::StorageFull(Limit::Person), "person", "storage_person", "the person's storage limit is reached"),
+            (Error::StorageFull(Limit::Server), "server", "storage_server", "the server's storage limit is reached"),
+            (Error::NoRoom, "server", "disk_reserve", "not enough free space to take another file"),
+        ] {
+            let response = Refusal(error).into_response();
+            assert_eq!(response.status(), 409);
+            assert_eq!(response.extensions().get::<Reached>().map(|found| found.limit), Some(reached));
+            assert_eq!(response.extensions().get::<Fault>().map(|found| found.0.as_str()), Some(fault));
+            let body = axum::body::to_bytes(response.into_body(), 1024).await.unwrap();
+            let said: Value = serde_json::from_slice(&body).unwrap();
+            let expected = json!({ "error": { "code": "storage_full", "message": "there is no room for this file", "limit": limit } });
+            assert_eq!(said, expected);
         }
     }
 }

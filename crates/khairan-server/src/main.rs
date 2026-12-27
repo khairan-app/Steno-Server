@@ -177,7 +177,8 @@ fn load(file: PathBuf) -> Option<Config> {
 /// server that cannot keep what it is sent.
 fn start(config: Config) -> Result<(), String> {
     let team_settings = team_settings_of(&config)?.map(Arc::new);
-    let store = Store::open(&config.data_dir).map_err(|e| format!("cannot open the data directory: {e}"))?;
+    let mut store = Store::open(&config.data_dir).map_err(|e| format!("cannot open the data directory: {e}"))?;
+    store.limit_storage(config.storage);
     let info = Info {
         rules: config.rules(team_settings.as_deref()),
         server_id: store.server_id().to_string(),

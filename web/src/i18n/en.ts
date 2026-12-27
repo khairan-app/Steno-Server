@@ -104,6 +104,27 @@ export default {
   '{n} seconde': '{n} second',
   '{n} secondes': '{n} seconds',
   '{n} Mo': '{n} MB',
+  'La taille de chaque réunion partagée est gardée : si une limite de place est fixée, ce que vous occupez n’est montré qu’à vous, et ce qu’un projet occupe à ses contributeurs, à ses propriétaires et aux administrateurs.':
+    'The size of each shared meeting is kept: when a storage limit is set, what you take is shown to you alone, and what a project takes to its contributors, its owners and the administrators.',
+  '{held} sur {limit}': '{held} of {limit}',
+  'Place occupée': 'Space used',
+  'Les réunions que vous avez partagées occupent {held} sur {limit}, tous projets confondus.':
+    'The meetings you shared take {held} of {limit}, all projects together.',
+  'Un partage qui dépasserait cette limite est refusé, et rien n’est supprimé. Retirer une réunion fait de la place.':
+    'A share that would go past this limit is refused, and nothing is deleted. Withdrawing a meeting makes room.',
+  'Ses réunions partagées occupent {held} sur {limit}.': 'Its shared meetings take {held} of {limit}.',
+  'Aucune limite ne borne ce qu’un projet contient.': 'No limit is set on what a project holds.',
+  'Les réunions partagées d’un projet occupent {size} au plus.': 'A project’s shared meetings take {size} at most.',
+  'Aucune limite ne borne ce qu’une personne partage.': 'No limit is set on what a person shares.',
+  'Les réunions qu’une personne partage, tous projets confondus, occupent {size} au plus.':
+    'The meetings a person shares, all projects together, take {size} at most.',
+  'Aucune limite ne borne ce que le serveur garde : seule la place libre sur son disque compte.':
+    'No limit is set on what the server keeps: only the free space on its disk counts.',
+  'Toutes les réunions partagées sur ce serveur occupent {size} au plus.': 'All the meetings shared on this server take {size} at most.',
+  '{by} a changé la limite d’un projet : {was} avant, {now} maintenant.': '{by} changed the limit of a project: {was} before, {now} now.',
+  '{by} a changé la limite d’une personne : {was} avant, {now} maintenant.': '{by} changed the limit of a person: {was} before, {now} now.',
+  '{by} a changé la limite du serveur : {was} avant, {now} maintenant.': '{by} changed the limit of the server: {was} before, {now} now.',
+  'aucune': 'none',
   '{n} octet': '{n} byte',
   '{n} octets': '{n} bytes',
   'Toute personne que le fournisseur d’identité de l’entreprise connaît peut se connecter.': 'Anyone the company’s identity provider knows can sign in.',

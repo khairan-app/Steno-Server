@@ -42,6 +42,8 @@ pub enum Error {
     OlderDatabase,
     /// Too little free space to take another file. Reading goes on.
     NoRoom,
+    /// The file would take a project, a person or the server past the operator's limit.
+    StorageFull(crate::Limit),
     /// There is something at the place a backup or an export was to be written.
     Exists,
     /// A backup or an export inside the directory it copies would be swept away, or copy itself.
@@ -88,6 +90,9 @@ impl std::fmt::Display for Error {
             Self::OlderDatabase => "the database is of an earlier version: start this server once first",
             Self::MissingKey => "the token key is missing or damaged",
             Self::NoRoom => "not enough free space to take another file",
+            Self::StorageFull(crate::Limit::Project) => "the project's storage limit is reached",
+            Self::StorageFull(crate::Limit::Person) => "the person's storage limit is reached",
+            Self::StorageFull(crate::Limit::Server) => "the server's storage limit is reached",
             Self::Exists => "there is already something there",
             Self::InsideDataDirectory => "a copy cannot be written inside the data directory",
             Self::NotABackup => "not a finished backup: there is no usable `complete` file",

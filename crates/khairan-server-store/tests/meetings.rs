@@ -253,7 +253,7 @@ fn a_project_holds_2000_entries_at_most() {
     let db = raw(&o.tmp.data());
     db.execute(
         "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000)
-         INSERT INTO shared_meeting SELECT 'e' || i, 's' || i, ?1, ?2, '', 0, 0, 0, NULL, NULL FROM n",
+         INSERT INTO shared_meeting SELECT 'e' || i, 's' || i, ?1, ?2, '', 0, 0, 0, 0, NULL, NULL FROM n",
         [o.ada.person.to_string(), o.project.to_string()],
     )
     .unwrap();

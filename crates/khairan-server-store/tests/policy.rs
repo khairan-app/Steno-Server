@@ -5,7 +5,7 @@
 mod common;
 
 use common::*;
-use khairan_server_store::{Creators, Rules, Store, restore};
+use khairan_server_store::{Creators, Rules, StorageLimits, Store, restore};
 
 fn rules() -> Rules {
     Rules {
@@ -15,6 +15,7 @@ fn rules() -> Rules {
         audit_retention_days: 365,
         sign_in_days: 7,
         max_file_bytes: 33_554_432,
+        storage: StorageLimits::default(),
         allowed_groups: None,
         admin_group: None,
         team_settings: None,
@@ -56,6 +57,7 @@ fn the_first_start_writes_none_and_a_change_is_written_once() {
         allowed_groups: Some(vec!["orbis-staff".to_owned()]),
         admin_group: Some("orbis-admins".to_owned()),
         team_settings: Some("ab".repeat(32)),
+        storage: StorageLimits { project: Some(100_000_000), person: Some(50_000_000), server: Some(900_000_000) },
     };
     start_with(&store, &changed);
     start_with(&store, &changed);
@@ -71,6 +73,9 @@ fn the_first_start_writes_none_and_a_change_is_written_once() {
             ("allowed_groups", "everyone", "some_groups"),
             ("admin_group", "none", "one_group"),
             ("team_settings", "none", "some"),
+            ("max_project_bytes", "none", "100000000"),
+            ("max_person_bytes", "none", "50000000"),
+            ("max_server_bytes", "none", "900000000"),
         ])
     );
 }

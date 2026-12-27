@@ -203,6 +203,7 @@ async fn upkeep_and_a_panic_write_no_content() {
             audit_retention_days: 365,
             sign_in_days: 7,
             max_file_bytes: 33_554_432,
+            storage: Default::default(),
             allowed_groups: None,
             admin_group: None,
             team_settings: None,

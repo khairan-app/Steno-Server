@@ -153,6 +153,8 @@ CREATE TABLE shared_meeting (
     shared_by TEXT NOT NULL REFERENCES person (id),
     project_id TEXT NOT NULL REFERENCES project (id),
     file_hash TEXT NOT NULL,
+    -- The bytes of the file, as stored: what the storage limits count (limits.rs).
+    size INTEGER NOT NULL CHECK (size >= 0),
     exported_at INTEGER NOT NULL,
     uploaded_at INTEGER NOT NULL,
     transcript INTEGER NOT NULL CHECK (transcript IN (0, 1)),
@@ -160,10 +162,11 @@ CREATE TABLE shared_meeting (
     ended_at INTEGER,
     UNIQUE (shared_by, share_id)
 ) STRICT;
-CREATE INDEX shared_meeting_project ON shared_meeting (project_id);
+-- With the size, so that what a project, or the server, holds is added up from the index alone.
+CREATE INDEX shared_meeting_project ON shared_meeting (project_id, size);
 CREATE INDEX shared_meeting_file ON shared_meeting (file_hash);
 -- What one person shared, a page at a time (trace.rs).
-CREATE INDEX shared_meeting_sharer ON shared_meeting (shared_by, project_id, uploaded_at, id);
+CREATE INDEX shared_meeting_sharer ON shared_meeting (shared_by, project_id, uploaded_at, id, size);
 
 CREATE TABLE subscription (
     person_id TEXT NOT NULL REFERENCES person (id),

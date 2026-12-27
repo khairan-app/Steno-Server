@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 
 use crate::audit::{Action, Record, append};
 use crate::value::hex;
-use crate::{Error, Interface, Store, Time};
+use crate::{Error, Interface, StorageLimits, Store, Time};
 
 /// The rules that change what people can do, or what is kept about them.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -18,6 +18,8 @@ pub struct Rules {
     pub audit_retention_days: u32,
     pub sign_in_days: u32,
     pub max_file_bytes: u64,
+    /// What a project, a person and the server may hold.
+    pub storage: StorageLimits,
     /// The groups allowed to sign in; `None` lets everyone the provider knows.
     pub allowed_groups: Option<Vec<String>>,
     /// The group whose members administer; `None` when no group does.
@@ -68,8 +70,9 @@ impl Said {
 
 impl Rules {
     /// Each rule: its name, what an event says of it, and what is kept to see that it changed.
-    fn each(&self) -> [(&'static str, Said, String); 9] {
+    fn each(&self) -> [(&'static str, Said, String); 12] {
         let plain = |rule, said: Said| (rule, said, said.text());
+        let held = |limit: Option<u64>| limit.map_or(Said::Word("none"), Said::Number);
         let creators = match &self.project_creators {
             Creators::Everyone => plain("project_creators", Said::Word("everyone")),
             Creators::Administrators => plain("project_creators", Said::Word("administrators")),
@@ -100,6 +103,9 @@ impl Rules {
             allowed,
             admin,
             team_settings,
+            plain("max_project_bytes", held(self.storage.project)),
+            plain("max_person_bytes", held(self.storage.person)),
+            plain("max_server_bytes", held(self.storage.server)),
         ]
     }
 }
