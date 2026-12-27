@@ -78,3 +78,32 @@ CREATE TABLE subscription (
     project_id TEXT NOT NULL REFERENCES project (id),
     PRIMARY KEY (person_id, project_id)
 ) STRICT;
+
+-- Ids and members of closed lists only. No IP address (decided).
+CREATE TABLE audit_event (
+    seq INTEGER PRIMARY KEY,
+    at INTEGER NOT NULL,
+    actor TEXT,
+    device TEXT,
+    interface TEXT NOT NULL,
+    action TEXT NOT NULL,
+    as_administrator INTEGER NOT NULL,
+    project TEXT,
+    entry TEXT,
+    share_id TEXT,
+    person TEXT,
+    target_device TEXT,
+    deleted_up_to INTEGER,
+    prev BLOB NOT NULL,
+    hash BLOB NOT NULL
+) STRICT;
+
+-- Where the chain starts (retention moves it) and where it ends (so that a cut end shows).
+CREATE TABLE audit_head (
+    one INTEGER PRIMARY KEY CHECK (one = 1),
+    start_seq INTEGER NOT NULL,
+    start_hash BLOB NOT NULL,
+    last_seq INTEGER NOT NULL,
+    last_hash BLOB NOT NULL
+) STRICT;
+INSERT INTO audit_head VALUES (1, 0, zeroblob(32), 0, zeroblob(32));

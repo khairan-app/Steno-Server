@@ -1,6 +1,7 @@
 //! Everything a Khairan company server keeps: the database, the shared files, the audit log, and
 //! who may read a project. It knows nothing of HTTP.
 
+mod audit;
 mod db;
 mod error;
 mod files;
@@ -12,11 +13,12 @@ use std::collections::HashSet;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use rusqlite::{Connection, TransactionBehavior};
 
+pub use audit::{DEFAULT_RETENTION, Interface, Verification};
 pub use error::Error;
 pub use tokens::{ACCESS_LIFETIME, Actor, Refresh, SignIn, Tokens};
 pub use value::{FileHash, Id, Time};
@@ -29,6 +31,7 @@ use files::Files;
 #[derive(Debug)]
 pub struct Store {
     db: Mutex<Connection>,
+    database: PathBuf,
     files: Files,
     key: tokens::Key,
     server_id: Id,
@@ -66,7 +69,7 @@ impl Store {
             db.prepare("SELECT file_hash FROM shared_meeting")?.query_map([], |row| row.get(0))?.collect::<Result<HashSet<_>, _>>()?;
         files.sweep(&used)?;
         File::open(dir)?.sync_all()?;
-        Ok(Self { db: Mutex::new(db), files, key, server_id, _lock: lock })
+        Ok(Self { db: Mutex::new(db), database: path, files, key, server_id, _lock: lock })
     }
 
     /// Made with the database, and never changed: an emptied server has another one.

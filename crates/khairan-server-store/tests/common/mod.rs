@@ -52,3 +52,18 @@ pub(crate) fn sign_in(store: &Store, subject: &str) -> (Id, Tokens) {
     };
     store.sign_in(at(0), &who, WEEK).unwrap()
 }
+
+/// The audit log as it is exported, one line per event.
+pub(crate) fn events(store: &Store) -> Vec<String> {
+    let mut out = Vec::new();
+    store.export_audit(&mut out).unwrap();
+    String::from_utf8(out).unwrap().lines().map(str::to_owned).collect()
+}
+
+/// The last event of the log holds each of these `"key":"value"` pairs.
+pub(crate) fn assert_audited(store: &Store, pairs: &[(&str, &str)]) {
+    let last = events(store).pop().expect("the log is empty");
+    for (key, value) in pairs {
+        assert!(last.contains(&format!("\"{key}\":\"{value}\"")), "no {key}={value} in {last}");
+    }
+}

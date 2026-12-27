@@ -15,8 +15,9 @@ use rusqlite::{OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
+use crate::audit::{Action, Record};
 use crate::value::{Time, hex, random, unhex};
-use crate::{Error, Id, Store, Tx};
+use crate::{Error, Id, Interface, Store, Tx};
 
 /// How long an access token is good for.
 pub const ACCESS_LIFETIME: Duration = Duration::from_secs(15 * 60);
@@ -85,11 +86,12 @@ impl Key {
     }
 }
 
-/// Who asks: a person, and the device or session they use.
+/// Who asks: a person, the device or session they use, and through what.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Actor {
     pub person: Id,
     pub device: Option<Id>,
+    pub interface: Interface,
 }
 
 /// What the identity provider said at a sign-in, and the name the app gave its device.
@@ -174,6 +176,7 @@ impl Store {
                     "INSERT INTO device (id, person_id, name, created_at, last_seen_at) VALUES (?1, ?2, ?3, ?4, ?4)",
                     params![device, person, one_line(who.device_name), now],
                 )?;
+                tx.record(&Record::by(Action::SignedIn, &Actor { person, device: Some(device), interface: Interface::App }))?;
                 Ok((person, tx.new_tokens(device, now.plus(lifetime))?))
             })
         })
@@ -191,7 +194,7 @@ impl Store {
                     "SELECT d.person_id, d.id FROM token t JOIN device d ON d.id = t.device_id JOIN person p ON p.id = d.person_id
                      WHERE t.hash = ?1 AND t.kind = 'access' AND t.expires_at > ?2 AND d.revoked_at IS NULL AND p.closed_at IS NULL",
                     params![token_hash(access_token), now],
-                    |r| Ok(Actor { person: r.get(0)?, device: Some(r.get(1)?) }),
+                    |r| Ok(Actor { person: r.get(0)?, device: Some(r.get(1)?), interface: Interface::App }),
                 )
                 .optional()?
                 .ok_or(Error::Unauthorized)
@@ -227,6 +230,7 @@ impl Store {
                     })?;
                 if !bool::from(hash.ct_eq(&token_hash(refresh_token))) {
                     tx.revoke(device)?;
+                    tx.record(&Record::by(Action::TokenReused, &Actor { person, device: Some(device), interface: Interface::App }))?;
                     return Ok(Refresh::Refused);
                 }
                 if expires_at <= now {
@@ -242,7 +246,15 @@ impl Store {
     /// Signs a device out (RFC 7009). A token this server did not sign changes nothing.
     pub fn revoke_token(&self, now: Time, refresh_token: &str) -> Result<(), Error> {
         let Some(device) = self.key.signed_device(refresh_token) else { return Ok(()) };
-        self.transaction(now, |tx| tx.change(|| tx.revoke(device).map(|_| ())))
+        self.transaction(now, |tx| {
+            tx.change(|| {
+                if tx.revoke(device)? {
+                    let person = tx.db.query_row("SELECT person_id FROM device WHERE id = ?1", [device], |r| r.get(0))?;
+                    tx.record(&Record::by(Action::SignedOut, &Actor { person, device: Some(device), interface: Interface::App }))?;
+                }
+                Ok(())
+            })
+        })
     }
 }
 

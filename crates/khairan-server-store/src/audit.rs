@@ -1,0 +1,338 @@
+//! The audit log (guarantee G7): append-only, ids only, each event holding the hash of the one
+//! before. No IP address (decided).
+//!
+//! `audit_head` keeps where the chain starts, which retention moves, and where it ends. Together
+//! they show an event changed, removed or added. They do not show what someone with access to the
+//! database can redo whole: every hash and the head, or an older copy of the database put back.
+
+use std::io::Write;
+use std::time::Duration;
+
+use rusqlite::types::Value;
+use rusqlite::{Connection, OpenFlags, params, params_from_iter};
+use sha2::{Digest, Sha256};
+
+use crate::value::{Time, hex};
+use crate::{Actor, Error, Id, Store, Tx};
+
+/// The length the maintainer decided, when the operator sets none.
+pub const DEFAULT_RETENTION: Duration = Duration::from_secs(365 * 24 * 3600);
+
+/// The shortest retention accepted: a length mistyped as zero must not empty the log.
+const SHORTEST_RETENTION: Duration = Duration::from_secs(24 * 3600);
+
+/// The interface an action came through.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Interface {
+    App,
+    Web,
+    Mcp,
+    Ai,
+    Admin,
+}
+
+impl Interface {
+    fn name(self) -> &'static str {
+        match self {
+            Self::App => "app",
+            Self::Web => "web",
+            Self::Mcp => "mcp",
+            Self::Ai => "ai",
+            Self::Admin => "admin",
+        }
+    }
+}
+
+/// Everything that can be logged. A closed list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Action {
+    SignedIn,
+    SignedOut,
+    /// A rotated refresh token came back: its device was revoked.
+    TokenReused,
+    EventsDeleted,
+}
+
+impl Action {
+    fn name(self) -> &'static str {
+        match self {
+            Self::SignedIn => "signed_in",
+            Self::SignedOut => "signed_out",
+            Self::TokenReused => "token_reused",
+            Self::EventsDeleted => "events_deleted",
+        }
+    }
+}
+
+/// What happened, before it gets its number and hash. It can hold ids and members of closed lists:
+/// there is no field a title, a name or free text would fit in.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Record {
+    pub(crate) actor: Option<Id>,
+    pub(crate) device: Option<Id>,
+    pub(crate) interface: Interface,
+    pub(crate) action: Action,
+    /// Done with the administrator role, not as a member.
+    pub(crate) as_administrator: bool,
+    pub(crate) project: Option<Id>,
+    pub(crate) entry: Option<Id>,
+    pub(crate) share_id: Option<Id>,
+    /// The person acted on.
+    pub(crate) person: Option<Id>,
+    pub(crate) target_device: Option<Id>,
+    pub(crate) deleted_up_to: Option<i64>,
+}
+
+impl Record {
+    pub(crate) fn new(action: Action, interface: Interface) -> Self {
+        Self {
+            actor: None,
+            device: None,
+            interface,
+            action,
+            as_administrator: false,
+            project: None,
+            entry: None,
+            share_id: None,
+            person: None,
+            target_device: None,
+            deleted_up_to: None,
+        }
+    }
+
+    pub(crate) fn by(action: Action, actor: &Actor) -> Self {
+        Self { actor: Some(actor.person), device: actor.device, ..Self::new(action, actor.interface) }
+    }
+}
+
+/// The columns that are hashed, in the order of the table. A new one goes at the end.
+const COLUMNS: [&str; 13] = [
+    "seq",
+    "at",
+    "actor",
+    "device",
+    "interface",
+    "action",
+    "as_administrator",
+    "project",
+    "entry",
+    "share_id",
+    "person",
+    "target_device",
+    "deleted_up_to",
+];
+
+fn select(filter: &str) -> String {
+    format!("SELECT {}, prev, hash FROM audit_event {filter} ORDER BY seq", COLUMNS.join(", "))
+}
+
+/// Every value with its column, its type and its length, so that no two different events read the
+/// same. An empty column is left out: adding one later does not change the hashes already made.
+fn encode(values: &[Value]) -> Vec<u8> {
+    let mut out = b"khairan-audit-v1".to_vec();
+    for (column, value) in (0_u8..).zip(values) {
+        let integer;
+        let (kind, bytes): (u8, &[u8]) = match value {
+            Value::Null => continue,
+            Value::Integer(i) => {
+                integer = i.to_be_bytes();
+                (1, &integer)
+            }
+            Value::Text(text) => (2, text.as_bytes()),
+            Value::Blob(blob) => (3, blob),
+            Value::Real(real) => {
+                integer = real.to_be_bytes();
+                (4, &integer)
+            }
+        };
+        out.extend([column, kind]);
+        out.extend((bytes.len() as u64).to_be_bytes());
+        out.extend(bytes);
+    }
+    out
+}
+
+fn chain(prev: &[u8], values: &[Value]) -> Vec<u8> {
+    Sha256::new().chain_update(prev).chain_update(encode(values)).finalize().to_vec()
+}
+
+/// Adds an event at the end of the chain, in the transaction of what it records.
+pub(crate) fn append(db: &Connection, now: Time, record: &Record) -> Result<(), Error> {
+    let (last, prev): (i64, Vec<u8>) = db.query_row("SELECT last_seq, last_hash FROM audit_head", [], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    let id = |id: Option<Id>| id.map_or(Value::Null, |id| Value::Text(id.to_string()));
+    let mut values = vec![
+        Value::Integer(last + 1),
+        Value::Integer(now.millis()),
+        id(record.actor),
+        id(record.device),
+        Value::Text(record.interface.name().into()),
+        Value::Text(record.action.name().into()),
+        Value::Integer(record.as_administrator.into()),
+        id(record.project),
+        id(record.entry),
+        id(record.share_id),
+        id(record.person),
+        id(record.target_device),
+        record.deleted_up_to.map_or(Value::Null, Value::Integer),
+    ];
+    let hash = chain(&prev, &values);
+    values.extend([Value::Blob(prev), Value::Blob(hash.clone())]);
+    let marks = vec!["?"; values.len()].join(", ");
+    db.execute(&format!("INSERT INTO audit_event ({}, prev, hash) VALUES ({marks})", COLUMNS.join(", ")), params_from_iter(values))?;
+    db.execute("UPDATE audit_head SET last_seq = ?1, last_hash = ?2", params![last + 1, hash])?;
+    Ok(())
+}
+
+/// Follows the chain from its start to event `upto`. Gives the last number and hash reached, or the
+/// number of the first event that does not fit.
+fn walk(db: &Connection, upto: i64) -> Result<Result<(i64, Vec<u8>), i64>, Error> {
+    let (mut seq, mut hash): (i64, Vec<u8>) =
+        db.query_row("SELECT start_seq, start_hash FROM audit_head", [], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    let mut statement = db.prepare(&select("WHERE seq <= ?1"))?;
+    let mut rows = statement.query([upto])?;
+    while let Some(row) = rows.next()? {
+        let values = (0..COLUMNS.len()).map(|i| row.get(i)).collect::<Result<Vec<Value>, _>>()?;
+        let number: i64 = row.get(0)?;
+        let (prev, stored): (Value, Value) = (row.get(COLUMNS.len())?, row.get(COLUMNS.len() + 1)?);
+        let expected = chain(&hash, &values);
+        if number != seq + 1 || prev != Value::Blob(hash) || stored != Value::Blob(expected.clone()) {
+            return Ok(Err(number.min(seq + 1)));
+        }
+        (seq, hash) = (number, expected);
+    }
+    Ok(Ok((seq, hash)))
+}
+
+/// What [`Store::verify_audit`] found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verification {
+    Intact {
+        events: u64,
+    },
+    /// The first event that does not fit: changed, missing, or not written by the server.
+    Broken {
+        at: i64,
+    },
+}
+
+fn json_string(out: &mut String, text: &str) {
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' | '\\' => out.extend(['\\', c]),
+            c if c < ' ' => out.push_str(&format!("\\u{:04x}", u32::from(c))),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+impl Store {
+    /// A second, read-only connection: a long read of the log does not stop the server.
+    fn reader(&self) -> Result<Connection, Error> {
+        let db = Connection::open_with_flags(&self.database, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+        db.busy_timeout(Duration::from_secs(5))?;
+        Ok(db)
+    }
+
+    /// Writes the log as JSON lines, one event per line, oldest first, one event in memory at a
+    /// time. The caller is the operator, or an administrator.
+    pub fn export_audit(&self, out: &mut impl Write) -> Result<u64, Error> {
+        let db = self.reader()?;
+        let mut statement = db.prepare(&select(""))?;
+        let names: Vec<String> = statement.column_names().into_iter().map(|n| if n == "at" { "at_ms".into() } else { n.into() }).collect();
+        let mut rows = statement.query([])?;
+        let mut events = 0;
+        while let Some(row) = rows.next()? {
+            let mut line = String::from("{");
+            for (i, name) in names.iter().enumerate() {
+                let value: Value = row.get(i)?;
+                if value == Value::Null {
+                    continue;
+                }
+                if line.len() > 1 {
+                    line.push(',');
+                }
+                json_string(&mut line, name);
+                line.push(':');
+                match value {
+                    Value::Integer(n) => line.push_str(&n.to_string()),
+                    Value::Text(text) => json_string(&mut line, &text),
+                    Value::Blob(blob) => json_string(&mut line, &hex(&blob)),
+                    Value::Real(_) | Value::Null => return Err(Error::Corrupt("audit event")),
+                }
+            }
+            line.push_str("}\n");
+            out.write_all(line.as_bytes())?;
+            events += 1;
+        }
+        Ok(events)
+    }
+
+    /// Walks the whole chain and compares its end with the one that was kept.
+    pub fn verify_audit(&self) -> Result<Verification, Error> {
+        let db = self.reader()?;
+        // One view of the log, whatever the server writes meanwhile.
+        let snapshot = db.unchecked_transaction()?;
+        let (last, last_hash): (i64, Vec<u8>) =
+            snapshot.query_row("SELECT last_seq, last_hash FROM audit_head", [], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(match walk(&snapshot, i64::MAX)? {
+            Err(at) => Verification::Broken { at },
+            Ok((seq, _)) if seq != last => Verification::Broken { at: seq.min(last) + 1 },
+            Ok((seq, hash)) if hash != last_hash => Verification::Broken { at: seq },
+            Ok(_) => Verification::Intact {
+                events: snapshot.query_row("SELECT count(*) FROM audit_event", [], |r| r.get::<_, i64>(0))?.unsigned_abs(),
+            },
+        })
+    }
+
+    /// Deletes the events older than `keep`, oldest first, and logs that it did. The hash of the
+    /// last deleted one becomes the start of the chain. A chain that does not hold up to there is
+    /// left whole: retention must not erase the trace of tampering.
+    pub fn prune_audit(&self, now: Time, keep: Duration) -> Result<u64, Error> {
+        if keep < SHORTEST_RETENTION {
+            return Err(Error::InvalidInput("retention shorter than a day"));
+        }
+        self.transaction(now, |tx| tx.change(|| tx.prune(now.minus(keep))))
+    }
+}
+
+impl Tx<'_> {
+    pub(crate) fn record(&self, record: &Record) -> Result<(), Error> {
+        self.change(|| append(&self.db, self.now, record))
+    }
+
+    fn prune(&self, cutoff: Time) -> Result<u64, Error> {
+        // Only a run of the oldest events goes, even if the clock went backwards in between.
+        let boundary: i64 = self.db.query_row(
+            "SELECT coalesce((SELECT min(seq) - 1 FROM audit_event WHERE at >= ?1), (SELECT last_seq FROM audit_head))",
+            [cutoff],
+            |r| r.get(0),
+        )?;
+        let start: i64 = self.db.query_row("SELECT start_seq FROM audit_head", [], |r| r.get(0))?;
+        if boundary <= start {
+            return Ok(0);
+        }
+        let hash = match walk(&self.db, boundary)? {
+            Ok((seq, hash)) if seq == boundary => hash,
+            _ => return Err(Error::Corrupt("the audit log does not verify")),
+        };
+        let deleted = self.db.execute("DELETE FROM audit_event WHERE seq <= ?1", [boundary])?;
+        self.db.execute("UPDATE audit_head SET start_seq = ?1, start_hash = ?2", params![boundary, hash])?;
+        self.record(&Record { deleted_up_to: Some(boundary), ..Record::new(Action::EventsDeleted, Interface::Admin) })?;
+        Ok(deleted as u64)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn moving_a_character_from_a_field_to_the_next_changes_the_hash() {
+        let text = |t: &str| Value::Text(t.into());
+        assert_ne!(chain(&[0; 32], &[text("ab"), text("c")]), chain(&[0; 32], &[text("a"), text("bc")]));
+        assert_ne!(chain(&[0; 32], &[text("a"), Value::Null]), chain(&[0; 32], &[Value::Null, text("a")]));
+        assert_ne!(chain(&[0; 32], &[Value::Integer(1)]), chain(&[0; 32], &[Value::Blob(1_i64.to_be_bytes().to_vec())]));
+    }
+}
