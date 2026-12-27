@@ -21,6 +21,14 @@ export interface Member extends Named {
   through: string[];
 }
 
+/** The role a group of the directory has in a project. */
+export interface GroupRole extends Named {
+  role: Role;
+  granted_by: Named;
+  granted_at: string;
+  by_administrator: boolean;
+}
+
 export interface Project {
   id: string;
   name: string;
@@ -28,6 +36,7 @@ export interface Project {
   archived: boolean;
   may_manage: boolean;
   members: Member[];
+  groups: GroupRole[];
 }
 
 export interface HistoryEvent {

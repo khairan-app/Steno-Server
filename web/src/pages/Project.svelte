@@ -14,6 +14,7 @@
   import { arrival, navigate, router } from '../lib/router.svelte';
   import { session } from '../lib/session.svelte';
   import AddPerson from './AddPerson.svelte';
+  import ProjectGroups from './ProjectGroups.svelte';
   import ProjectHistory from './ProjectHistory.svelte';
   import ProjectReadings from './ProjectReadings.svelte';
 
@@ -91,7 +92,7 @@
 
   function ask(next: Asked) {
     failure = null;
-    role = next.what === 'role' ? next.member.role : 'reader';
+    role = next.what === 'role' ? (next.member.own_role ?? next.member.role) : 'reader';
     asked = next;
   }
 
@@ -116,8 +117,20 @@
     asked = null;
   }
 
+  const groupNames = (member: Member) =>
+    member.through.map((group) => project.data?.groups.find((g) => g.id === group)?.name).join(', ');
+
+  /** Where the role comes from: given by name, by groups of the directory, or both. */
+  function source(member: Member): string {
+    if (!member.through.length) return granted(member);
+    const vars = { group: groupNames(member) };
+    const through = member.through.length > 1 ? t('les groupes {group}', vars) : t('le groupe {group}', vars);
+    if (member.own_role) return `${granted(member)} · ${t('Aussi par {through}', { through })}`;
+    return member.by_administrator ? t('Par {through} · avec l’intervention d’un administrateur', { through }) : t('Par {through}', { through });
+  }
+
   function granted(member: Member): string {
-    if (!member.granted_by || !member.granted_at) return t('Rôle reçu d’un groupe de l’annuaire');
+    if (!member.granted_by || !member.granted_at) return '';
     const vars = { by: member.granted_by.name, date: day(member.granted_at) };
     if (member.granted_by.id === member.id) {
       return member.by_administrator ? t('A rejoint comme administrateur le {date}', vars) : t('Membre depuis le {date}', vars);
@@ -196,7 +209,7 @@
                 {#if member.id === myId}<span class="badge">{t('Vous')}</span>{/if}
                 {#if member.closed}<span class="badge warn">{t('Compte fermé')}</span>{/if}
               </span>
-              <div class="meta"><bdi>{granted(member)}</bdi></div>
+              <div class="meta"><bdi>{source(member)}</bdi></div>
             </div>
             <span class="role">{roleName(member.role)}</span>
             {#if data.may_manage || member.id === myId}
@@ -204,9 +217,10 @@
                 {#if data.may_manage}
                   <button type="button" class="btn sm" aria-label={t('Modifier le rôle de {name}', { name: member.name })} onclick={() => ask({ what: 'role', member })}>{t('Modifier le rôle')}</button>
                 {/if}
-                {#if member.id === myId}
+                <!-- What only a group gives ends with the group's role, not by name. -->
+                {#if member.own_role && member.id === myId}
                   <button type="button" class="btn sm danger" onclick={() => ask({ what: 'leave' })}>{t('Quitter le projet')}</button>
-                {:else}
+                {:else if member.own_role}
                   <button type="button" class="btn sm danger" aria-label={t('Retirer {name}', { name: member.name })} onclick={() => ask({ what: 'remove', member })}>{t('Retirer')}</button>
                 {/if}
               </div>
@@ -225,6 +239,8 @@
       </dl>
     </details>
   </section>
+
+  <ProjectGroups {base} project={data} changed={reload} />
 
   {#if data.may_manage}
     <AddPerson {base} project={data} added={reload} />
@@ -273,6 +289,9 @@
   {#if asked?.what === 'role'}
     <Dialog title={t('Rôle de {name}', { name: asked.member.name })} confirm={t('Enregistrer')} {failure} onconfirm={() => carryOut()} onclose={() => (asked = null)}>
       <RoleChoice bind:role />
+      {#if asked.member.through.length}
+        <p>{t('Un groupe lui donne aussi un rôle : le plus élevé des deux s’applique.')}</p>
+      {/if}
       {#snippet instead()}
         {#if failure?.kind === 'last-owner' && isAdmin}
           <button type="button" class="btn danger" onclick={() => carryOut(true)}>{t('Laisser le projet sans propriétaire')}</button>

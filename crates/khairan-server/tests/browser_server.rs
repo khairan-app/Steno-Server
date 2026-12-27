@@ -158,7 +158,12 @@ async fn serve_for_browsers() {
         b.people = PEOPLE
             .iter()
             .map(|(key, name, email)| {
-                let groups = if *key == "lea" { vec!["khairan-admins"] } else { vec![] };
+                let groups = match *key {
+                    "lea" => vec!["khairan-admins"],
+                    // A group nobody chose until a test does.
+                    "hugo" => vec!["orbis-design"],
+                    _ => vec![],
+                };
                 let mut claims = json!({ "sub": key, "name": name, "email": email, "email_verified": true, "groups": groups });
                 if email.is_empty() {
                     claims.as_object_mut().unwrap().remove("email");
