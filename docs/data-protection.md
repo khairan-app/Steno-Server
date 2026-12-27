@@ -41,6 +41,7 @@ Orbis's, not the server's.
 - **The titles of meetings, outside the shared file itself**: neither the database nor the log holds
   one, so the log of who read what says no title.
 - **IP addresses in the audit log.**
+- **Which AI wrote a summary**: the app leaves it out of the files it sends, and the server shows it nowhere.
 
 ## The audit log
 
@@ -122,6 +123,8 @@ members, with their name, until an owner removes them.
 
 ## What removing does not reach
 
+- **What an AI agent already read.** Each member's own agent, a cloud service included, may read the meetings
+  of their projects as it reads their own. The app says so to whoever shares one.
 - **The copies on computers.** The app deletes its copy of a removed meeting, or of a project the
   person was taken out of, at its next sync. A computer that no longer reaches the server, or that
   signed out before, keeps it. An export made before is not undone.

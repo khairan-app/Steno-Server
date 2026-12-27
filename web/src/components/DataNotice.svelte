@@ -24,6 +24,7 @@
   <h2 id="data-notice">{t('Ce que ce serveur garde et montre')}</h2>
   <p>
     {t('Ce que vous partagez est lu par les membres du projet, ceux d’aujourd’hui et ceux qui le deviendront, ajoutés par quelqu’un ou par un groupe de l’annuaire ; un administrateur ne le lit que s’il devient membre, et les membres le voient.')}
+    {t('L’assistant IA que chaque membre a choisi peut le lire aussi, comme il lit ses propres réunions.')}
     {t('Les personnes qui s’occupent de la machine du serveur peuvent accéder aux fichiers.')}
   </p>
   <p>

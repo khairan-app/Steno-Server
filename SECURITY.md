@@ -105,6 +105,9 @@ does, if that matters.
   redirect or proxy.
 - To the company's **own AI**, when the operator configures one, with only what the asking person
   may read. A confidential meeting never reaches the server, so it never reaches that AI.
+- To each member's computer, for the projects they subscribed to. **Their own AI agent may then read what
+  colleagues shared**, as it reads their own meetings: the agent they chose, a cloud service included. The
+  app says it to whoever shares a meeting. Nothing on the server forbids it yet.
 
 ### The pages in a browser
 
