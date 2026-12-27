@@ -256,25 +256,27 @@ test('the last line read is withdrawn and there are more: they are read', async 
   await expect(lines(page).first()).toBeFocused();
 });
 
-for (const colorScheme of ['light', 'dark'] as const) {
-  for (const width of [1280, 390]) {
-    test(`the question before a withdrawal in English, ${colorScheme}, ${width}: accessible and within its width`, async ({ browser, server }) => {
-      const context = await browser.newContext({ locale: 'en-US', colorScheme, viewport: { width, height: 844 }, baseURL: server, ignoreHTTPSErrors: true });
-      const page = await context.newPage();
-      await signIn(page, 'lea', '/account');
-      const shared = region(page, 'What you shared');
-      await shared.getByRole('button', { name: 'Show my shared meetings' }).click();
-      await shared.getByRole('button', { name: /^Remove meeting / }).first().click();
-      const dialog = page.getByRole('dialog', { name: /^Remove meeting [0-9a-f]{8}\?$/ });
-      await expect(dialog).toContainText('It goes from the server. At their next sync, it also goes from the computers that received it.');
-      await expect(dialog).toContainText('What was exported stays. Your meeting stays on your computer.');
-      await expect(dialog).toContainText('To share it again, use the Khairan app.');
-      expect((await new AxeBuilder({ page }).include('dialog').analyze()).violations).toEqual([]);
-      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
-      await dialog.getByRole('button', { name: 'Remove the meeting' }).click();
-      await expect(said(page)).toHaveText('The meeting was removed.');
-      await expect(shared.getByRole('listitem')).toHaveCount(4);
-      await context.close();
-    });
+test.describe('the question before a withdrawal, in English', () => {
+  test.use({ locale: 'en-US' });
+  for (const colorScheme of ['light', 'dark'] as const) {
+    for (const width of [1280, 390]) {
+      test(`${colorScheme}, ${width}: accessible and within its width`, async ({ page }) => {
+        await page.emulateMedia({ colorScheme });
+        await page.setViewportSize({ width, height: 844 });
+        await signIn(page, 'lea', '/account');
+        const shared = region(page, 'What you shared');
+        await shared.getByRole('button', { name: 'Show my shared meetings' }).click();
+        await shared.getByRole('button', { name: /^Remove meeting / }).first().click();
+        const dialog = page.getByRole('dialog', { name: /^Remove meeting [0-9a-f]{8}\?$/ });
+        await expect(dialog).toContainText('It goes from the server. At their next sync, it also goes from the computers that received it.');
+        await expect(dialog).toContainText('What was exported stays. Your meeting stays on your computer.');
+        await expect(dialog).toContainText('To share it again, use the Khairan app.');
+        expect((await new AxeBuilder({ page }).include('dialog').analyze()).violations).toEqual([]);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+        await dialog.getByRole('button', { name: 'Remove the meeting' }).click();
+        await expect(said(page)).toHaveText('The meeting was removed.');
+        await expect(shared.getByRole('listitem')).toHaveCount(4);
+      });
+    }
   }
-}
+});
