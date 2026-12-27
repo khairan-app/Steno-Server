@@ -49,7 +49,7 @@ export function explain(failure: Failure): string {
     case 'has-owner':
       return t('Ce projet a de nouveau un propriétaire : sa suppression revient à cette personne. Rien n’a été supprimé.');
     case 'through-group':
-      return t('Ce rôle vient d’un groupe de l’annuaire : il prend fin avec le rôle du groupe.');
+      return t('Ce rôle vient d’un groupe de l’annuaire : il prend fin avec le rôle du groupe dans ce projet, ou quand la personne sort du groupe dans l’annuaire.');
     case 'archived':
       return t('Ce projet est archivé : il ne reçoit plus rien de nouveau.');
     case 'conflict':

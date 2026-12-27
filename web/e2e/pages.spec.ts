@@ -442,6 +442,7 @@ test('a group chosen by an administrator opens a project to those the directory 
   const chosen = page.getByRole('listitem').filter({ hasText: 'Équipe design' });
   await expect(chosen).toContainText('orbis-design');
   await expect(chosen).toContainText('0 personne connue');
+  await expect(chosen).toContainText('ou la valeur n’est pas celle que l’annuaire envoie');
   await add();
   await expect(page.getByRole('alert')).toContainText('déjà dans la liste');
 
@@ -450,6 +451,7 @@ test('a group chosen by an administrator opens a project to those the directory 
   const groups = page.getByRole('region', { name: 'Groupes' });
   await groups.getByLabel('Groupe à ajouter').selectOption({ label: 'Équipe design' });
   await groups.getByRole('button', { name: 'Ajouter' }).click();
+  await page.getByRole('dialog').getByRole('radio', { name: /Contributeur/ }).check();
   await page.getByRole('dialog').getByRole('button', { name: 'Ajouter au projet' }).click();
   await expect(groups.getByRole('listitem')).toContainText('Équipe design');
   await checked(page, sizes.wide.width);
@@ -466,6 +468,22 @@ test('a group chosen by an administrator opens a project to those the directory 
   await page.context().clearCookies();
   await signIn(page, 'lea');
   await open(page, 'Refonte du site');
+  // A role by name under the group's: both are said, and removing the first says what stays.
+  await hugo.getByRole('button', { name: 'Modifier le rôle de Hugo' }).click();
+  await page.getByRole('dialog').getByRole('radio', { name: /Lecteur/ }).check();
+  await page.getByRole('dialog').getByRole('button', { name: 'Enregistrer' }).click();
+  await expect(hugo).toContainText('À son nom : Lecteur. Par le groupe Équipe design : Contributeur.');
+  await hugo.getByRole('button', { name: /^Retirer Hugo/ }).click();
+  await expect(page.getByRole('dialog')).toContainText('reste membre par le groupe Équipe design, avec le rôle Contributeur');
+  // A page that is behind is told that a group gives the role.
+  await page.route('**/members/*', (route) => route.fulfill({ status: 409, json: { error: { code: 'through_group', message: '' } } }), { times: 1 });
+  await page.getByRole('dialog').getByRole('button', { name: 'Retirer du projet' }).click();
+  await expect(page.getByRole('alert')).toContainText('le groupe Équipe design');
+  await page.getByRole('dialog').getByRole('button', { name: 'Retirer du projet' }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(hugo).not.toContainText('À son nom');
+  await expect(hugo).toContainText('Contributeur');
+
   await groups.getByRole('button', { name: 'Retirer le rôle du groupe Équipe design' }).click();
   await page.getByRole('dialog').getByRole('button', { name: 'Retirer le rôle' }).click();
   await expect(groups.getByRole('listitem')).toHaveCount(0);

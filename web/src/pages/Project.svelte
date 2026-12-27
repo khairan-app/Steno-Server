@@ -103,7 +103,16 @@
     const path = `${base}/members/${person}${withoutOwner ? '?leave_without_owner=true' : ''}`;
     const answer =
       asked.what === 'remove' || asked.what === 'leave' ? await change('DELETE', path) : await change('PUT', path, { role });
-    if (!answer.ok) return void (failure = answer.failure);
+    if (!answer.ok) {
+      // A group gives the role: read again, to say which.
+      if (answer.failure.kind === 'through-group') await reload();
+      return void (failure = answer.failure);
+    }
+    if (stays && (asked.what === 'remove' || asked.what === 'leave')) {
+      announce(t('Le rôle donné à son nom a été retiré.'));
+      await reload();
+      return void (asked = null);
+    }
     const done = {
       role: t('Le rôle a été modifié.'),
       remove: t('La personne a été retirée du projet.'),
@@ -123,11 +132,29 @@
   /** Where the role comes from: given by name, by groups of the directory, or both. */
   function source(member: Member): string {
     if (!member.through.length) return granted(member);
-    const vars = { group: groupNames(member) };
-    const through = member.through.length > 1 ? t('les groupes {group}', vars) : t('le groupe {group}', vars);
-    if (member.own_role) return `${granted(member)} · ${t('Aussi par {through}', { through })}`;
+    const through = theGroups(member);
+    if (member.own_role) {
+      const vars = { own: roleName(member.own_role), through, role: roleName(groupRole(member)) };
+      return `${granted(member)} · ${t('À son nom : {own}. Par {through} : {role}. Le plus élevé s’applique.', vars)}`;
+    }
     return member.by_administrator ? t('Par {through} · avec l’intervention d’un administrateur', { through }) : t('Par {through}', { through });
   }
+
+  const theGroups = (member: Member) =>
+    member.through.length > 1 ? t('les groupes {group}', { group: groupNames(member) }) : t('le groupe {group}', { group: groupNames(member) });
+
+  /** The highest role that a person's groups give them here. */
+  const groupRole = (member: Member): Role =>
+    [...ROLES].reverse().find((each) => project.data?.groups.some((g) => g.role === each && member.through.includes(g.id))) ?? member.role;
+
+  /** The member a question is about, as the page last read them. */
+  const askedMember = $derived.by(() => {
+    if (!asked || asked.what === 'join') return undefined;
+    const id = asked.what === 'leave' ? myId : asked.member.id;
+    return project.data?.members.find((m) => m.id === id);
+  });
+  /** Removing the role by name leaves them in the project, by a group. */
+  const stays = $derived(asked !== null && asked.what !== 'role' && !!askedMember?.through.length);
 
   function granted(member: Member): string {
     if (!member.granted_by || !member.granted_at) return '';
@@ -313,14 +340,20 @@
       onconfirm={() => carryOut()}
       onclose={() => (asked = null)}
     >
-      {#if leaving}
+      {#if stays && askedMember}
+        {@const vars = { through: theGroups(askedMember), role: roleName(groupRole(askedMember)) }}
+        <p>{leaving ? t('Vous restez membre par {through}, avec le rôle {role}.', vars) : t('Cette personne reste membre par {through}, avec le rôle {role}.', vars)}</p>
+        <p>{t('Ce rôle se change dans « Groupes », plus bas, ou en sortant la personne du groupe dans l’annuaire.')}</p>
+      {:else if leaving}
         <p>{t('Vous ne verrez plus ce projet. Votre application Khairan supprimera les copies de ses réunions à la prochaine synchronisation.')}</p>
       {:else}
         <p>{t('Cette personne ne verra plus ce projet. Son application Khairan supprimera les copies de ses réunions à la prochaine synchronisation.')}</p>
       {/if}
-      <p>{t('Ce qui a déjà été exporté ou copié n’est pas repris.')}</p>
+      {#if !stays}<p>{t('Ce qui a déjà été exporté ou copié n’est pas repris.')}</p>{/if}
       {#snippet instead()}
-        {#if failure?.kind === 'last-owner' && isAdmin}
+        {#if failure?.kind === 'through-group' && askedMember?.through.length}
+          <p>{t('Il vient par {through}.', { through: theGroups(askedMember) })}</p>
+        {:else if failure?.kind === 'last-owner' && isAdmin}
           <button type="button" class="btn danger" onclick={() => carryOut(true)}>{leaving ? t('Quitter quand même') : t('Retirer quand même')}</button>
         {/if}
       {/snippet}

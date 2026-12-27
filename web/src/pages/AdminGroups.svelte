@@ -86,6 +86,9 @@
           <div class="meta">
             <bdi>{group.value}</bdi> · {tn(group.known, '{n} personne connue', '{n} personnes connues')} · {tn(group.projects, '{n} projet', '{n} projets')}
           </div>
+          {#if group.known === 0}
+            <div class="meta">{t('Personne de ce groupe n’est revenu depuis son ajout, ou la valeur n’est pas celle que l’annuaire envoie.')}</div>
+          {/if}
         </div>
         <div class="does">
           <button type="button" class="btn sm" aria-label={t('Renommer {name}', { name: group.name })} onclick={() => ask('rename', group)}>{t('Renommer')}</button>

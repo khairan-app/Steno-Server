@@ -112,7 +112,11 @@ does not answer, or gave nothing to ask with, its last word holds for **a day at
 their account stops them at once.** It also has the app delete the copies it fetched, which a
 sign-in ended by the provider does not.
 
-A closed account keeps its name, address, roles and devices' records, so that it can be
+A role that comes from a group of the directory is not removed on the project's page: it ends at the
+directory, when the person leaves the group and the server learns it, or with the group's role in the
+project. Closing the account stops it like any other.
+
+A closed account keeps its name, address, roles, the chosen groups they were in and devices' records, so that it can be
 reopened and the log still says who it was. The meetings they shared stay in their projects, for the
 members, with their name, until an owner removes them.
 
