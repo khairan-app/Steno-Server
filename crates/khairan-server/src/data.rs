@@ -3,7 +3,7 @@
 //! the store, and cannot forget.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use khairan_server_store::{Error, Store, Time, Verification};
 use tokio::sync::Semaphore;
@@ -43,10 +43,15 @@ impl Data {
     }
 }
 
-/// Checks the audit log and deletes what is older than the retention. A chain that does not
+/// Removes the copy made before an update once it is old, checks the audit log, and deletes what is older than the retention. A chain that does not
 /// verify is said, by the number of the first event that does not fit, and stops nothing.
 pub async fn maintain(data: &Data, retention_days: u32, log: &Log) {
     let keep = Duration::from_secs(u64::from(retention_days) * 24 * 3600);
+    match data.run(|store| store.drop_old_update_copy(SystemTime::now())).await {
+        Ok(true) => log("removed the copy of the database made before an update".to_owned()),
+        Ok(false) => {}
+        Err(e) => log(format!("the copy of the database made before an update could not be removed: {e}")),
+    }
     let checked = data
         .run(move |store| {
             let checked = store.verify_audit()?;

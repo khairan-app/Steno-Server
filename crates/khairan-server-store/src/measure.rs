@@ -41,7 +41,14 @@ fn world(size: usize) -> World {
     fs::create_dir(&root.0).unwrap();
     let store = Store::open(&root.0.join("data")).unwrap();
     let person = |subject: String| {
-        let who = SignIn { issuer: "https://id.orbis.example", subject: &subject, name: &subject, email: None, device_name: "Khairan" };
+        let who = SignIn {
+            issuer: "https://id.orbis.example",
+            subject: &subject,
+            name: &subject,
+            email: None,
+            device_name: "Khairan",
+            administrator_by_group: None,
+        };
         let (_, tokens) = store.sign_in(Time::now(), &who, Duration::from_secs(3600)).unwrap();
         store.authenticate(Time::now(), &tokens.access_token).unwrap()
     };
@@ -172,4 +179,39 @@ fn fifty_people_receive_two_thousand_meetings_while_others_ask_for_their_manifes
     );
     println!("{} manifests: median {:?}, 99th percentile {:?}", manifests.len(), at(&manifests, 50), at(&manifests, 99));
     assert!(matches!(world.store.verify_audit().unwrap(), Verification::Intact { .. }));
+}
+
+#[test]
+#[ignore = "a measure, run by hand in a release build"]
+fn how_long_the_server_waits_while_it_is_backed_up() {
+    let world = world(50_000);
+    let longest = |backup: bool| {
+        let stop = AtomicBool::new(false);
+        thread::scope(|scope| {
+            let reader = scope.spawn(|| {
+                let mut latencies = Vec::new();
+                for entry in world.entries.iter().cycle() {
+                    if stop.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    latencies.push(read(&world, &world.people[0], *entry).0);
+                }
+                latencies.sort_unstable();
+                (at(&latencies, 99), at(&latencies, 100))
+            });
+            let start = Instant::now();
+            if backup {
+                Operator::open(&world.root.0.join("data")).unwrap().backup(Time::now(), &world.root.0.join("backup")).unwrap();
+            } else {
+                thread::sleep(Duration::from_secs(10));
+            }
+            let took = start.elapsed();
+            stop.store(true, Ordering::Relaxed);
+            (took, reader.join().unwrap())
+        })
+    };
+    let (_, (p99, max)) = longest(false);
+    println!("without a backup: 99th percentile {p99:?}, longest {max:?}");
+    let (took, (p99, max)) = longest(true);
+    println!("during a backup of {MEETINGS} files of 50 kB, which took {took:?}: 99th percentile {p99:?}, longest {max:?}");
 }

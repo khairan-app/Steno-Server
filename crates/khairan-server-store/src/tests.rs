@@ -1,10 +1,12 @@
-//! What needs the inside of the crate to be provoked: a full disk and a full database.
+//! What needs the inside of the crate to be provoked: a full disk, a full database, and an update
+//! to a version of the schema that does not exist.
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
-use rusqlite::ErrorCode;
+use rusqlite::{Connection, ErrorCode};
 
 use super::*;
 
@@ -29,7 +31,14 @@ impl Server {
         let root = std::env::temp_dir().join(format!("khairan-store-unit-{}", Id::random().unwrap()));
         fs::create_dir(&root).unwrap();
         let store = Store::open(&root.join("data")).unwrap();
-        let who = SignIn { issuer: "https://id.orbis.example", subject: "ada", name: "Ada", email: None, device_name: "Khairan" };
+        let who = SignIn {
+            issuer: "https://id.orbis.example",
+            subject: "ada",
+            name: "Ada",
+            email: None,
+            device_name: "Khairan",
+            administrator_by_group: None,
+        };
         let (_, tokens) = store.sign_in(Time::now(), &who, Duration::from_secs(3600)).unwrap();
         let ada = store.authenticate(Time::now(), &tokens.access_token).unwrap();
         let project = store.transaction(Time::now(), |tx| Ok(tx.create_project(&ada, "Tamarin API")?.project())).unwrap();
@@ -104,4 +113,62 @@ fn what_cannot_be_logged_is_not_read_and_a_write_that_fails_leaves_nothing() {
 
     server.limit_pages(1_000_000);
     server.store.read_meeting_file(Time::now(), &server.ada, entry).unwrap();
+}
+
+/// A next version of the schema, made up: the tests give it, the binary does not hold it.
+const NEXT: &str = "ALTER TABLE project ADD COLUMN made_up TEXT;";
+
+fn next() -> Vec<&'static str> {
+    db::MIGRATIONS.iter().copied().chain([NEXT]).collect()
+}
+
+#[test]
+fn before_an_update_the_database_is_copied_and_the_copy_does_not_last() {
+    let server = Server::new();
+    let data = server.root.0.join("data");
+    let copy = data.join("server.db.before-update");
+    assert_eq!(server.store.updated_from_copy(), None);
+    let Server { root: _root, store, .. } = server;
+    drop(store);
+    assert!(!copy.exists());
+
+    let store = Store::open_with(&data, &next()).unwrap();
+
+    assert_eq!(store.updated_from_copy(), Some(copy.as_path()));
+    let kept = Connection::open(&copy).unwrap();
+    let count = |sql: &str| kept.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+    assert_eq!(count("PRAGMA user_version"), i64::try_from(db::MIGRATIONS.len()).unwrap());
+    assert_eq!(count("SELECT count(*) FROM project"), 1);
+    assert_eq!(count("SELECT count(*) FROM token"), 0);
+    drop(kept);
+    assert_eq!(fs::metadata(&copy).unwrap().permissions().mode() & 0o777, 0o600);
+
+    // It stays thirty days: what was withdrawn since must not stay in it for ever.
+    let day = Duration::from_secs(24 * 3600);
+    fs::write(data.join("server.db.before-update.partial"), "cut by a crash").unwrap();
+    assert!(!store.drop_old_update_copy(SystemTime::now() + day * 29).unwrap());
+    assert!(!data.join("server.db.before-update.partial").exists());
+    assert!(copy.exists());
+    assert!(store.drop_old_update_copy(SystemTime::now() + day * 31).unwrap());
+    assert!(!copy.exists());
+    assert!(!store.drop_old_update_copy(SystemTime::now() + day * 31).unwrap());
+}
+
+#[test]
+fn an_update_cut_halfway_leaves_the_previous_schema() {
+    let server = Server::new();
+    let data = server.root.0.join("data");
+    let Server { root: _root, store, .. } = server;
+    drop(store);
+    let mut broken: Vec<&str> = db::MIGRATIONS.to_vec();
+    broken.push("ALTER TABLE project ADD COLUMN made_up TEXT; INSERT INTO nowhere VALUES (1);");
+
+    for _ in 0..2 {
+        assert!(matches!(Store::open_with(&data, &broken), Err(Error::Database(_))));
+        let db = Connection::open(data.join("server.db")).unwrap();
+        assert!(db.prepare("SELECT made_up FROM project").is_err());
+        drop(db);
+        assert!(data.join("server.db.before-update").exists());
+    }
+    Store::open(&data).unwrap();
 }

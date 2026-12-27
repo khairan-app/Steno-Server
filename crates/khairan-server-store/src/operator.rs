@@ -1,10 +1,11 @@
 //! What the operator does on the host, while the server runs or not (`docker exec` on a running
 //! server is the usual way).
 //!
-//! It therefore takes no lock on the data directory. It creates nothing, migrates nothing, sweeps
-//! nothing, opens no shared file and gives no content: it lists who signed in, names the first
-//! administrator, and reads the audit log. Its one write is a single SQLite transaction, which the
-//! database serialises with the server's, the head of the audit chain included.
+//! It therefore takes no lock on the data directory. It creates nothing in it, migrates nothing and
+//! sweeps nothing: it lists who signed in, names the first administrator, reads the audit log,
+//! checks the directory and copies it into a backup, the one way content leaves through it. Its one
+//! write to the database is a single SQLite transaction, which the database serialises with the
+//! server's, the head of the audit chain included.
 
 use std::fs;
 use std::io::Write;
@@ -32,6 +33,7 @@ fn try_again(tries: i32) -> bool {
 /// An existing data directory, at exactly the version of this code.
 #[derive(Debug)]
 pub struct Operator {
+    directory: PathBuf,
     database: PathBuf,
 }
 
@@ -84,22 +86,27 @@ impl Operator {
         if fs::metadata(dir)?.permissions().mode() & 0o077 != 0 {
             return Err(Error::UnsafeDirectory);
         }
+        crate::refuse_half_restored(dir)?;
         let database = dir.join("server.db");
         if !database.is_file() {
             return Err(Error::NoDatabase);
         }
-        let operator = Self { database };
+        let operator = Self { directory: dir.to_owned(), database };
         operator.connect()?;
         Ok(operator)
     }
 
     /// The version is checked on every connection: the server may have been upgraded meanwhile.
-    fn connect(&self) -> Result<Connection, Error> {
+    pub(crate) fn connect(&self) -> Result<Connection, Error> {
         let mut db = db::connect(&self.database)?;
         db.busy_handler(Some(try_again))?;
         db::check_current(&db)?;
         db::harden(&db)?;
         Ok(db)
+    }
+
+    pub(crate) fn directory(&self) -> &Path {
+        &self.directory
     }
 
     pub fn people(&self) -> Result<Vec<Person>, Error> {

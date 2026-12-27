@@ -2,7 +2,7 @@
 
 use std::ffi::OsString;
 use std::io::{self, Write as _};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -13,7 +13,7 @@ use khairan_server::data::{Data, maintain_daily};
 use khairan_server::http::{Info, Limits, Log, panic_report, serve, stop_signal};
 use khairan_server::oauth;
 use khairan_server::sign_in::{Provider, outbound};
-use khairan_server_store::{Id, Operator, Person, Store, Time, Verification};
+use khairan_server_store::{Id, Operator, Person, Store, Time, Verification, check_backup, restore};
 use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
 
@@ -28,6 +28,12 @@ Commands:
                                 Make one of them the first administrator
   audit verify --config <file>  Check the audit log's chain
   audit export --config <file>  Print the audit log as JSON lines
+  backup <new folder> --config <file>
+                                Copy what the server keeps into a new folder, running or not
+  restore <folder> --config <file>
+                                Fill an empty data directory from a backup, server stopped
+  check [<backup folder>] --config <file>
+                                Look for damage in the data directory, or in a backup
   version                       Print the version of this server
   help                          Print this help";
 
@@ -40,6 +46,11 @@ enum Command {
     Bootstrap(Id, PathBuf),
     VerifyAudit(PathBuf),
     ExportAudit(PathBuf),
+    /// The new folder, then the configuration.
+    Backup(PathBuf, PathBuf),
+    Restore(PathBuf, PathBuf),
+    /// Of a backup folder when there is one, of the data directory otherwise.
+    Check(Option<PathBuf>, PathBuf),
     Version,
     Help,
 }
@@ -70,6 +81,12 @@ fn parse(args: &[OsString]) -> Result<Command, String> {
             Some(("export", rest)) => with_config("audit export", rest, Command::ExportAudit)?,
             _ => return Err("audit needs verify or export".into()),
         },
+        Some("backup") => with_folder("backup", rest, Command::Backup)?,
+        Some("restore") => with_folder("restore", rest, Command::Restore)?,
+        Some("check") => match rest.first() {
+            Some(first) if first != "--config" => with_folder("check", rest, |folder, file| Command::Check(Some(folder), file))?,
+            _ => with_config("check", rest, |file| Command::Check(None, file))?,
+        },
         Some("version" | "--version" | "-V") => (Command::Version, rest),
         Some("help" | "--help" | "-h") => (Command::Help, rest),
         _ => return Err(format!("unknown command: {}", first.to_string_lossy())),
@@ -89,6 +106,23 @@ fn with_config<'a, T>(name: &str, args: &'a [OsString], command: fn(PathBuf) -> 
         return Err(format!("unexpected argument: {}", option.to_string_lossy()));
     }
     Ok((command(PathBuf::from(file)), rest))
+}
+
+/// Reads the folder of a command and then its `--config <file>`.
+fn with_folder<'a>(
+    name: &str,
+    args: &'a [OsString],
+    command: fn(PathBuf, PathBuf) -> Command,
+) -> Result<(Command, &'a [OsString]), String> {
+    let [folder, rest @ ..] = args else {
+        return Err(format!("{name} needs a folder and --config <file>"));
+    };
+    // A forgotten folder must not make the option into one.
+    if folder.as_encoded_bytes().starts_with(b"-") {
+        return Err(format!("{name} needs a folder before {}", folder.to_string_lossy()));
+    }
+    let (file, rest) = with_config(name, rest, |file| file)?;
+    Ok((command(PathBuf::from(folder), file), rest))
 }
 
 /// The configuration, or every problem it has, printed.
@@ -111,11 +145,12 @@ fn start(config: Config) -> Result<(), String> {
         policy: config.policy,
     };
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|e| format!("cannot start: {e}"))?;
+    let updated = store.updated_from_copy().is_some();
     // Dropping the runtime waits for the store's calls in progress: none is cut in the middle.
-    runtime.block_on(listen(config, info, Data::new(store)))
+    runtime.block_on(listen(config, info, Data::new(store), updated))
 }
 
-async fn listen(config: Config, info: Info, data: Data) -> Result<(), String> {
+async fn listen(config: Config, info: Info, data: Data, updated: bool) -> Result<(), String> {
     let stop = stop_signal().map_err(|e| format!("cannot catch the stop signal: {e}"))?;
     let cannot = |e: io::Error| format!("cannot listen on {}: {e}", config.listen);
     let listener = TcpListener::bind(config.listen).await.map_err(cannot)?;
@@ -125,6 +160,9 @@ async fn listen(config: Config, info: Info, data: Data) -> Result<(), String> {
         let _ = writeln!(io::stderr(), "{line}");
     });
     log(format!("listening on {address}, reached at {}", info.public_url));
+    if updated {
+        log("the database was updated: it is kept as it was for 30 days, as server.db.before-update in the data directory".to_owned());
+    }
     let limits = Limits::default();
     let client = outbound(&config, khairan_server_outbound::Limits::default()).map_err(|e| format!("identity_provider: {e}"))?;
     let provider = Provider::new(&config, client);
@@ -187,6 +225,39 @@ fn export_audit(config: &Config) -> Result<(), String> {
     out.flush().map_err(|e| format!("the export was cut: {e}"))
 }
 
+fn backup(config: &Config, folder: &Path) -> Result<(), String> {
+    operator(config)?.backup(Time::now(), folder).map_err(|e| format!("cannot write the backup: {e}"))?;
+    print(format_args!("backup written to {}", folder.display()))
+}
+
+fn restore_from(config: &Config, folder: &Path) -> Result<(), String> {
+    let made = restore(Time::now(), folder, &config.data_dir).map_err(|e| format!("cannot restore: {e}"))?;
+    let made = made.rfc3339();
+    print(format_args!(
+        "restored the backup of {made}. Every computer is signed out.\n\
+         This is the server as it was then: people removed from a project since then can read it again, accounts closed \
+         since then are open again, and meetings withdrawn since then are back. Ask the owners of the projects to look at \
+         their members and their meetings.\n\
+         Meetings shared since then are not here: the apps delete the copies they fetched of them."
+    ))
+}
+
+/// One line for each damage, on standard output, and a failure when there is any.
+fn check(config: &Config, folder: Option<&Path>) -> Result<(), String> {
+    let found = match folder {
+        Some(folder) => check_backup(folder),
+        None => operator(config)?.check(),
+    };
+    let found = found.map_err(|e| format!("cannot check: {e}"))?;
+    for damage in &found {
+        print(format_args!("{damage}"))?;
+    }
+    match found.len() {
+        0 => print(format_args!("nothing is damaged")),
+        _ => Err(String::new()),
+    }
+}
+
 /// `println` panics when the reader has gone.
 fn print(line: std::fmt::Arguments<'_>) -> Result<(), String> {
     writeln!(io::stdout(), "{line}").map_err(|e| format!("cannot write the answer: {e}"))
@@ -198,7 +269,10 @@ fn with(file: PathBuf, run: impl FnOnce(Config) -> Result<(), String>) -> ExitCo
     match run(config) {
         Ok(()) => ExitCode::SUCCESS,
         Err(why) => {
-            let _ = writeln!(io::stderr(), "{why}");
+            // Empty when the command has said it all on standard output.
+            if !why.is_empty() {
+                let _ = writeln!(io::stderr(), "{why}");
+            }
             ExitCode::FAILURE
         }
     }
@@ -219,6 +293,9 @@ fn main() -> ExitCode {
         Ok(Command::Bootstrap(person, file)) => return with(file, |config| bootstrap(&config, person)),
         Ok(Command::VerifyAudit(file)) => return with(file, |config| verify_audit(&config)),
         Ok(Command::ExportAudit(file)) => return with(file, |config| export_audit(&config)),
+        Ok(Command::Backup(folder, file)) => return with(file, |config| backup(&config, &folder)),
+        Ok(Command::Restore(folder, file)) => return with(file, |config| restore_from(&config, &folder)),
+        Ok(Command::Check(folder, file)) => return with(file, |config| check(&config, folder.as_deref())),
         Err(reason) => {
             eprintln!("{reason}\n\n{USAGE}");
             return ExitCode::from(2);
@@ -244,6 +321,10 @@ mod tests {
             assert_eq!(parse(&args(&[form])), Ok(Command::Help));
         }
         assert_eq!(parse(&args(&["serve", "--config", "a.toml"])), Ok(Command::Serve("a.toml".into())));
+        assert_eq!(parse(&args(&["backup", "b", "--config", "a"])), Ok(Command::Backup("b".into(), "a".into())));
+        assert_eq!(parse(&args(&["restore", "b", "--config", "a"])), Ok(Command::Restore("b".into(), "a".into())));
+        assert_eq!(parse(&args(&["check", "--config", "a"])), Ok(Command::Check(None, "a".into())));
+        assert_eq!(parse(&args(&["check", "b", "--config", "a"])), Ok(Command::Check(Some("b".into()), "a".into())));
         let check = parse(&args(&["check-config", "--config", "a.toml"]));
         assert_eq!(check, Ok(Command::CheckConfig("a.toml".into())));
     }
@@ -259,5 +340,8 @@ mod tests {
         assert_eq!(parse(&args(&["serve", "--config", "a", "b"])), Err("unexpected argument: b".into()));
         assert_eq!(parse(&args(&["admin"])), Err("admin needs list or bootstrap".into()));
         assert_eq!(parse(&args(&["audit", "prune"])), Err("audit needs verify or export".into()));
+        assert_eq!(parse(&args(&["backup"])), Err("backup needs a folder and --config <file>".into()));
+        assert_eq!(parse(&args(&["backup", "--config", "a"])), Err("backup needs a folder before --config".into()));
+        assert_eq!(parse(&args(&["restore", "there"])), Err("restore needs --config <file>".into()));
     }
 }

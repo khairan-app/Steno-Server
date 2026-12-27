@@ -30,7 +30,8 @@ Where things are:
 
 **Status**: `serve` opens the store, signs the app in with the identity provider (`/oauth/…`) and
 answers `GET /api/v1/server` and, to a token, the app's reads (projects, subscriptions, manifest,
-files, withdrawal). The operator's commands (`admin`, `audit`) work on the host. The maintainer answered the questions that came before
+files, withdrawal). The operator's commands (`admin`, `audit`, `backup`, `restore`, `check`) work on
+the host. The maintainer answered the questions that came before
 any code on 2026-12-27: the first slice (`docs/design.md`, section 14) can be built. A part whose
 question is still open waits for its answer.
 
@@ -140,12 +141,14 @@ Do not settle these in code, in a pull request or in documentation. Write them u
   dependency is not enough, its licence, and its maintenance.
 - **The service reaches the store through `Data` only**, which runs the call off the async threads:
   never give a handler the `Store`. The operator's commands go through `Operator`, which takes no
-  lock: it must stay unable to migrate, sweep or give content.
+  lock: it must stay unable to migrate or sweep, and content leaves through it in a backup only.
 - **The store**: content leaves only through a method of the store that writes its audit event, and
   anything that reads or changes a project is a method of a `Proof`. Keep it so: no other query for
   content, no public constructor of a proof. Never call the store from inside `Store::transaction`
   (one connection: it would wait for itself). Once a release exists, a migration is never edited. A
   new audit column goes at the end of `COLUMNS`, or old hashes stop matching.
+- **A new table** is listed as kept or emptied in `backup.rs`: whatever opens a session, a token, a
+  code or their hashes, is emptied from every copy of the database. A test fails until it is listed.
 - **The measures** (`crates/khairan-server-store/src/measure.rs`) are run by hand after a change to
   the store's lock, its transactions or the audit log; their figures are in the design, section 4.
 - **Security first**: the server is a network service with authentication. A threat model and

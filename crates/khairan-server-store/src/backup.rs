@@ -1,0 +1,582 @@
+//! Backing up, restoring and checking (docs/design.md, section 4).
+//!
+//! A backup is a folder: `server.db`, a snapshot SQLite makes itself, `files/`, `token.key`, and
+//! `complete`, written last. It holds every shared meeting and no token nor the hash of one.
+//! `token.key` is in it because a closed account must still be told apart after a restore, and it
+//! signs nobody in: a refresh token is accepted only when its hash is the one the database holds.
+
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+use rusqlite::types::Value;
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
+use sha2::{Digest, Sha256};
+
+use crate::audit::{self, Action, Record, Verification};
+use crate::value::Time;
+use crate::{Error, FileHash, Id, Interface, Operator, db};
+
+const COMPLETE: &str = "complete";
+const DATABASE: &str = "server.db";
+const KEY: &str = "token.key";
+/// In a data directory while a restore writes it: what a cut one leaves is never served.
+pub(crate) const RESTORING: &str = "restoring";
+
+/// The tables a copy of the database leaves empty: what they hold opens a session. A test fails for
+/// a table that is in neither list, so that a new one is looked at.
+const CREDENTIALS: [&str; 1] = ["token"];
+#[cfg(test)]
+const KEPT: [&str; 9] =
+    ["server", "person", "device", "project", "project_grant", "shared_meeting", "subscription", "audit_event", "audit_head"];
+
+/// The database as it was before the last update, in the data directory.
+const BEFORE_UPDATE: &str = "server.db.before-update";
+const BEFORE_UPDATE_PARTIAL: &str = "server.db.before-update.partial";
+/// How long it stays. It holds what was withdrawn since, so it does not stay for ever.
+const BEFORE_UPDATE_KEPT: Duration = Duration::from_secs(30 * 24 * 3600);
+
+/// How long a file seen beside a running server has to be named by the database before it counts as
+/// nobody's: a share writes its file just before it commits.
+const SETTLE: Duration = Duration::from_secs(1);
+
+/// One thing `check` found. It names ids and numbers, never a title, a name or a path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Damage {
+    MissingFile {
+        entry: Id,
+    },
+    AlteredFile {
+        entry: Id,
+    },
+    /// The name is given only when it is one the server makes.
+    UnusedFile {
+        hash: Option<FileHash>,
+    },
+    Key,
+    Database,
+    Audit {
+        at: i64,
+    },
+}
+
+impl fmt::Display for Damage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MissingFile { entry } => write!(f, "entry {entry}: the file is missing"),
+            Self::AlteredFile { entry } => write!(f, "entry {entry}: the file does not match its hash"),
+            Self::UnusedFile { hash: Some(hash) } => write!(f, "file {hash}: nothing references it"),
+            Self::UnusedFile { hash: None } => f.write_str("an unfinished or unknown file: nothing references it"),
+            Self::Key => f.write_str("the token key is missing or damaged"),
+            Self::Database => f.write_str("the database does not hold together"),
+            Self::Audit { at } => write!(f, "the audit log does not verify: event {at} does not fit"),
+        }
+    }
+}
+
+/// Takes out of a copy of the database everything that would open a session, and leaves no trace of
+/// it in the file. The devices stay, signed out: they say whose an old token was.
+pub(crate) fn sign_everyone_out(db: &Connection, now: Time) -> Result<(), Error> {
+    for table in CREDENTIALS {
+        // A copy taken before an update has the tables of the version before.
+        if db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1")?.exists([table])? {
+            db.execute(&format!("DELETE FROM {table}"), [])?;
+        }
+    }
+    db.execute("UPDATE device SET revoked_at = ?1 WHERE revoked_at IS NULL", [now])?;
+    Ok(())
+}
+
+/// A consistent copy of the database at `to`, which must not exist: SQLite's own snapshot, never a
+/// copy of the file. The connection to it keeps one file, without a log beside it, and overwrites
+/// what it deletes.
+pub(crate) fn snapshot(from: &Connection, to: &Path) -> Result<Connection, Error> {
+    // SQLite writes into an empty file, so the copy is private before its first byte.
+    create(to)?;
+    let name = to.to_str().ok_or(Error::InvalidInput("a path that is not UTF-8"))?;
+    from.execute("VACUUM INTO ?1", [name])?;
+    let copy = db::connect(to)?;
+    let journal: String = copy.query_row("PRAGMA journal_mode = DELETE", [], |r| r.get(0))?;
+    if journal != "delete" {
+        return Err(Error::Corrupt("the copy of the database cannot be changed"));
+    }
+    db::harden(&copy)?;
+    copy.execute_batch("PRAGMA secure_delete = ON")?;
+    Ok(copy)
+}
+
+/// Keeps a copy of the database before it is changed to a newer schema, over the one of the update
+/// before. Signed out like a backup: put back, it brings nobody back with an old token.
+pub(crate) fn keep_before_update(db: &Connection, data: &Path, now: Time) -> Result<PathBuf, Error> {
+    let (copy_path, partial) = (data.join(BEFORE_UPDATE), data.join(BEFORE_UPDATE_PARTIAL));
+    for stale in [&partial, &copy_path] {
+        remove_if_there(stale)?;
+    }
+    let copy = snapshot(db, &partial)?;
+    sign_everyone_out(&copy, now)?;
+    copy.close().map_err(|(_, e)| e)?;
+    fs::rename(&partial, &copy_path)?;
+    sync_directory(data)?;
+    Ok(copy_path)
+}
+
+fn remove_if_there(path: &Path) -> Result<bool, Error> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Removes the copy made before an update once it is old enough, and says whether it did.
+pub(crate) fn drop_old_update_copy(data: &Path, now: SystemTime) -> Result<bool, Error> {
+    // What a crash left of a copy that was being made.
+    remove_if_there(&data.join(BEFORE_UPDATE_PARTIAL))?;
+    let path = data.join(BEFORE_UPDATE);
+    let made = match fs::metadata(&path) {
+        Ok(metadata) => metadata.modified()?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e.into()),
+    };
+    // A clock that went back keeps the copy.
+    if now.duration_since(made).is_ok_and(|age| age > BEFORE_UPDATE_KEPT) { remove_if_there(&path) } else { Ok(false) }
+}
+
+/// A new private file.
+fn create(path: &Path) -> Result<File, Error> {
+    Ok(OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?)
+}
+
+fn new_folder(path: &Path) -> Result<(), Error> {
+    DirBuilder::new().mode(0o700).create(path).map_err(|e| match e.kind() {
+        io::ErrorKind::AlreadyExists => Error::Exists,
+        _ => e.into(),
+    })
+}
+
+fn sync_directory(path: &Path) -> Result<(), Error> {
+    Ok(File::open(path)?.sync_all()?)
+}
+
+/// The file, only when it is a plain one: a pipe in its place would hold the command for ever.
+fn open_plain(path: &Path) -> io::Result<File> {
+    if !fs::symlink_metadata(path)?.is_file() {
+        return Err(io::Error::from(io::ErrorKind::InvalidData));
+    }
+    File::open(path)
+}
+
+enum Copied {
+    Whole,
+    Missing,
+    Altered,
+}
+
+/// Reads the file named `hash` in `from`, writing it to `to` when there is one, and says whether its
+/// bytes are those of its name.
+fn copy_file(from: &Path, hash: FileHash, to: Option<&Path>) -> Result<Copied, Error> {
+    let mut source = match open_plain(&from.join(hash.to_string())) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Copied::Missing),
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => return Ok(Copied::Altered),
+        Err(e) => return Err(e.into()),
+    };
+    let mut target = match to {
+        Some(dir) => Some(create(&dir.join(hash.to_string()))?),
+        None => None,
+    };
+    let (mut digest, mut piece) = (Sha256::new(), vec![0; 64 * 1024]);
+    loop {
+        let read = source.read(&mut piece)?;
+        if read == 0 {
+            break;
+        }
+        digest.update(&piece[..read]);
+        if let Some(target) = &mut target {
+            target.write_all(&piece[..read])?;
+        }
+    }
+    if let Some(target) = target {
+        target.sync_all()?;
+    }
+    Ok(if FileHash::from_digest(digest.finalize().into()) == hash { Copied::Whole } else { Copied::Altered })
+}
+
+fn entries(db: &Connection) -> Result<Vec<(Id, FileHash)>, Error> {
+    Ok(db
+        .prepare("SELECT id, file_hash FROM shared_meeting ORDER BY id")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?)
+}
+
+fn file_of(db: &Connection, entry: Id) -> Result<Option<FileHash>, Error> {
+    Ok(db.query_row("SELECT file_hash FROM shared_meeting WHERE id = ?1", [entry], |r| r.get(0)).optional()?)
+}
+
+fn key(path: &Path) -> Result<Option<[u8; 32]>, Error> {
+    let mut bytes = Vec::new();
+    match open_plain(path) {
+        Ok(file) => file.take(33).read_to_end(&mut bytes)?,
+        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::InvalidData) => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    Ok(bytes.try_into().ok())
+}
+
+/// Copies the files the snapshot names. A meeting may have been withdrawn or replaced since the
+/// snapshot: the live database says so, and the copy follows it. A file that is missing while its
+/// entry still names it is a damage.
+fn copy_files(live: &Connection, copy: &Connection, from: &Path, to: &Path) -> Result<(), Error> {
+    let mut done = HashSet::new();
+    for (entry, mut hash) in entries(copy)? {
+        while !done.contains(&hash) {
+            match copy_file(from, hash, Some(to))? {
+                Copied::Whole => {
+                    done.insert(hash);
+                }
+                Copied::Altered => return Err(Error::Damaged(vec![Damage::AlteredFile { entry }])),
+                Copied::Missing => match live_row(live, entry)? {
+                    None => {
+                        copy.execute("DELETE FROM shared_meeting WHERE id = ?1", [entry])?;
+                        break;
+                    }
+                    // Replaced since the snapshot: the copy takes the row and, next, its file.
+                    Some(row) if row.0 != hash => {
+                        follow(copy, entry, &row)?;
+                        hash = row.0;
+                    }
+                    Some(_) => return Err(Error::Damaged(vec![Damage::MissingFile { entry }])),
+                },
+            }
+        }
+    }
+    Ok(())
+}
+
+/// What a new version of an entry changes.
+const VERSION: &str = "file_hash, exported_at, uploaded_at, transcript, started_at, ended_at";
+
+/// An entry as the server has it now. Read in one statement, so that the hash and the rest are of
+/// the same version.
+fn live_row(live: &Connection, entry: Id) -> Result<Option<(FileHash, [Value; 5])>, Error> {
+    let sql = format!("SELECT {VERSION} FROM shared_meeting WHERE id = ?1");
+    Ok(live.query_row(&sql, [entry], |r| Ok((r.get(0)?, [r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?]))).optional()?)
+}
+
+fn follow(copy: &Connection, entry: Id, (hash, rest): &(FileHash, [Value; 5])) -> Result<(), Error> {
+    let [exported, uploaded, transcript, started, ended] = rest;
+    copy.execute(
+        &format!("UPDATE shared_meeting SET ({VERSION}) = (?2, ?3, ?4, ?5, ?6, ?7) WHERE id = ?1"),
+        params![entry, hash, exported, uploaded, transcript, started, ended],
+    )?;
+    Ok(())
+}
+
+impl Operator {
+    /// Writes a backup into `to`, a folder that does not exist yet, while the server runs or not. No
+    /// lock is held while it lasts. A backup that fails is removed; one that a crash cut has no
+    /// `complete` file, and nothing takes it for a backup.
+    pub fn backup(&self, now: Time, to: &Path) -> Result<(), Error> {
+        self.backup_with(now, to, || {})
+    }
+
+    /// `between` runs after the snapshot and before the files: what a running server does meanwhile.
+    pub(crate) fn backup_with(&self, now: Time, to: &Path, between: impl FnOnce()) -> Result<(), Error> {
+        // Absolute, so that SQLite cannot read a folder's name as anything but a path.
+        let to = &std::path::absolute(to)?;
+        let data = self.directory();
+        let parent = to.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        if fs::canonicalize(parent)?.starts_with(fs::canonicalize(data)?) {
+            return Err(Error::InsideDataDirectory);
+        }
+        let live = self.connect()?;
+        new_folder(to)?;
+        let written = write_backup(&live, data, now, to, between);
+        if written.is_err() {
+            // Made by this call, a moment ago: nothing of anyone else is in it.
+            let _ = fs::remove_dir_all(to);
+        }
+        written?;
+        sync_directory(parent)
+    }
+
+    /// What is damaged in the data directory, while the server runs or not. It changes nothing.
+    pub fn check(&self) -> Result<Vec<Damage>, Error> {
+        inspect(self.directory(), Some(SETTLE))
+    }
+}
+
+fn write_backup(live: &Connection, data: &Path, now: Time, to: &Path, between: impl FnOnce()) -> Result<(), Error> {
+    let files = to.join("files");
+    new_folder(&files)?;
+    let partial = to.join("server.db.partial");
+    let copy = snapshot(live, &partial)?;
+    sign_everyone_out(&copy, now)?;
+    between();
+    copy_files(live, &copy, &data.join("files"), &files)?;
+    copy.close().map_err(|(_, e)| e)?;
+
+    let key = key(&data.join(KEY))?.ok_or(Error::MissingKey)?;
+    let mut out = create(&to.join(KEY))?;
+    out.write_all(&key)?;
+    out.sync_all()?;
+    fs::rename(&partial, to.join(DATABASE))?;
+    sync_directory(&files)?;
+    sync_directory(to)?;
+
+    // Last: what says that all the rest is there.
+    let mut marker = create(&to.join(COMPLETE))?;
+    write!(marker, "khairan-backup 1\n{}\n", now.millis())?;
+    marker.sync_all()?;
+    sync_directory(to)
+}
+
+/// When the backup in this folder was made.
+fn made_at(folder: &Path) -> Result<Time, Error> {
+    let mut text = String::new();
+    open_plain(&folder.join(COMPLETE)).and_then(|file| file.take(64).read_to_string(&mut text)).map_err(|_unreadable| Error::NotABackup)?;
+    let millis = text.strip_prefix("khairan-backup 1\n").and_then(|rest| rest.strip_suffix('\n')?.parse().ok());
+    Ok(Time::from_millis(millis.ok_or(Error::NotABackup)?))
+}
+
+/// A database that is only read: of the data directory, or of a backup.
+fn read_only(path: &Path) -> Result<Connection, Error> {
+    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+    db.busy_timeout(Duration::from_secs(5))?;
+    db.execute_batch("PRAGMA trusted_schema = OFF")?;
+    Ok(db)
+}
+
+/// What is damaged in a data directory or a backup, which have the same layout. `running` is for a
+/// directory a server may be writing: how long to wait before a finding is believed.
+fn inspect(dir: &Path, running: Option<Duration>) -> Result<Vec<Damage>, Error> {
+    let db = read_only(&dir.join(DATABASE))?;
+    // A newer schema says nothing about what this version may look for.
+    db::version(&db)?;
+    let mut damage = Vec::new();
+    let sound: String = db.query_row("PRAGMA integrity_check(1)", [], |r| r.get(0))?;
+    let dangling = db.prepare("PRAGMA foreign_key_check")?.exists([])?;
+    if sound != "ok" || dangling {
+        damage.push(Damage::Database);
+    }
+
+    let files = dir.join("files");
+    let mut read = HashMap::new();
+    for (entry, hash) in entries(&db)? {
+        let found = match read.get(&hash) {
+            Some(found) => found,
+            None => read.entry(hash).or_insert(copy_file(&files, hash, None)?),
+        };
+        match found {
+            Copied::Whole => {}
+            Copied::Altered => damage.push(Damage::AlteredFile { entry }),
+            // Withdrawn or replaced since it was listed: the server removed the file.
+            Copied::Missing if file_of(&db, entry)? != Some(hash) => {}
+            Copied::Missing => damage.push(Damage::MissingFile { entry }),
+        }
+    }
+
+    let unused = |names: Vec<PathBuf>| -> Result<Vec<PathBuf>, Error> {
+        let used: HashSet<String> = entries(&db)?.into_iter().map(|(_, hash)| hash.to_string()).collect();
+        Ok(names.into_iter().filter(|p| !p.file_name().and_then(|n| n.to_str()).is_some_and(|n| used.contains(n))).collect())
+    };
+    let listed = fs::read_dir(&files)?.map(|e| e.map(|e| e.path())).collect::<Result<Vec<_>, _>>()?;
+    let mut nobody = unused(listed)?;
+    if let Some(settle) = running
+        && !nobody.is_empty()
+    {
+        std::thread::sleep(settle);
+        nobody = unused(nobody)?;
+        nobody.retain(|path| path.exists());
+    }
+    nobody.sort();
+    damage.extend(nobody.iter().map(|p| Damage::UnusedFile { hash: p.file_name().and_then(|n| n.to_str()).and_then(FileHash::parse) }));
+
+    if key(&dir.join(KEY))?.is_none() {
+        damage.push(Damage::Key);
+    }
+    if let Verification::Broken { at } = audit::verify(&dir.join(DATABASE))? {
+        damage.push(Damage::Audit { at });
+    }
+    Ok(damage)
+}
+
+/// What is damaged in a backup. A folder that was never finished is not one.
+pub fn check_backup(folder: &Path) -> Result<Vec<Damage>, Error> {
+    made_at(folder)?;
+    inspect(folder, None)
+}
+
+/// Fills `data`, a directory that holds nothing and that no server has, from the backup in `from`,
+/// and gives when the backup was made. Everything is checked before anything is written. Every
+/// device is signed out, and the audit log says that this was restored.
+pub fn restore(now: Time, from: &Path, data: &Path) -> Result<Time, Error> {
+    if fs::metadata(data)?.permissions().mode() & 0o077 != 0 {
+        return Err(Error::UnsafeDirectory);
+    }
+    let _lock = crate::lock(data)?;
+    for entry in fs::read_dir(data)? {
+        if entry?.file_name() != "lock" {
+            return Err(Error::NotEmpty);
+        }
+    }
+    let made = made_at(from)?;
+    let damage = inspect(from, None)?;
+    if !damage.is_empty() {
+        return Err(Error::Damaged(damage));
+    }
+    let written = write_restored(now, made, from, data);
+    if written.is_err() {
+        // The directory held nothing: all of this is from this call. The marker goes last.
+        let _ = fs::remove_dir_all(data.join("files"));
+        for name in [KEY, "server.db.partial", "server.db.partial-journal", DATABASE, RESTORING] {
+            let _ = fs::remove_file(data.join(name));
+        }
+    }
+    written.map(|()| made)
+}
+
+fn write_restored(now: Time, made: Time, from: &Path, data: &Path) -> Result<(), Error> {
+    create(&data.join(RESTORING))?.sync_all()?;
+    sync_directory(data)?;
+
+    let files = data.join("files");
+    new_folder(&files)?;
+    let partial = data.join("server.db.partial");
+    let mut db = snapshot(&read_only(&from.join(DATABASE))?, &partial)?;
+    db::migrate(&mut db)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    sign_everyone_out(&tx, now)?;
+    audit::append(&tx, now, &Record { backup_at: Some(made), ..Record::new(Action::Restored, Interface::Admin) })?;
+    tx.commit()?;
+    let mut copied = HashSet::new();
+    for (entry, hash) in entries(&db)? {
+        if copied.insert(hash) {
+            // Checked again as it is read: the folder may have changed since it was checked.
+            match copy_file(&from.join("files"), hash, Some(&files))? {
+                Copied::Whole => {}
+                Copied::Missing => return Err(Error::Damaged(vec![Damage::MissingFile { entry }])),
+                Copied::Altered => return Err(Error::Damaged(vec![Damage::AlteredFile { entry }])),
+            }
+        }
+    }
+    db.close().map_err(|(_, e)| e)?;
+    let key = key(&from.join(KEY))?.ok_or(Error::MissingKey)?;
+    let mut out = create(&data.join(KEY))?;
+    out.write_all(&key)?;
+    out.sync_all()?;
+    sync_directory(&files)?;
+    fs::rename(&partial, data.join(DATABASE))?;
+    sync_directory(data)?;
+    fs::remove_file(data.join(RESTORING))?;
+    sync_directory(data)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{CheckedMeeting, MeetingFacts, Right, SignIn, Store};
+
+    struct Server {
+        root: PathBuf,
+        store: Store,
+        ada: crate::Actor,
+        project: Id,
+    }
+
+    impl Server {
+        fn new() -> Self {
+            let root = std::env::temp_dir().join(format!("khairan-backup-test-{}", Id::random().unwrap()));
+            fs::create_dir(&root).unwrap();
+            let store = Store::open(&root.join("data")).unwrap();
+            let who = SignIn {
+                issuer: "https://id.orbis.example",
+                subject: "ada",
+                name: "Ada",
+                email: None,
+                device_name: "Khairan",
+                administrator_by_group: None,
+            };
+            let (_, tokens) = store.sign_in(Time::now(), &who, Duration::from_secs(3600)).unwrap();
+            let ada = store.authenticate(Time::now(), &tokens.access_token).unwrap();
+            let project = store.transaction(Time::now(), |tx| Ok(tx.create_project(&ada, "Tamarin API")?.project())).unwrap();
+            Self { root, store, ada, project }
+        }
+
+        fn share(&self, share_id: Id, exported_at: i64, text: &str) -> Id {
+            let facts =
+                MeetingFacts { share_id, exported_at: Time::from_millis(exported_at), transcript: false, started_at: None, ended_at: None };
+            let file = CheckedMeeting::for_tests(facts, text.as_bytes().to_vec());
+            self.store
+                .transaction(Time::now(), |tx| Ok(tx.authorize(&self.ada, self.project, Right::Contribute)?.share(&file)?.id))
+                .unwrap()
+        }
+
+        fn back_up(&self, between: impl FnOnce()) -> Result<PathBuf, Error> {
+            let to = self.root.join("backup");
+            Operator::open(&self.root.join("data"))?.backup_with(Time::now(), &to, between)?;
+            Ok(to)
+        }
+    }
+
+    impl Drop for Server {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    #[test]
+    fn a_meeting_withdrawn_between_the_snapshot_and_the_files_leaves_the_copy() {
+        let server = Server::new();
+        let gone = server.share(Id::random().unwrap(), 1, "to be withdrawn");
+        let kept = server.share(Id::random().unwrap(), 1, "kept");
+        let folder = server
+            .back_up(|| {
+                server.store.transaction(Time::now(), |tx| tx.authorize_entry(&server.ada, gone, Right::Read)?.withdraw(gone)).unwrap();
+            })
+            .unwrap();
+        let listed: Vec<Id> = entries(&read_only(&folder.join(DATABASE)).unwrap()).unwrap().into_iter().map(|(id, _)| id).collect();
+        assert_eq!(listed, [kept]);
+        assert_eq!(check_backup(&folder).unwrap(), []);
+        // Its metadata is not left in the file either.
+        let bytes = fs::read(folder.join(DATABASE)).unwrap();
+        let hash = FileHash::of(b"to be withdrawn").to_string();
+        assert!(!bytes.windows(hash.len()).any(|w| w == hash.as_bytes()));
+    }
+
+    #[test]
+    fn a_meeting_updated_between_the_snapshot_and_the_files_is_copied_as_it_is_now() {
+        let server = Server::new();
+        let share_id = Id::random().unwrap();
+        let entry = server.share(share_id, 1, "first");
+        let folder = server
+            .back_up(|| {
+                server.share(share_id, 2, "second");
+            })
+            .unwrap();
+        let copy = read_only(&folder.join(DATABASE)).unwrap();
+        assert_eq!(file_of(&copy, entry).unwrap(), Some(FileHash::of(b"second")));
+        assert_eq!(check_backup(&folder).unwrap(), []);
+    }
+
+    #[test]
+    fn each_table_is_either_kept_or_emptied() {
+        let server = Server::new();
+        let db = read_only(&server.root.join("data").join(DATABASE)).unwrap();
+        let mut tables: Vec<String> = db
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        tables.sort();
+        let mut known: Vec<&str> = KEPT.iter().chain(&CREDENTIALS).copied().collect();
+        known.sort_unstable();
+        assert_eq!(tables, known);
+    }
+}
