@@ -13,6 +13,7 @@ use rusqlite::{Connection, Row, TransactionBehavior};
 
 use crate::audit::{self, Action, Record, json_string};
 use crate::backup::{copy_entry, create, follow, live_row, new_folder, outside, sign_everyone_out, snapshot, sync_directory};
+use crate::rights::forget_ended_roles;
 use crate::value::Time;
 use crate::{Error, FileHash, Id, Interface, Operator, Role};
 
@@ -56,6 +57,7 @@ impl Operator {
             let partial = to.join("server.db.partial");
             let copy = snapshot(&live, &partial)?;
             sign_everyone_out(&copy, now)?;
+            forget_ended_roles(&copy, now)?;
             let export = Export { live: &live, copy: &copy, files: data.join("files"), to: &to };
             copying();
             export.files()?;
@@ -217,7 +219,7 @@ impl Export<'_> {
             "SELECT d.id, d.name FROM group_grant g JOIN group_member m ON m.group_id = g.group_id
              JOIN directory_group d ON d.id = g.group_id WHERE g.project_id = ?1 AND m.person_id = ?2 ORDER BY d.name, d.id",
         )?;
-        let sql = "SELECT p.id, p.name, p.email, p.closed_at IS NOT NULL, r.rank, g.role
+        let sql = "SELECT p.id, p.name, p.email, p.closed_at IS NOT NULL, r.rank, g.role, g.ends_at
                    FROM (SELECT person_id, project_id, max(rank) AS rank FROM project_role WHERE project_id = ?1 GROUP BY person_id) r
                    JOIN person p ON p.id = r.person_id
                    LEFT JOIN project_grant g ON g.project_id = r.project_id AND g.person_id = r.person_id
@@ -225,12 +227,13 @@ impl Export<'_> {
         array(self.copy, sql, project, out, |r| {
             let id: Id = r.get(0)?;
             let direct: Option<String> = r.get(5)?;
+            let ends = r.get::<_, Option<Time>>(6)?.map_or_else(|| "null".to_owned(), |at| text(&at.rfc3339()));
             let groups = through
                 .query_map([project, id], |g| Ok((g.get::<_, Id>(0)?, g.get::<_, String>(1)?)))?
                 .map(|g| g.map(|(id, name)| format!("{{\"id\":\"{id}\",\"name\":{}}}", text(&name))))
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(format!(
-                "{{{},\"role\":{},\"direct_role\":{},\"through_groups\":[{}]}}",
+                "{{{},\"role\":{},\"direct_role\":{},\"ends_at\":{ends},\"through_groups\":[{}]}}",
                 person(r, 0)?,
                 text(Role::ranked(r.get(4)?)?.name()),
                 direct.as_deref().map_or_else(|| "null".to_owned(), text),

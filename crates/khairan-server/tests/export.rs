@@ -131,19 +131,19 @@ fn export_json_says_who_may_read_what_and_nothing_else() {
     assert_eq!(
         member(&ada),
         json!({ "id": ada.person.to_string(), "name": "Ada \"the\" Lovelace 🚀", "email": "ada@orbis.example",
-                "account_closed": false, "role": "owner", "direct_role": "owner", "through_groups": [] })
+                "account_closed": false, "role": "owner", "direct_role": "owner", "ends_at": null, "through_groups": [] })
     );
     // The role is the highest of the two.
     let lines = "Bob\nwith two\tlines";
     assert_eq!(
         member(&bob),
         json!({ "id": bob.person.to_string(), "name": lines, "email": "bob@orbis.example",
-                "account_closed": false, "role": "contributor", "direct_role": "reader", "through_groups": [engineers] })
+                "account_closed": false, "role": "contributor", "direct_role": "reader", "ends_at": null, "through_groups": [engineers] })
     );
     assert_eq!(
         member(&cleo),
         json!({ "id": cleo.person.to_string(), "name": "Cleo", "email": "cleo@orbis.example",
-                "account_closed": true, "role": "contributor", "direct_role": null, "through_groups": [engineers] })
+                "account_closed": true, "role": "contributor", "direct_role": null, "ends_at": null, "through_groups": [engineers] })
     );
     assert_eq!(shown["members"].as_array().unwrap().len(), 3);
 
@@ -171,6 +171,7 @@ fn export_json_says_who_may_read_what_and_nothing_else() {
         "direct_role",
         "email",
         "ended_at",
+        "ends_at",
         "entry_id",
         "exported_at",
         "file",

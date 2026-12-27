@@ -4,6 +4,7 @@
   import Icon from '../from-app/Icon.svelte';
   import { locale, t, tn } from '../from-app/i18n.svelte';
   import { change } from '../lib/api';
+  import { until } from '../lib/dates';
   import type { Failure } from '../lib/failure';
   import { matches } from '../lib/filter';
   import { roleName, type Role } from '../lib/projects';
@@ -16,6 +17,8 @@
     name: string;
     role: Role;
     archived: boolean;
+    /** When one stops being a member, if nothing changes. */
+    ends_at: string | null;
   }
 
   const list = new Remote<{ projects: Listed[] }>('/web/api/projects');
@@ -83,6 +86,7 @@
               </span>
               <span class="meta">
                 {t('Votre rôle : {role}', { role: roleName(project.role) })}
+                {#if project.ends_at}· {t('Jusqu’au {date}', { date: until(project.ends_at) })}{/if}
                 {#if project.archived}· {t('Se lit comme avant, ne reçoit plus rien de nouveau.')}{/if}
               </span>
             </span>

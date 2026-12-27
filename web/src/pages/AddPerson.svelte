@@ -1,8 +1,10 @@
 <script lang="ts">
   import Dialog from '../components/Dialog.svelte';
+  import EndChoice from '../components/EndChoice.svelte';
   import RoleChoice from '../components/RoleChoice.svelte';
   import { t } from '../from-app/i18n.svelte';
   import { change, get } from '../lib/api';
+  import { endOf, endsAsked, type End } from '../lib/ends';
   import { explain, type Failure } from '../lib/failure';
   import { announce } from '../lib/notice.svelte';
   import { roleName, type Project, type Role } from '../lib/projects';
@@ -23,6 +25,7 @@
 
   let chosen = $state<Found | null>(null);
   let role = $state<Role>('reader');
+  let end = $state<End>(endOf(null));
   let failure = $state<Failure | null>(null);
 
   // A search is sent when asked for, not at each letter: the server counts them.
@@ -41,7 +44,7 @@
 
   async function add() {
     if (!chosen) return;
-    const answer = await change('PUT', `${base}/members/${chosen.id}`, { role });
+    const answer = await change('PUT', `${base}/members/${chosen.id}`, { role, ...endsAsked(end, role) });
     if (!answer.ok) return void (failure = answer.failure);
     announce(t('Ajout fait : {name}, rôle {role}.', { name: chosen.name, role: roleName(role) }));
     chosen = null;
@@ -79,7 +82,7 @@
           {#if isMember(person.id)}
             <span class="quiet">{t('Déjà membre')}</span>
           {:else}
-            <button type="button" class="btn sm" aria-label={t('Ajouter {name}', { name: person.name })} onclick={() => ((chosen = person), (role = 'reader'), (failure = null))}>{t('Ajouter')}</button>
+            <button type="button" class="btn sm" aria-label={t('Ajouter {name}', { name: person.name })} onclick={() => ((chosen = person), (role = 'reader'), (end = endOf(null)), (failure = null))}>{t('Ajouter')}</button>
           {/if}
         </li>
       {/each}
@@ -90,6 +93,7 @@
 {#if chosen}
   <Dialog title={t('Ajouter {name}', { name: chosen.name })} confirm={t('Ajouter au projet')} {failure} onconfirm={add} onclose={() => (chosen = null)}>
     <RoleChoice bind:role />
+    <EndChoice bind:end {role} />
   </Dialog>
 {/if}
 

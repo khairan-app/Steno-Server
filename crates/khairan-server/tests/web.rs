@@ -1358,3 +1358,42 @@ async fn a_sign_in_of_the_app_follows_the_chosen_groups() {
         assert_eq!((names, mine), (known.iter().map(|g| (*g).to_owned()).collect(), roles));
     }
 }
+
+#[tokio::test]
+async fn a_role_with_an_end_is_given_said_and_gone_from_every_page_once_it_passed() {
+    let world = world().await;
+    let (ada, _bob, cleo, _dan, zoe, project) = people(&world).await;
+    let members = format!("/web/api/projects/{project}/members");
+    let end = world.now().millis() + 60_000;
+    let give = |role: &str, ends: String| {
+        let (path, body) = (format!("{members}/{}", cleo.id), json!({ "role": role, "ends_at": ends }));
+        let ada = &ada;
+        async move { ada.send("PUT", &path, body).await }
+    };
+    for (role, ends) in [("owner", end.to_string()), ("reader", "1".to_owned()), ("reader", "soon".to_owned())] {
+        assert_eq!(code(&give(role, ends.clone()).await), (400, "invalid_request".to_owned()), "{role} {ends}");
+    }
+    assert_eq!(give("reader", end.to_string()).await.status, 204);
+
+    let ends_at = |v: &Value| v["ends_at"].as_str().map(str::to_owned);
+    let page = ada.get(&format!("/web/api/projects/{project}")).await.json();
+    let of_cleo = page["members"].as_array().unwrap().iter().find(|m| m["name"] == "Cleo").unwrap().clone();
+    let said = ends_at(&of_cleo).expect("no end on the members");
+    assert_eq!(ends_at(&cleo.get("/web/api/projects").await.json()["projects"][0]), Some(said.clone()));
+    let history = ada.get(&format!("/web/api/projects/{project}/history")).await.json();
+    assert_eq!((history["events"][0]["action"].as_str(), ends_at(&history["events"][0])), (Some("role_end_changed"), Some(said.clone())));
+
+    world.pass(59);
+    assert_eq!(cleo.get(&format!("/web/api/projects/{project}")).await.status, 200);
+    world.pass(1);
+    assert_eq!(cleo.get(&format!("/web/api/projects/{project}")).await.status, 404);
+    assert_eq!(cleo.get("/web/api/projects").await.json()["projects"], json!([]));
+    assert_eq!(ada.members(&project).await, pairs(&[("Ada", "owner"), ("Bob", "contributor")]));
+    let history = ada.get(&format!("/web/api/projects/{project}/history")).await.json();
+    let ended = &history["events"][0];
+    assert_eq!((ended["action"].as_str(), ended["by"].is_null(), ends_at(ended)), (Some("role_ended"), true, Some(said.clone())));
+    let projects = zoe.get("/web/api/admin/projects").await.json();
+    assert_eq!(projects["projects"][0]["members"], 2);
+    let log = zoe.get("/web/api/admin/log?kind=projects").await.json();
+    assert_eq!((log["events"][0]["action"].as_str(), ends_at(&log["events"][0])), (Some("role_ended"), Some(said)));
+}

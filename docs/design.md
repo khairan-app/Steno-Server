@@ -291,6 +291,7 @@ is. It holds:
   `made_at`, `server_version` and `server_name`, then `projects`: `id`, `name`, `archived`; `groups`
   (the groups of the directory with a role there: `id`, `name`, `role`); `members` (`id`, `name`,
   `email`, `account_closed`, `role`, the one they have; `direct_role`, the one given by name or `null`;
+  `ends_at`, when that one ends or `null`; who holds a role that had ended is not listed for it;
   `through_groups`); `meetings` (`entry_id`, `share_id`, `file`, `shared_by`, `uploaded_at`, when this
   version was sent, `exported_at`, `started_at`, `ended_at`, `transcript`). Times are RFC 3339 in UTC.
   It is **for people and scripts to read, not a format to import**: nothing reads it back.
@@ -648,10 +649,23 @@ Project roles (a person's role is the highest of their own grant and their group
 - **Members are shown** with their role, who gave it and when, and a mark when an administrator gave
   them a role at any time since they joined, themselves included. Changing the role later does not
   remove the mark.
-- **A role given to a person may end by itself** (**accepted on 2026-12-27**, #128, to build): an optional
-  date, for somebody who joins for a known time. It is looked at on every request, as the role is, so past
-  the date everything is as after a removal (G8). An owner's role takes none, so that a date never leaves a
-  project without an owner.
+- **A role given to a person may end by itself** (**accepted on 2026-12-27**, #128): an optional date, for
+  somebody who joins for a known time. A reader's or a contributor's role may have one; an owner's takes
+  none (`invalid_request`), so that a date never leaves a project without an owner, and making somebody an
+  owner removes their date. A group's role takes none either: the directory says who is in it, and
+  somebody who has both keeps the group's.
+  - In the pages the day chosen is included: the browser sends the instant it ends where the person is, and
+    writes the day back the same way. Today at the earliest, five years at most. The members whose role ends
+    within 14 days come first, marked in words. Nobody receives a message (#103).
+  - From that instant everything is as after a removal (G8), on every interface: before a transaction of
+    the store does its work, the roles whose end has passed are removed, their subscriptions with them, and
+    each writes one `role_ended` at the instant of its end. So no query has to know about dates, a database
+    opened by hand reads as it is, and no background job is needed; the upkeep pass is one transaction
+    among others. A role that cannot be removed (no room left for the event) refuses every request.
+  - What follows: a copy of the database, or a reader that is not the server, may still hold a role whose
+    end has passed until the next transaction; and a server whose clock is set far ahead removes roles for
+    good.
+  - A test lists the places of the store that may name the tables of roles, and refuses a new one.
 - **Why a person reads a project** is shown (**accepted on 2026-12-27**, #129, to build): each role that opens
   it, given to them or to a group they are in, by whom and when, read from what the rule itself reads. It
   shows names, roles and dates, never a title or a text of a meeting.
@@ -902,7 +916,8 @@ today's rule.
   file fetched by the app; everything exported by the operator; meeting opened in the web view; MCP tool call returning content; AI
   question and the meetings it used; project archived, reopened or deleted; meeting removed by an owner
   (with who had shared it); role granted or removed;
-  role gained or lost through a group;
+  role gained or lost through a group; a role given an end, that end changed or removed, and the role ended
+  (`role_end_changed`, `role_ended`: the end is a field of the event);
   policy and team settings changed;
   link between meetings made or undone; administrator actions.
 - A project renamed is an event too. A browser's sign-in and sign-out name the session, not a device.

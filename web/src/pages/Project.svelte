@@ -2,11 +2,13 @@
   import { untrack } from 'svelte';
   import DeleteProject from '../components/DeleteProject.svelte';
   import Dialog from '../components/Dialog.svelte';
+  import EndChoice from '../components/EndChoice.svelte';
   import Problem from '../components/Problem.svelte';
   import RoleChoice from '../components/RoleChoice.svelte';
   import { t, tn } from '../from-app/i18n.svelte';
   import { change } from '../lib/api';
-  import { day } from '../lib/dates';
+  import { day, until } from '../lib/dates';
+  import { endOf, endsAsked, endsSoon, type End } from '../lib/ends';
   import { explain, type Failure } from '../lib/failure';
   import { matches } from '../lib/filter';
   import { announce } from '../lib/notice.svelte';
@@ -60,7 +62,11 @@
   let typed = $state('');
   let shown = $state(PAGE);
   const many = $derived((project.data?.members.length ?? 0) > PAGE);
-  const found = $derived((project.data?.members ?? []).filter((m) => !many || matches(typed, m.name)));
+  // Those whose role ends soon come first: they are the ones to decide about.
+  const sorted = $derived([...(project.data?.members ?? [])].sort((a, b) => Number(endsSoon(b.ends_at)) - Number(endsSoon(a.ends_at))));
+  const found = $derived(sorted.filter((m) => !many || matches(typed, m.name)));
+  /** My own end, when it ends my membership: no group keeps me here. */
+  const myEnd = $derived(project.data?.members.find((m) => m.id === myId && !m.through.length)?.ends_at ?? null);
 
   // Renaming, in place.
   let renaming = $state(false);
@@ -96,11 +102,13 @@
     | { what: 'join' };
   let asked = $state<Asked | null>(null);
   let role = $state<Role>('reader');
+  let end = $state<End>(endOf(null));
   let failure = $state<Failure | null>(null);
 
   function ask(next: Asked) {
     failure = null;
     role = next.what === 'role' ? (next.member.own_role ?? next.member.role) : 'reader';
+    end = endOf(next.what === 'role' ? next.member.ends_at : null);
     asked = next;
   }
 
@@ -110,7 +118,7 @@
     const person = asked.what === 'leave' || asked.what === 'join' ? myId : asked.member.id;
     const path = `${base}/members/${person}${withoutOwner ? '?leave_without_owner=true' : ''}`;
     const answer =
-      asked.what === 'remove' || asked.what === 'leave' ? await change('DELETE', path) : await change('PUT', path, { role });
+      asked.what === 'remove' || asked.what === 'leave' ? await change('DELETE', path) : await change('PUT', path, { role, ...endsAsked(end, role) });
     if (!answer.ok) {
       // A group gives the role: read again, to say which.
       if (answer.failure.kind === 'through-group') await reload();
@@ -139,11 +147,12 @@
 
   /** Where the role comes from: given by name, by groups of the directory, or both. */
   function source(member: Member): string {
-    if (!member.through.length) return granted(member);
+    const ends = member.ends_at ? t('Jusqu’au {date}', { date: until(member.ends_at) }) : '';
+    if (!member.through.length) return [granted(member), ends].filter(Boolean).join(' · ');
     const through = theGroups(member);
     if (member.own_role) {
       const vars = { own: roleName(member.own_role), through, role: roleName(groupRole(member)) };
-      return `${granted(member)} · ${t('À son nom : {own}. Par {through} : {role}. Le plus élevé s’applique.', vars)}`;
+      return [granted(member), t('À son nom : {own}. Par {through} : {role}. Le plus élevé s’applique.', vars), ends].filter(Boolean).join(' · ');
     }
     return member.by_administrator ? t('Par {through} · avec l’intervention d’un administrateur', { through }) : t('Par {through}', { through });
   }
@@ -211,6 +220,7 @@
 
   <p class="lead">
     {#if data.role}{t('Votre rôle : {role}', { role: roleName(data.role) })}. {/if}
+    {#if myEnd}{t('Jusqu’au {date}.', { date: until(myEnd) })} {/if}
     {t('Les réunions se partagent depuis l’application Khairan.')}
   </p>
 
@@ -251,6 +261,7 @@
                 <bdi class="name" title={member.name}>{member.name}</bdi>
                 {#if member.id === myId}<span class="badge">{t('Vous')}</span>{/if}
                 {#if member.closed}<span class="badge warn">{t('Compte fermé')}</span>{/if}
+                {#if endsSoon(member.ends_at)}<span class="badge warn">{t('Se termine bientôt')}</span>{/if}
               </span>
               <div class="meta"><bdi>{source(member)}</bdi></div>
             </div>
@@ -335,6 +346,7 @@
   {#if asked?.what === 'role'}
     <Dialog title={t('Rôle de {name}', { name: asked.member.name })} confirm={t('Enregistrer')} {failure} onconfirm={() => carryOut()} onclose={() => (asked = null)}>
       <RoleChoice bind:role />
+      <EndChoice bind:end {role} />
       {#if asked.member.through.length}
         <p>{t('Un groupe lui donne aussi un rôle : le plus élevé des deux s’applique.')}</p>
       {/if}
@@ -348,6 +360,7 @@
     <Dialog title={t('Rejoindre le projet')} confirm={t('Rejoindre')} {failure} onconfirm={() => carryOut()} onclose={() => (asked = null)}>
       <p>{t('Vous aurez accès à ses réunions, selon le rôle choisi. Les propriétaires du projet verront que vous l’avez rejoint, et quand.')}</p>
       <RoleChoice bind:role />
+      <EndChoice bind:end {role} />
     </Dialog>
   {:else if asked}
     {@const leaving = asked.what === 'leave'}
