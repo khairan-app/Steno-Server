@@ -130,8 +130,8 @@ pub async fn maintain_daily(data: Data, retention_days: u32, log: Log, metrics: 
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::mpsc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Condvar, mpsc};
     use std::time::Duration;
 
     use khairan_server_store::Id;
@@ -206,6 +206,43 @@ mod tests {
         assert!(timeout(Duration::from_millis(20), call).await.is_err());
         sleep(Duration::from_millis(300)).await;
         assert!(done.load(Ordering::SeqCst));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn past_the_bound_nothing_more_is_queued_for_the_store() {
+        let (data, dir) = data();
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let ran = Arc::new(AtomicUsize::new(0));
+        let calls: Vec<_> = (0..=WAITING)
+            .map(|_| {
+                let (data, gate, ran) = (data.clone(), gate.clone(), ran.clone());
+                tokio::spawn(async move {
+                    data.run(move |_| {
+                        ran.fetch_add(1, Ordering::SeqCst);
+                        let (open, opened) = &*gate;
+                        drop(opened.wait_while(open.lock().unwrap(), |open| !*open).unwrap());
+                        Ok(())
+                    })
+                    .await
+                })
+            })
+            .collect();
+        let taken = async {
+            while ran.load(Ordering::SeqCst) < WAITING {
+                sleep(Duration::from_millis(10)).await;
+            }
+        };
+        timeout(Duration::from_secs(20), taken).await.unwrap();
+        // Long enough for the one that waits to run, were it let through.
+        sleep(Duration::from_millis(200)).await;
+        assert_eq!(ran.load(Ordering::SeqCst), WAITING, "one call too many was taken");
+        *gate.0.lock().unwrap() = true;
+        gate.1.notify_all();
+        for call in calls {
+            timeout(Duration::from_secs(20), call).await.unwrap().unwrap().unwrap();
+        }
+        assert_eq!(ran.load(Ordering::SeqCst), WAITING + 1);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
