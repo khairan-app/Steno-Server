@@ -1,6 +1,6 @@
 # Steno-Server
 
-Self-hosted team server for [Sténo](https://github.com/GetSteno/Steno): share meetings and
+Self-hosted team server for [Khairan](https://github.com/khairan-app/khairan): share meetings and
 projects inside your company, with your own sign-in and access rights. Audio never leaves each
 computer, and nothing goes through us.
 
@@ -10,13 +10,13 @@ computer, and nothing goes through us.
 
 ## What it is
 
-Sténo is a local meeting assistant (macOS and Linux, Windows in preview): it transcribes on the
+Khairan is a local meeting assistant (macOS and Linux, Windows in preview): it transcribes on the
 computer, writes summaries with the user's AI agent or a local model, and needs no server and no
-account. Its code is in [`GetSteno/Steno`](https://github.com/GetSteno/Steno), under
+account. Its code is in [`khairan-app/khairan`](https://github.com/khairan-app/khairan), under
 the MIT licence.
 
 Steno-Server is the server **a company hosts itself**, on its own infrastructure, so that its
-employees can share meetings and projects with each other. The Sténo project hosts nothing,
+employees can share meetings and projects with each other. The Khairan project hosts nothing,
 receives nothing and collects no telemetry: the app talks directly to the company's server, at
 the address set on each computer.
 
@@ -28,7 +28,7 @@ Intended scope (decision D-009 of the app repository, `docs/decisions.md`):
 - the company's own AI, limited to what each person may read;
 - a web interface for employees (read, search, ask) and for administrators.
 
-It is a store of `.steno` files with sign-in and rights, not a real-time sync service.
+It is a store of `.khairan` files with sign-in and rights, not a real-time sync service.
 
 ## What it guarantees
 
@@ -48,8 +48,8 @@ These come from the maintainer's decision and are not up for trade-offs in this 
 - **Removal is enforced.** When a person is removed from a project, the server stops serving it to
   them, and the app deletes the copies it fetched at the next sync. This does not undo an export
   or a copy made before the removal.
-- **The server never calls the Sténo project**: no telemetry, no update check, no licence check.
-- **Sténo keeps working without any server and without an account.** Connecting to one is a
+- **The server never calls the Khairan project**: no telemetry, no update check, no licence check.
+- **Khairan keeps working without any server and without an account.** Connecting to one is a
   choice.
 
 Each guarantee gets an automated test when it is implemented ([`AGENTS.md`](AGENTS.md)).
@@ -57,7 +57,7 @@ Each guarantee gets an automated test when it is implemented ([`AGENTS.md`](AGEN
 ## Planned architecture
 
 > **A proposal, not a decision.** The drawing follows [`docs/design.md`](docs/design.md), with the
-> stack proposed in [pull request #2](https://github.com/GetSteno/Steno-Server/pull/2), and the
+> stack proposed in [pull request #2](https://github.com/khairan-app/Steno-Server/pull/2), and the
 > issues of this repository. It says, part by part, what the maintainer decided, what is proposed
 > and what is still open. Nothing in it settles an open question.
 
@@ -73,12 +73,12 @@ but this is **not an open source licence**. In short, and the [licence text](LIC
 counts:
 
 - you may use, host, study and change the server, including inside your company, free of charge;
-- you may not use it to provide a product that competes with it or with Sténo.
+- you may not use it to provide a product that competes with it or with Khairan.
 
 The server is not sold: there is no licence key and no paid edition. The licence only prevents
 someone else from selling it.
 
-The Sténo app stays under MIT and never depends on this repository's code. This repository may
+The Khairan app stays under MIT and never depends on this repository's code. This repository may
 reuse MIT code from the app, keeping its notice.
 
 ## Support

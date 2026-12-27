@@ -6,12 +6,12 @@ file, not that one.
 
 ## The project in brief
 
-Sténo is a local meeting assistant (macOS and Linux, Windows in preview). It transcribes on the
+Khairan is a local meeting assistant (macOS and Linux, Windows in preview). It transcribes on the
 computer, writes summaries with the user's AI agent or a local model, and depends on no server and
-no account. Its code is in `GetSteno/Steno` (MIT), called "the app repository" below.
+no account. Its code is in `khairan-app/khairan` (MIT), called "the app repository" below.
 
 Steno-Server is the server a company hosts **itself** so that its employees can share meetings and
-projects. The Sténo project hosts nothing: no data ever goes through it.
+projects. The Khairan project hosts nothing: no data ever goes through it.
 
 The rules below come from decision **D-009** of the app repository (`docs/decisions.md`), taken by
 the maintainer on 2026-12-11 and 2026-12-12. Read it before relying on anything else.
@@ -31,17 +31,17 @@ Where things are:
 Never weaken one of these, even partly, even behind a setting. A change that touches one of them
 needs an explicit decision from the maintainer first (ask; do not decide).
 
-1. **The Sténo project operates no server, receives no data and collects no telemetry.** The
+1. **The Khairan project operates no server, receives no data and collects no telemetry.** The
    server never calls the project: no update check, no licence check, no crash report, no
    analytics, no font or script loaded from a project host. Its only outbound connections are the
    ones the company configures (its identity provider, its AI).
 2. **A company hosts the server on its own infrastructure.** The app talks to it directly, at the
    address set on the computer.
 3. **Audio never goes to the server.** Capture, transcription and kept audio stay on the computer.
-   Only text is shared. The server refuses anything that is not the text of a `.steno` file.
+   Only text is shared. The server refuses anything that is not the text of a `.khairan` file.
 4. **The app sends a meeting or a project only on the user's action** (a button). The user's AI
    agent still only reads.
-5. **Sténo keeps working without any server and without an account.** Connecting is a choice.
+5. **Khairan keeps working without any server and without an account.** Connecting is a choice.
 6. **A confidential meeting or project is never sent to the server**, and an aside never is.
 7. **The company's AI never gets a confidential meeting.** Only the local model may summarize one
    (D-001 of the app repository).
@@ -64,7 +64,7 @@ and administrators.
 A guarantee is not implemented until a test proves it, in the same pull request. At least:
 
 - no audio is accepted (any archive entry or upload that is not an expected JSON entry of a
-  `.steno` file is refused);
+  `.khairan` file is refused);
 - no confidential meeting or project is accepted;
 - no transcript is accepted unless the file says it was ticked, and none at all when an
   administrator forbids it;
@@ -85,11 +85,11 @@ Tests and the guarantees they cover are listed in `docs/design.md` (Guarantees).
   server code into the app repository, or making the app import it.
 - This repository **may reuse MIT code from the app**. Copied or vendored code keeps its MIT
   notice and copyright line; say where it comes from in the pull request.
-- What lives in the app repository, not here: the `.steno` format and the core, the contract of the
-  API between the app and the server (its `docs/contracts.md`), all client code (share button,
+- What lives in the app repository, not here: the `.khairan` format and the core, the contract of
+  the API between the app and the server (its `docs/contracts.md`), all client code (share button,
   subscriptions, sync), and the interface.
-- In the app repository, only these are stable in 1.x: `.steno` files, the MCP tools, the CLI, team
-  settings, and the exports. Its HTTP backend (`steno serve`) and its database schema are
+- In the app repository, only these are stable in 1.x: `.khairan` files, the MCP tools, the CLI,
+  team settings, and the exports. Its HTTP backend (`khairan serve`) and its database schema are
   **internal**: never build on them. If the server needs something from them, propose a contract in
   the app repository first.
 

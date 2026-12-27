@@ -8,7 +8,7 @@ so its security comes before its features. Please report any vulnerability respo
 
 - **Do not disclose** the vulnerability in a public issue, discussion or pull request.
 - Use GitHub's private reporting (the repository's **Security → Report a vulnerability** tab), or
-  write to **contact@getsteno.app** with the subject "Sténo server security".
+  write to **contact@khairan.app** with the subject "Khairan server security".
 - Describe the vulnerability, the version or commit, the steps to reproduce it, and its impact.
   Use made-up data only: never send real meeting content, real names or real tokens.
 
@@ -29,7 +29,7 @@ and this section completed, before any first release. In short:
 ### What never reaches the server
 
 - **Audio.** Capture, transcription and kept audio stay on each computer. The server accepts only
-  the text entries of a `.steno` file and refuses anything else.
+  the text entries of a `.khairan` file and refuses anything else.
 - **Confidential meetings and projects, and asides.** The app never sends them; the server also
   refuses what it can recognise as confidential (a confidential project template, a title with an
   excluded word of the team settings).
@@ -50,7 +50,7 @@ and this section completed, before any first release. In short:
 
 ### What leaves the server, and to whom
 
-- **Never to the Sténo project.** The server makes no call to the project: no telemetry, no update
+- **Never to the Khairan project.** The server makes no call to the project: no telemetry, no update
   check, no licence check.
 - To the company's **identity provider**, to sign people in.
 - To the company's **own AI**, when the operator configures one, with only what the asking person
