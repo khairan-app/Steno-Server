@@ -4,16 +4,18 @@
   import Dialog from '../components/Dialog.svelte';
   import Problem from '../components/Problem.svelte';
   import RoleChoice from '../components/RoleChoice.svelte';
-  import { t } from '../from-app/i18n.svelte';
+  import { t, tn } from '../from-app/i18n.svelte';
   import { change } from '../lib/api';
   import { day } from '../lib/dates';
   import { explain, type Failure } from '../lib/failure';
+  import { matches } from '../lib/filter';
   import { announce } from '../lib/notice.svelte';
   import { roleCan, roleName, ROLES, type Member, type Project, type Role } from '../lib/projects';
   import { Remote } from '../lib/remote.svelte';
   import { arrival, navigate, router } from '../lib/router.svelte';
   import { session } from '../lib/session.svelte';
   import AddPerson from './AddPerson.svelte';
+  import ProjectGroups from './ProjectGroups.svelte';
   import ProjectHistory from './ProjectHistory.svelte';
   import ProjectReadings from './ProjectReadings.svelte';
 
@@ -53,6 +55,13 @@
     lifecycle = null;
   }
 
+  // A group brings members by the thousand: the first ones, and a filter for the others.
+  const PAGE = 100;
+  let typed = $state('');
+  let shown = $state(PAGE);
+  const many = $derived((project.data?.members.length ?? 0) > PAGE);
+  const found = $derived((project.data?.members ?? []).filter((m) => !many || matches(typed, m.name)));
+
   // Renaming, in place.
   let renaming = $state(false);
   let name = $state('');
@@ -91,7 +100,7 @@
 
   function ask(next: Asked) {
     failure = null;
-    role = next.what === 'role' ? next.member.role : 'reader';
+    role = next.what === 'role' ? (next.member.own_role ?? next.member.role) : 'reader';
     asked = next;
   }
 
@@ -102,7 +111,16 @@
     const path = `${base}/members/${person}${withoutOwner ? '?leave_without_owner=true' : ''}`;
     const answer =
       asked.what === 'remove' || asked.what === 'leave' ? await change('DELETE', path) : await change('PUT', path, { role });
-    if (!answer.ok) return void (failure = answer.failure);
+    if (!answer.ok) {
+      // A group gives the role: read again, to say which.
+      if (answer.failure.kind === 'through-group') await reload();
+      return void (failure = answer.failure);
+    }
+    if (stays && (asked.what === 'remove' || asked.what === 'leave')) {
+      announce(t('Le rôle donné à son nom a été retiré.'));
+      await reload();
+      return void (asked = null);
+    }
     const done = {
       role: t('Le rôle a été modifié.'),
       remove: t('La personne a été retirée du projet.'),
@@ -116,8 +134,38 @@
     asked = null;
   }
 
+  const groupNames = (member: Member) =>
+    member.through.map((group) => project.data?.groups.find((g) => g.id === group)?.name).join(', ');
+
+  /** Where the role comes from: given by name, by groups of the directory, or both. */
+  function source(member: Member): string {
+    if (!member.through.length) return granted(member);
+    const through = theGroups(member);
+    if (member.own_role) {
+      const vars = { own: roleName(member.own_role), through, role: roleName(groupRole(member)) };
+      return `${granted(member)} · ${t('À son nom : {own}. Par {through} : {role}. Le plus élevé s’applique.', vars)}`;
+    }
+    return member.by_administrator ? t('Par {through} · avec l’intervention d’un administrateur', { through }) : t('Par {through}', { through });
+  }
+
+  const theGroups = (member: Member) =>
+    member.through.length > 1 ? t('les groupes {group}', { group: groupNames(member) }) : t('le groupe {group}', { group: groupNames(member) });
+
+  /** The highest role that a person's groups give them here. */
+  const groupRole = (member: Member): Role =>
+    [...ROLES].reverse().find((each) => project.data?.groups.some((g) => g.role === each && member.through.includes(g.id))) ?? member.role;
+
+  /** The member a question is about, as the page last read them. */
+  const askedMember = $derived.by(() => {
+    if (!asked || asked.what === 'join') return undefined;
+    const id = asked.what === 'leave' ? myId : asked.member.id;
+    return project.data?.members.find((m) => m.id === id);
+  });
+  /** Removing the role by name leaves them in the project, by a group. */
+  const stays = $derived(asked !== null && asked.what !== 'role' && !!askedMember?.through.length);
+
   function granted(member: Member): string {
-    if (!member.granted_by || !member.granted_at) return t('Rôle reçu d’un groupe de l’annuaire');
+    if (!member.granted_by || !member.granted_at) return '';
     const vars = { by: member.granted_by.name, date: day(member.granted_at) };
     if (member.granted_by.id === member.id) {
       return member.by_administrator ? t('A rejoint comme administrateur le {date}', vars) : t('Membre depuis le {date}', vars);
@@ -184,11 +232,19 @@
 
   <section class="section" aria-labelledby="members">
     <h2 id="members">{t('Membres')} <span class="quiet">({data.members.length})</span></h2>
+    {#if many}
+      <div class="filter">
+        <input class="input" type="search" aria-label={t('Filtrer les membres')} placeholder={t('Filtrer les membres')} bind:value={typed} oninput={() => (shown = PAGE)} />
+        <span class="quiet" role="status">{tn(found.length, '{n} personne', '{n} personnes')}</span>
+      </div>
+    {/if}
     {#if data.members.length === 0}
       <p class="empty">{t('Ce projet n’a plus aucun membre.')}</p>
+    {:else if found.length === 0}
+      <p class="empty">{t('Personne ne correspond.')}</p>
     {:else}
       <ul class="rows">
-        {#each data.members as member (member.id)}
+        {#each found.slice(0, shown) as member (member.id)}
           <li>
             <div class="what">
               <span class="title-line">
@@ -196,7 +252,7 @@
                 {#if member.id === myId}<span class="badge">{t('Vous')}</span>{/if}
                 {#if member.closed}<span class="badge warn">{t('Compte fermé')}</span>{/if}
               </span>
-              <div class="meta"><bdi>{granted(member)}</bdi></div>
+              <div class="meta"><bdi>{source(member)}</bdi></div>
             </div>
             <span class="role">{roleName(member.role)}</span>
             {#if data.may_manage || member.id === myId}
@@ -204,9 +260,10 @@
                 {#if data.may_manage}
                   <button type="button" class="btn sm" aria-label={t('Modifier le rôle de {name}', { name: member.name })} onclick={() => ask({ what: 'role', member })}>{t('Modifier le rôle')}</button>
                 {/if}
-                {#if member.id === myId}
+                <!-- What only a group gives ends with the group's role, not by name. -->
+                {#if member.own_role && member.id === myId}
                   <button type="button" class="btn sm danger" onclick={() => ask({ what: 'leave' })}>{t('Quitter le projet')}</button>
-                {:else}
+                {:else if member.own_role}
                   <button type="button" class="btn sm danger" aria-label={t('Retirer {name}', { name: member.name })} onclick={() => ask({ what: 'remove', member })}>{t('Retirer')}</button>
                 {/if}
               </div>
@@ -214,6 +271,9 @@
           </li>
         {/each}
       </ul>
+      {#if found.length > shown}
+        <button type="button" class="btn more" onclick={() => (shown += PAGE)}>{t('Afficher la suite')}</button>
+      {/if}
     {/if}
     <details>
       <summary>{t('Ce que permet chaque rôle')}</summary>
@@ -225,6 +285,8 @@
       </dl>
     </details>
   </section>
+
+  <ProjectGroups {base} project={data} changed={reload} />
 
   {#if data.may_manage}
     <AddPerson {base} project={data} added={reload} />
@@ -273,6 +335,9 @@
   {#if asked?.what === 'role'}
     <Dialog title={t('Rôle de {name}', { name: asked.member.name })} confirm={t('Enregistrer')} {failure} onconfirm={() => carryOut()} onclose={() => (asked = null)}>
       <RoleChoice bind:role />
+      {#if asked.member.through.length}
+        <p>{t('Un groupe lui donne aussi un rôle : le plus élevé des deux s’applique.')}</p>
+      {/if}
       {#snippet instead()}
         {#if failure?.kind === 'last-owner' && isAdmin}
           <button type="button" class="btn danger" onclick={() => carryOut(true)}>{t('Laisser le projet sans propriétaire')}</button>
@@ -294,14 +359,20 @@
       onconfirm={() => carryOut()}
       onclose={() => (asked = null)}
     >
-      {#if leaving}
+      {#if stays && askedMember}
+        {@const vars = { through: theGroups(askedMember), role: roleName(groupRole(askedMember)) }}
+        <p>{leaving ? t('Vous restez membre par {through}, avec le rôle {role}.', vars) : t('Cette personne reste membre par {through}, avec le rôle {role}.', vars)}</p>
+        <p>{t('Ce rôle se change dans « Groupes », plus bas, ou en sortant la personne du groupe dans l’annuaire.')}</p>
+      {:else if leaving}
         <p>{t('Vous ne verrez plus ce projet. Votre application Khairan supprimera les copies de ses réunions à la prochaine synchronisation.')}</p>
       {:else}
         <p>{t('Cette personne ne verra plus ce projet. Son application Khairan supprimera les copies de ses réunions à la prochaine synchronisation.')}</p>
       {/if}
-      <p>{t('Ce qui a déjà été exporté ou copié n’est pas repris.')}</p>
+      {#if !stays}<p>{t('Ce qui a déjà été exporté ou copié n’est pas repris.')}</p>{/if}
       {#snippet instead()}
-        {#if failure?.kind === 'last-owner' && isAdmin}
+        {#if failure?.kind === 'through-group' && askedMember?.through.length}
+          <p>{t('Il vient par {through}.', { through: theGroups(askedMember) })}</p>
+        {:else if failure?.kind === 'last-owner' && isAdmin}
           <button type="button" class="btn danger" onclick={() => carryOut(true)}>{leaving ? t('Quitter quand même') : t('Retirer quand même')}</button>
         {/if}
       {/snippet}

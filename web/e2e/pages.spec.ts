@@ -28,6 +28,7 @@ const pages: Record<string, (page: Page) => Promise<unknown>> = {
   account: (page) => page.goto('/account'),
   'admin-people': (page) => page.goto('/admin/people'),
   'admin-projects': (page) => page.goto('/admin/projects'),
+  'admin-groups': (page) => page.goto('/admin/groups'),
   'admin-log': (page) => page.goto('/admin/log'),
   'not-found': (page) => page.goto('/projects/nothing-here'),
 };
@@ -426,4 +427,74 @@ test('the notice is shown at the first sign-in until it is read, and stays under
   await expect(notice).toBeVisible();
   await expect(notice.getByRole('button')).toHaveCount(0);
   await checked(page, 390);
+});
+
+test('a group chosen by an administrator opens a project to those the directory puts in it', async ({ page }) => {
+  await signIn(page, 'lea');
+  await page.goto('/admin/groups');
+  await expect(heading(page)).toHaveText('Groupes');
+  const add = async () => {
+    await page.getByLabel('Valeur envoyée par l’annuaire').fill('orbis-design');
+    await page.getByLabel('Nom affiché').fill('Équipe design');
+    await page.getByRole('button', { name: 'Ajouter le groupe' }).click();
+  };
+  await add();
+  const chosen = page.getByRole('listitem').filter({ hasText: 'Équipe design' });
+  await expect(chosen).toContainText('orbis-design');
+  await expect(chosen).toContainText('0 personne connue');
+  await expect(chosen).toContainText('ou la valeur n’est pas celle que l’annuaire envoie');
+  await add();
+  await expect(page.getByRole('alert')).toContainText('déjà dans la liste');
+
+  await page.goto('/');
+  await open(page, 'Refonte du site');
+  const groups = page.getByRole('region', { name: 'Groupes' });
+  await groups.getByLabel('Groupe à ajouter').selectOption({ label: 'Équipe design' });
+  await groups.getByRole('button', { name: 'Ajouter' }).click();
+  await page.getByRole('dialog').getByRole('radio', { name: /Contributeur/ }).check();
+  await page.getByRole('dialog').getByRole('button', { name: 'Ajouter au projet' }).click();
+  await expect(groups.getByRole('listitem')).toContainText('Équipe design');
+  await checked(page, sizes.wide.width);
+
+  // Hugo is in the group at the provider: signing in is what tells the server.
+  await page.context().clearCookies();
+  await signIn(page, 'hugo');
+  await open(page, 'Refonte du site');
+  const hugo = member(page, 'Hugo');
+  await expect(hugo).toContainText('Par le groupe Équipe design');
+  await expect(hugo.getByRole('button', { name: /Quitter|Retirer/ })).toHaveCount(0);
+  await expect(groups.getByRole('listitem')).toContainText('Hugo');
+
+  await page.context().clearCookies();
+  await signIn(page, 'lea');
+  await open(page, 'Refonte du site');
+  // A role by name under the group's: both are said, and removing the first says what stays.
+  await hugo.getByRole('button', { name: 'Modifier le rôle de Hugo' }).click();
+  await page.getByRole('dialog').getByRole('radio', { name: /Lecteur/ }).check();
+  await page.getByRole('dialog').getByRole('button', { name: 'Enregistrer' }).click();
+  await expect(hugo).toContainText('À son nom : Lecteur. Par le groupe Équipe design : Contributeur.');
+  await hugo.getByRole('button', { name: /^Retirer Hugo/ }).click();
+  await expect(page.getByRole('dialog')).toContainText('reste membre par le groupe Équipe design, avec le rôle Contributeur');
+  // A page that is behind is told that a group gives the role.
+  await page.route('**/members/*', (route) => route.fulfill({ status: 409, json: { error: { code: 'through_group', message: '' } } }), { times: 1 });
+  await page.getByRole('dialog').getByRole('button', { name: 'Retirer du projet' }).click();
+  await expect(page.getByRole('alert')).toContainText('le groupe Équipe design');
+  await page.getByRole('dialog').getByRole('button', { name: 'Retirer du projet' }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(hugo).not.toContainText('À son nom');
+  await expect(hugo).toContainText('Contributeur');
+
+  await groups.getByRole('button', { name: 'Retirer le rôle du groupe Équipe design' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Retirer le rôle' }).click();
+  await expect(groups.getByRole('listitem')).toHaveCount(0);
+  await expect(member(page, 'Hugo')).toHaveCount(0);
+
+  await page.goto('/admin/groups');
+  await chosen.getByRole('button', { name: 'Renommer Équipe design' }).click();
+  await page.getByRole('dialog').getByLabel('Nom affiché').fill('Studio');
+  await page.getByRole('dialog').getByRole('button', { name: 'Enregistrer' }).click();
+  await page.getByRole('button', { name: 'Retirer Studio' }).click();
+  await expect(page.getByRole('dialog')).toContainText('aucun projet');
+  await page.getByRole('dialog').getByRole('button', { name: 'Retirer de la liste' }).click();
+  await expect(page.getByRole('listitem').filter({ hasText: 'orbis-design' })).toHaveCount(0);
 });

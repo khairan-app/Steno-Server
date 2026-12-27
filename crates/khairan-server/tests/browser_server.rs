@@ -50,6 +50,11 @@ struct Seed<'a> {
 
 impl Seed<'_> {
     fn person(&self, key: &str, name: &str, email: &str) -> (Id, Actor) {
+        self.person_in(key, name, email, &[])
+    }
+
+    /// Somebody the directory says is in `groups`.
+    fn person_in(&self, key: &str, name: &str, email: &str, groups: &[String]) -> (Id, Actor) {
         let who = SignIn {
             issuer: self.issuer,
             subject: key,
@@ -58,7 +63,7 @@ impl Seed<'_> {
             device_name: "",
             administrator_by_group: Some(key == "lea"),
             project_creator: false,
-            groups: &[],
+            groups,
         };
         let opened = self.store.open_session(Time::now(), &who).unwrap();
         let actor = self.store.session(Time::now(), &opened.token).unwrap();
@@ -143,6 +148,24 @@ fn large(seed: &Seed<'_>) {
     }
 }
 
+/// Groups that give roles: a project whose members are too many to draw at once, and one that
+/// Hugo owns through a group alone.
+fn crowd(seed: &Seed<'_>) {
+    let (_, lea) = seed.person("lea", "Léa Martin", "lea.martin@orbis.example");
+    let group = |value: &str, name: &str| seed.store.transaction(Time::now(), |tx| tx.administrator(&lea)?.add_group(value, name)).unwrap();
+    let everyone = group("orbis-all", "Tout Orbis");
+    let design = group("orbis-design", "Équipe design");
+    for n in 0..150 {
+        let in_all = ["orbis-all".to_owned()];
+        seed.person_in(&format!("p{n}"), &format!("Personne {n:04}"), &format!("personne.{n}@orbis.example"), &in_all);
+    }
+    seed.person_in("hugo", "Hugo Bernard", "hugo.bernard@orbis.example", &["orbis-design".to_owned()]);
+    for (name, group, role) in [("Grand projet", everyone, Role::Reader), ("Budget", design, Role::Owner)] {
+        let project = seed.project(&lea, name, &[], 0);
+        seed.store.transaction(Time::now(), |tx| tx.authorize(&lea, project, Right::Manage)?.grant_group(group, role)).unwrap();
+    }
+}
+
 #[tokio::test]
 #[ignore = "not a test: the server that the browser tests of web/ drive, until its input closes"]
 async fn serve_for_browsers() {
@@ -158,7 +181,12 @@ async fn serve_for_browsers() {
         b.people = PEOPLE
             .iter()
             .map(|(key, name, email)| {
-                let groups = if *key == "lea" { vec!["khairan-admins"] } else { vec![] };
+                let groups = match *key {
+                    "lea" => vec!["khairan-admins"],
+                    // A group nobody chose until a test does.
+                    "hugo" => vec!["orbis-design"],
+                    _ => vec![],
+                };
                 let mut claims = json!({ "sub": key, "name": name, "email": email, "email_verified": true, "groups": groups });
                 if email.is_empty() {
                     claims.as_object_mut().unwrap().remove("email");
@@ -187,6 +215,7 @@ async fn serve_for_browsers() {
     match seed_name.as_str() {
         "orbis" => orbis(&seed),
         "large" => large(&seed),
+        "crowd" => crowd(&seed),
         other => panic!("no world is called {other}"),
     }
 

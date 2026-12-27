@@ -519,8 +519,7 @@ Server roles:
   and the audit log. **Reads no content by this role.** The administrator view shows project
   names, members and counts, never titles or text of meetings.
 
-**Groups** (**decided on 2026-12-27**, #38). Built: the store, its rules and the `/web/api` routes;
-the pages that show them come after.
+**Groups** (**decided on 2026-12-27**, #38). Built, with its pages.
 
 - **The administrators choose which groups of the directory the server knows.** Each is added in the
   administration with the value the provider sends (a name, or the identifier some providers send instead)

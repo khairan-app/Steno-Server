@@ -27,6 +27,25 @@ const shots: Record<string, (page: Page) => Promise<unknown>> = {
   account: (page) => page.goto('/account'),
   'admin-people': (page) => page.goto('/admin/people'),
   'admin-projects': (page) => page.goto('/admin/projects'),
+  'admin-groups': async (page) => {
+    await page.goto('/admin/groups');
+    await page.getByLabel('Valeur envoyée par l’annuaire').fill('orbis-design');
+    await page.getByLabel('Nom affiché').fill('Équipe design');
+    await page.getByRole('button', { name: 'Ajouter le groupe' }).click();
+    await expect(page.getByRole('listitem').filter({ hasText: 'orbis-design' })).toBeVisible();
+  },
+  'project-groups': async (page) => {
+    await page.goto('/admin/groups');
+    await page.getByLabel('Valeur envoyée par l’annuaire').fill('orbis-product');
+    await page.getByLabel('Nom affiché').fill('Équipe produit');
+    await page.getByRole('button', { name: 'Ajouter le groupe' }).click();
+    await page.goto('/');
+    await project(page, 'Refonte du site');
+    await region(page, 'Groupes').getByLabel('Groupe à ajouter').selectOption({ label: 'Équipe produit' });
+    await region(page, 'Groupes').getByRole('button', { name: 'Ajouter' }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Ajouter au projet' }).click();
+    await expect(region(page, 'Groupes').getByRole('listitem')).toBeVisible();
+  },
   'admin-log': async (page) => {
     await page.goto('/admin/log');
     await expect(page.getByRole('listitem').first()).toBeVisible();
