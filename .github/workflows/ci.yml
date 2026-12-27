@@ -140,13 +140,38 @@ jobs:
       - name: The image starts as the Compose example runs it, answers and backs up
         run: .github/image-test.sh
 
+  # The scripts that prepare and sign a release (RELEASING.md), with throwaway keys, on the two
+  # shells they run with: dash, and macOS's bash 3.2. On Linux, the push of the image is tried on a
+  # registry that lives for the job.
+  release-scripts:
+    name: Release scripts (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, registry: "registry:3@sha256:b16f50434f3fc0f545c4b340b166b0d80f229c027859729bff1407396d006586", at: "localhost:5000" }
+          - { os: macos-15, registry: "", at: "" }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    services:
+      registry:
+        image: ${{ matrix.registry }}
+        ports: ["127.0.0.1:5000:5000"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: sh scripts/tests/version.sh
+      - run: sh scripts/tests/workflow.sh
+      - run: sh scripts/tests/release.sh
+        env:
+          KHAIRAN_TEST_REGISTRY: ${{ matrix.at }}
+
   # The one check that `main` requires: any job that failed, or was cancelled, fails it. `always()`
   # makes it report even then: a skipped required check would count as passed. List every new job
   # in `needs`.
   ci-ok:
     name: CI
     if: always()
-    needs: [test, lint, web, static]
+    needs: [test, lint, web, static, release-scripts]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

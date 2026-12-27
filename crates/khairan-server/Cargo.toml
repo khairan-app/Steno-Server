@@ -20,8 +20,8 @@ http-body-util = "0.1.5"
 hyper = { version = "1.13.1", default-features = false, features = ["server", "http1"] }
 hyper-util = { version = "0.1.22", default-features = false, features = ["tokio", "service"] }
 jsonwebtoken = { version = "12.0.0", default-features = false, features = ["aws_lc_rs"] }
-khairan-server-outbound = { version = "0.1.0", path = "../khairan-server-outbound" }
-khairan-server-store = { version = "0.1.0", path = "../khairan-server-store" }
+khairan-server-outbound = { path = "../khairan-server-outbound" }
+khairan-server-store = { path = "../khairan-server-store" }
 serde_json = "1.0.157"
 tokio = { version = "1.54.2", default-features = false, features = ["rt-multi-thread", "net", "signal", "time", "sync", "io-util", "fs"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }

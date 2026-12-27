@@ -22,6 +22,8 @@ Where things are:
 - `docs/design.md`: the architecture, the threat model and the open questions;
 - `SECURITY.md`: how to report a vulnerability, and the security model;
 - `LICENSE`: PolyForm Shield 1.0.0, exact text;
+- `RELEASING.md`, `scripts/`, `release-signers`: preparing and signing a release (`sh scripts/tests/release.sh`
+  and its two neighbours test them);
 - `docs/operating.md`: installing and running it; `Dockerfile`, `deploy/` (the Compose example) and
   `.github/image-test.sh`, which CI runs against them;
 - `crates/khairan-server`: the binary an operator starts. Each part comes with the pull request that
@@ -139,7 +141,6 @@ Tests and the guarantees they cover are listed in `docs/design.md` (Guarantees).
 Do not settle these in code, in a pull request or in documentation. Write them up as questions
 (`docs/design.md`, Open questions) and wait:
 
-- where the container images are published;
 - who the licensor is (`Required Notice`, before the first release);
 - the open issues labelled `decision`;
 - any choice that would touch one of the guarantees above.

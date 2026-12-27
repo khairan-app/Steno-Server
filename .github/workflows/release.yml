@@ -1,0 +1,381 @@
+name: Release
+
+# A vX.Y.Z tag (signed, pushed by an administrator) drafts the release on GitHub:
+#   - khairan-server-X.Y.Z-linux-{amd64,arm64}.tar.gz: the static binary with the web pages in it,
+#     an example configuration, a systemd unit, the licence and the notices;
+#   - khairan-server-X.Y.Z-image.tar: the image of both architectures, as an OCI archive;
+#   - the lists of components (CycloneDX) of each binary and of the web application;
+#   - khairan-server-X.Y.Z.sigstore.json: the build provenance attestation of those files.
+# NOTHING IS PUBLISHED HERE, and nothing is pushed to a registry: an image can be pulled as soon
+# as it is pushed, so it stays a file of the draft until the maintainer signed its digest.
+# scripts/sign-release.sh, on the maintainer's computer, checks the draft, signs SHA256SUMS with
+# the release key (which never comes here), pushes the image and publishes (RELEASING.md).
+#
+# The jobs that run code of dependencies have a read-only token and keep no cache. They give the
+# hashes of what they built as job outputs, which no other job can change (an artifact, any job of
+# the run can replace). The job that attests and attaches checks out and builds nothing.
+#
+# Every binary is built twice, on two machines, in two folders; the two must be the same file.
+#
+# A pull request that changes this workflow or what it runs does a dry run: everything is built,
+# compared and checked as a release would be, with no attestation and no draft.
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - scripts/**
+      - Dockerfile
+      - deploy/khairan-server.service
+
+permissions:
+  contents: read
+
+# Two runs of one tag never write to the same draft at once.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # The builder of the image, pinned: it decides what the image's bytes are.
+  BUILDKIT: moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+
+jobs:
+  check:
+    name: The tag
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Annotated, on main, carrying this name, signed by a release key
+        run: |
+          git fetch --force origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME" "+refs/heads/main:refs/remotes/origin/main"
+          test "$(git cat-file -t "refs/tags/$GITHUB_REF_NAME")" = tag || { echo "::error::the tag is not annotated"; exit 1; }
+          git cat-file tag "refs/tags/$GITHUB_REF_NAME" | sed '/^$/q' | grep -qxF "tag $GITHUB_REF_NAME" || { echo "::error::the tag carries another name"; exit 1; }
+          git merge-base --is-ancestor "refs/tags/$GITHUB_REF_NAME^{commit}" origin/main || { echo "::error::the tagged commit is not on main"; exit 1; }
+          # Keys from main, never from the tagged commit: a side commit could add its own.
+          git show origin/main:release-signers > "$RUNNER_TEMP/release-signers"
+          git -c gpg.format=ssh -c gpg.ssh.program=ssh-keygen \
+              -c gpg.ssh.allowedSignersFile="$RUNNER_TEMP/release-signers" \
+              -c gpg.program=false -c gpg.x509.program=false \
+              verify-tag "refs/tags/$GITHUB_REF_NAME"
+      - name: The version is the tag's
+        run: |
+          sh scripts/bump-version.sh --check | grep -qF "Version ${GITHUB_REF_NAME#v}," \
+            || { echo "::error::the tag $GITHUB_REF_NAME is not the version of the code (scripts/bump-version.sh)"; exit 1; }
+
+  build:
+    name: Binary (${{ matrix.arch }}, ${{ matrix.copy }} build)
+    needs: check
+    if: ${{ !cancelled() && (needs.check.result == 'success' || github.event_name == 'pull_request') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+        copy: [first, second]
+        include:
+          - { arch: amd64, runner: ubuntu-24.04, target: x86_64-unknown-linux-musl }
+          - { arch: arm64, runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
+          # The second build is made from another folder, with another Cargo folder, so that a
+          # path written into the binary shows as a difference.
+          - { copy: first, folder: ".", cargo: cargo }
+          - { copy: second, folder: another/place, cargo: elsewhere/cargo }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    outputs:
+      amd64_first: ${{ steps.hashes.outputs.amd64_first }}
+      amd64_second: ${{ steps.hashes.outputs.amd64_second }}
+      arm64_first: ${{ steps.hashes.outputs.arm64_first }}
+      arm64_second: ${{ steps.hashes.outputs.arm64_second }}
+    env:
+      TARGET: ${{ matrix.target }}
+      ARCH: ${{ matrix.arch }}
+    defaults:
+      run:
+        working-directory: ${{ matrix.folder }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: ${{ matrix.folder }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: "1.100.1" # exact version, raised on purpose, with rust-version in Cargo.toml
+          targets: ${{ matrix.target }}
+      - run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends musl-tools
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.24.0" # exact version, raised on purpose
+          package-manager-cache: false
+      - run: npm ci && npm run build
+        working-directory: ${{ matrix.folder }}/web
+      - name: Build
+        run: CARGO_HOME="$RUNNER_TEMP/${{ matrix.cargo }}" sh scripts/release/build.sh "$TARGET"
+      - name: It starts, and needs no library of the system
+        run: |
+          bin=target/$TARGET/release/khairan-server
+          "$bin" version
+          if readelf --dynamic "$bin" | grep NEEDED; then exit 1; fi
+      - name: Archive, notices and lists of components
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          export CARGO_HOME="$RUNNER_TEMP/${{ matrix.cargo }}"
+          sh scripts/release/notices.sh "$TARGET" "$RUNNER_TEMP/notices"
+          sh scripts/release/package.sh "$version" "$ARCH" "target/$TARGET/release/khairan-server" "$RUNNER_TEMP/notices" dist
+          sh scripts/release/sbom.sh binary "$TARGET" "dist/khairan-server-$version-linux-$ARCH.cdx.json"
+          if [ "$ARCH" = amd64 ]; then sh scripts/release/sbom.sh web "dist/khairan-server-$version-web.cdx.json"; fi
+      - name: Hashes of what was built
+        id: hashes
+        run: |
+          echo "binary: $(sha256sum "target/$TARGET/release/khairan-server")"
+          {
+            echo "${ARCH}_${{ matrix.copy }}<<END"
+            (cd dist && LC_ALL=C sha256sum -- *)
+            echo END
+          } | tee -a "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-${{ matrix.arch }}-${{ matrix.copy }}
+          path: ${{ matrix.folder }}/dist/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  reproducible:
+    name: The two builds are the same
+    needs: build
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Same files from both machines
+        env:
+          AMD64_FIRST: ${{ needs.build.outputs.amd64_first }}
+          AMD64_SECOND: ${{ needs.build.outputs.amd64_second }}
+          ARM64_FIRST: ${{ needs.build.outputs.arm64_first }}
+          ARM64_SECOND: ${{ needs.build.outputs.arm64_second }}
+        run: |
+          status=0
+          test -n "$AMD64_FIRST" && test -n "$ARM64_FIRST" || { echo "::error::no hashes from the builds"; exit 1; }
+          diff <(echo "$AMD64_FIRST") <(echo "$AMD64_SECOND") || { echo "::error::amd64 is not reproducible"; status=1; }
+          diff <(echo "$ARM64_FIRST") <(echo "$ARM64_SECOND") || { echo "::error::arm64 is not reproducible"; status=1; }
+          exit $status
+
+  image:
+    name: Image (both architectures, not pushed)
+    needs: [build, reproducible]
+    if: ${{ !cancelled() && needs.reproducible.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      hashes: ${{ steps.image.outputs.hashes }}
+      digest: ${{ steps.image.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist-amd64-first
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist-arm64-first
+          path: dist
+      - name: The files are the ones the builds produced
+        env:
+          AMD64: ${{ needs.build.outputs.amd64_first }}
+          ARM64: ${{ needs.build.outputs.arm64_first }}
+        run: |
+          printf '%s\n%s\n' "$AMD64" "$ARM64" | (cd dist && sha256sum --check --strict)
+          for arch in amd64 arm64; do
+            mkdir -p "target/image/$arch"
+            tar -xzf dist/khairan-server-*-linux-"$arch".tar.gz -C "target/image/$arch" --strip-components=1 \
+              --wildcards '*/khairan-server' '*/THIRD-PARTY-NOTICES.txt'
+          done
+      - name: Build the image twice, and compare
+        id: image
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          file="khairan-server-$version-image.tar"
+          docker buildx create --name release --driver docker-container --driver-opt "image=$BUILDKIT" --use
+          digest_of() { tar -xOf "$1" index.json | jq -er '.manifests[0].digest'; }
+          sh scripts/release/image.sh "$version" "out/$file"
+          sh scripts/release/image.sh "$version" "$RUNNER_TEMP/again.tar"
+          digest=$(digest_of "out/$file")
+          test "$digest" = "$(digest_of "$RUNNER_TEMP/again.tar")" || { echo "::error::the image is not reproducible"; exit 1; }
+          echo "digest=$digest" | tee -a "$GITHUB_OUTPUT"
+          {
+            echo "hashes<<END"
+            (cd out && sha256sum "$file")
+            echo END
+          } | tee -a "$GITHUB_OUTPUT"
+      - name: The image starts as the Compose example runs it, answers and backs up
+        run: |
+          docker build --builder default --tag khairan-server .
+          .github/image-test.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-image
+          path: out/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  service:
+    name: The archive, installed under systemd
+    needs: [build, reproducible]
+    if: ${{ !cancelled() && needs.reproducible.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist-amd64-first
+          path: dist
+      # As docs/operating.md installs the binary alone, with the made-up configuration of the
+      # Compose example, on the loopback address.
+      - name: Install, start, ask
+        run: |
+          tar -xzf dist/khairan-server-*-linux-amd64.tar.gz -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP"/khairan-server-*-linux-amd64
+          sudo install -m 755 khairan-server /usr/local/bin/
+          sudo useradd --system --user-group --no-create-home khairan
+          sudo install -d -o khairan -g khairan -m 700 /var/lib/khairan-server /var/backups/khairan-server
+          sudo install -d -m 755 /etc/khairan-server
+          sed -e 's/^listen = .*/listen = "127.0.0.1:8080"/' -e 's/^addresses = .*/addresses = ["127.0.0.1"]/' \
+            "$GITHUB_WORKSPACE/deploy/config.toml" | sudo tee /etc/khairan-server/config.toml >/dev/null
+          printf 'made-up-secret\n' | sudo tee /etc/khairan-server/client-secret >/dev/null
+          sudo chown khairan:khairan /etc/khairan-server/client-secret
+          sudo chmod 400 /etc/khairan-server/client-secret
+          sudo install -m 644 khairan-server.service /etc/systemd/system/
+          systemd-analyze verify /etc/systemd/system/khairan-server.service
+          sudo systemctl daemon-reload
+          sudo systemctl start khairan-server
+          curl --fail --silent --show-error --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:8080/healthz \
+            || { sudo journalctl --unit khairan-server --no-pager | tail -30; exit 1; }
+          echo
+          sudo -u khairan khairan-server backup /var/backups/khairan-server/first --config /etc/khairan-server/config.toml
+          sudo systemctl stop khairan-server
+          test "$(systemctl show khairan-server --property=Result --value)" = success
+
+  # The dry run's end: what a pull request cannot do is attest and draft, so it checks the files
+  # as scripts/sign-release.sh will (--trial, a throwaway key) and pushes the image, by its digest,
+  # to a registry that lives for this job on this machine.
+  trial:
+    name: The signing script on these files (dry run)
+    needs: [build, image]
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.image.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    services:
+      registry:
+        image: registry:3@sha256:b16f50434f3fc0f545c4b340b166b0d80f229c027859729bff1407396d006586
+        ports: ["127.0.0.1:5000:5000"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist-amd64-first
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist-arm64-first
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist-image
+          path: dist
+      - name: The files are the ones their jobs produced
+        env:
+          AMD64: ${{ needs.build.outputs.amd64_first }}
+          ARM64: ${{ needs.build.outputs.arm64_first }}
+          IMAGE: ${{ needs.image.outputs.hashes }}
+        run: printf '%s\n%s\n%s\n' "$AMD64" "$ARM64" "$IMAGE" | (cd dist && sha256sum --check --strict)
+      - name: Trial of the signature
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          sh scripts/sign-release.sh "$version" --trial dist
+          cat dist/SHA256SUMS
+      - name: The image is pushed by its digest (to the registry of this job only)
+        env:
+          DIGEST: ${{ needs.image.outputs.digest }}
+        run: |
+          to=localhost:5000/khairan-server
+          skopeo copy --insecure-policy --all --preserve-digests --dest-tls-verify=false \
+            oci-archive:"$(echo dist/khairan-server-*-image.tar)" "docker://$to@$DIGEST"
+          skopeo inspect --raw --tls-verify=false "docker://$to@$DIGEST" | sha256sum | grep -q "^${DIGEST#sha256:} "
+
+  # The only job that can write. It checks nothing out, builds nothing and runs no code of the
+  # repository or of a dependency. It leaves a draft: it cannot publish a release by what it does.
+  attach:
+    name: Attest and attach to a draft
+    needs: [check, build, reproducible, image, service]
+    if: ${{ !cancelled() && github.event_name == 'push' && needs.check.result == 'success' && needs.image.result == 'success' && needs.service.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist-amd64-first
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist-arm64-first
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist-image
+          path: dist
+      - name: The files are the ones their jobs produced
+        env:
+          AMD64: ${{ needs.build.outputs.amd64_first }}
+          ARM64: ${{ needs.build.outputs.arm64_first }}
+          IMAGE: ${{ needs.image.outputs.hashes }}
+        run: printf '%s\n%s\n%s\n' "$AMD64" "$ARM64" "$IMAGE" | (cd dist && sha256sum --check --strict)
+      - name: Attest the build provenance of the files
+        id: files
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*
+      # The image's digest too, so that whoever pulls it can ask where it was built. Nothing is
+      # pushed: the attestation is kept by GitHub.
+      - name: Attest the build provenance of the image
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/khairan-app/khairan-server
+          subject-digest: ${{ needs.image.outputs.digest }}
+          push-to-registry: false
+      - name: Attach to the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE: ${{ steps.files.outputs.bundle-path }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          cp "$BUNDLE" "dist/khairan-server-$version.sigstore.json"
+          if draft=$(gh release view "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null); then
+            test "$draft" = true || { echo "::error::$GITHUB_REF_NAME is already published"; exit 1; }
+          else
+            gh release create "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --draft --verify-tag --generate-notes \
+              --title "khairan-server $version"
+          fi
+          gh release upload "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --clobber dist/*
+          echo "::notice::Draft $GITHUB_REF_NAME is ready. On the maintainer's computer: scripts/sign-release.sh $version"

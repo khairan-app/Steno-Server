@@ -107,6 +107,8 @@ pages. A release build holds them and fails without them, so build them first:
 cd web && npm ci && npm run build && cd .. && cargo build --release
 ```
 
+How a release is built, signed and published: [`RELEASING.md`](RELEASING.md).
+
 ## Support
 
 There is **no guaranteed support and no guaranteed time to fix** anything, security issues

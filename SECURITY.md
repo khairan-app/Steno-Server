@@ -21,6 +21,14 @@ wish.
 None: there is no release yet. This section will say which versions receive
 security fixes once a first version is published.
 
+## Checking what you install
+
+A release is signed with the release key of the Khairan application, which never goes to GitHub:
+`SHA256SUMS` lists every file and the digest of the image, under the signature namespace
+`khairan-server-release`. Check it before installing
+([`docs/operating.md`](docs/operating.md#check-what-you-download)). An image that no signed
+`SHA256SUMS` lists is not a release.
+
 ## Knowing that a fix exists
 
 The server never calls the project, so **it cannot tell you that it is out of date, and the project

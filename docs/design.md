@@ -938,7 +938,7 @@ that a file signed for one program cannot pass for the other. A workflow prepare
 checks, signs and publishes it. Nothing is published before the licence's `Required Notice:` line (#15). Today
 CI builds the image for x86-64 and arm64, runs it as the Compose example does and publishes nothing.
 
-**The image** (`Dockerfile`) holds the binary, the licence and two empty directories that give their
+**The image** (`Dockerfile`) holds the binary, the licence (in a release, with the notices of what the binary holds) and two empty directories that give their
 owner and mode to what is mounted on them: the data directory and `/backup`. It runs as user 65532,
 with a read-only root, no capability and no `/tmp` (SQLite keeps its temporary data in memory). Its
 health check is the binary's own `health` command, since there is no shell: it asks the listening port
@@ -951,6 +951,25 @@ copied into the image would age with it, until an operator builds or pulls a new
 image is published; `ca_file` alone would leave the operator to collect the public authorities.
 
 The binary is called `khairan-server`.
+
+### Releases
+
+[`RELEASING.md`](../RELEASING.md) has the steps. A signed tag makes a workflow build a **draft**;
+the maintainer's computer signs and publishes it.
+
+- **Nothing reaches a registry before the signature.** An image can be pulled as soon as it is
+  pushed, so the workflow keeps it as an OCI archive among the draft's files. The signing script
+  checks it (both architectures, the archives' binaries and nothing else), signs `SHA256SUMS`, which
+  holds its digest, and only then pushes it, by that digest, and tags it. A staging name in the
+  registry was not retained: it would be public all the same.
+- **The same commit gives the same binary.** Paths and dates are fixed (`scripts/release/build.sh`);
+  the workflow builds each binary on two machines, in two folders, and stops when they differ, and
+  builds the image twice. This holds for one compiler, one Node.js and one runner image: `musl`, its
+  compiler and the linker are the runner's packages, which GitHub updates, so an old release may not
+  be rebuilt bit for bit later. Pinning them would take a build image named by its digest.
+- **What is in it** is listed (CycloneDX) from `cargo metadata` and `npm sbom`, without another tool.
+- **The key** is the application's; the namespace `khairan-server-release` keeps a file signed for
+  one program from passing for the other (`release-signers`).
 
 ### Stack (decided, Q6)
 
