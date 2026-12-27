@@ -16,6 +16,7 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
 use crate::audit::{Action, Record};
+use crate::directory::{CLOCK_SLACK, DIRECTORY_WORD_LASTS, Held, stale};
 use crate::value::{Time, hex, random, unhex};
 use crate::{Error, Id, Interface, Store, Tx, cleaned};
 
@@ -96,7 +97,7 @@ pub struct Actor {
 }
 
 impl Actor {
-    fn app(person: Id, device: Id) -> Self {
+    pub(crate) fn app(person: Id, device: Id) -> Self {
         Self { person, device: Some(device), session: None, interface: Interface::App }
     }
 }
@@ -223,11 +224,17 @@ impl Store {
                 let person = tx.person_signed_in(who, Interface::App)?;
                 let device = Id::random()?;
                 tx.db.execute(
-                    "INSERT INTO device (id, person_id, name, created_at, last_seen_at) VALUES (?1, ?2, ?3, ?4, ?4)",
+                    "INSERT INTO device (id, person_id, name, created_at, last_seen_at, word_at, asked_at)
+                     VALUES (?1, ?2, ?3, ?4, ?4, ?4, ?4)",
                     params![device, person, one_line(who.device_name), now],
                 )?;
                 tx.record(&Record::by(Action::SignedIn, &Actor::app(person, device)))?;
-                let tokens = tx.new_tokens(device, now.plus(lifetime))?;
+                // What can no longer be renewed has no use for the provider's token.
+                tx.db.execute(
+                    "DELETE FROM provider_token WHERE held_by IN (SELECT device_id FROM token WHERE kind = 'refresh' AND expires_at <= ?1)",
+                    [now],
+                )?;
+                let tokens = tx.new_tokens(device, now.plus(lifetime), now)?;
                 tx.make_room_for_device(person, device)?;
                 Ok((person, tokens))
             })
@@ -244,8 +251,10 @@ impl Store {
             tx.db
                 .query_row(
                     "SELECT d.person_id, d.id FROM token t JOIN device d ON d.id = t.device_id JOIN person p ON p.id = d.person_id
-                     WHERE t.hash = ?1 AND t.kind = 'access' AND t.expires_at > ?2 AND d.revoked_at IS NULL AND p.closed_at IS NULL",
-                    params![token_hash(access_token), now],
+                     WHERE t.hash = ?1 AND t.kind = 'access' AND t.expires_at > ?2 AND d.revoked_at IS NULL AND p.closed_at IS NULL
+                       AND d.asked_at <= ?3",
+                    // Asked after now: the clock was put back, and the app comes to refresh.
+                    params![token_hash(access_token), now, now.plus(CLOCK_SLACK)],
                     |r| Ok(Actor::app(r.get(0)?, r.get(1)?)),
                 )
                 .optional()?
@@ -272,10 +281,14 @@ impl Store {
                     tx.record(&Record::by(Action::TokenReused, &Actor::app(person, device)))?;
                     Ok(Refresh::Refused)
                 }
-                Standing::Current { ends } => {
+                Standing::Current { person, word_at, asked_at, .. } if stale(now, word_at, asked_at) => {
+                    tx.end_sign_in(person, Held::Device(device))?;
+                    Ok(Refresh::Refused)
+                }
+                Standing::Current { ends, word_at, .. } => {
                     tx.db.execute("UPDATE device SET last_seen_at = ?2 WHERE id = ?1", params![device, now])?;
                     // The same end as the token it replaces: rotating never makes a sign-in last longer.
-                    Ok(Refresh::Rotated(tx.new_tokens(device, ends)?))
+                    Ok(Refresh::Rotated(tx.new_tokens(device, ends, word_at)?))
                 }
             })
         })
@@ -285,6 +298,14 @@ impl Store {
     /// and nothing says the token still opens anything.
     pub fn signed_device(&self, refresh_token: &str) -> Option<Id> {
         self.key.signed_device(refresh_token)
+    }
+
+    /// The device whose current refresh token this is, however old the provider's word: what is
+    /// asked about before the token is rotated.
+    pub fn refreshing(&self, now: Time, refresh_token: &str) -> Result<Option<Held>, Error> {
+        let Some(device) = self.key.signed_device(refresh_token) else { return Ok(None) };
+        let standing = self.read(|db| standing(db, self.server_id, device, &token_hash(refresh_token), now))?;
+        Ok(matches!(standing, Standing::Current { .. }).then_some(Held::Device(device)))
     }
 
     fn is_signed_in(&self, device: Id) -> Result<bool, Error> {
@@ -336,19 +357,19 @@ enum Standing {
     /// It was replaced, and its device is still signed in.
     Replaced { person: Id },
     /// The one its device may use.
-    Current { ends: Time },
+    Current { person: Id, ends: Time, word_at: Time, asked_at: Time },
 }
 
 fn standing(db: &Connection, server_id: Id, device: Id, hash: &[u8; 32], now: Time) -> Result<Standing, Error> {
-    let known: Option<(Id, bool, bool)> = db
+    let known: Option<(Id, bool, bool, Time, Time)> = db
         .query_row(
-            "SELECT p.id, p.closed_at IS NOT NULL, d.revoked_at IS NOT NULL
+            "SELECT p.id, p.closed_at IS NOT NULL, d.revoked_at IS NOT NULL, d.word_at, d.asked_at
              FROM device d JOIN person p ON p.id = d.person_id WHERE d.id = ?1",
             [device],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )
         .optional()?;
-    let Some((person, closed, revoked)) = known else { return Ok(Standing::Dead(Refresh::Refused)) };
+    let Some((person, closed, revoked, word_at, asked_at)) = known else { return Ok(Standing::Dead(Refresh::Refused)) };
     if closed {
         return Ok(Standing::Dead(Refresh::AccountClosed { server_id, person_id: person }));
     }
@@ -364,7 +385,7 @@ fn standing(db: &Connection, server_id: Id, device: Id, hash: &[u8; 32], now: Ti
     } else if ends <= now {
         Standing::Dead(Refresh::Refused)
     } else {
-        Standing::Current { ends }
+        Standing::Current { person, ends, word_at, asked_at }
     })
 }
 
@@ -402,11 +423,12 @@ impl Tx<'_> {
         Ok(person)
     }
 
-    fn new_tokens(&self, device: Id, refresh_ends: Time) -> Result<Tokens, Error> {
+    /// An access token does not outlive the provider's word, given at `word_at`.
+    fn new_tokens(&self, device: Id, refresh_ends: Time, word_at: Time) -> Result<Tokens, Error> {
         let tokens =
             Tokens { access_token: format!("a.{}", hex(&random::<32>()?)), refresh_token: self.store.key.refresh_token(device)?, device };
         for (kind, token, ends) in [
-            ("access", &tokens.access_token, self.now.plus(ACCESS_LIFETIME).min(refresh_ends)),
+            ("access", &tokens.access_token, self.now.plus(ACCESS_LIFETIME).min(refresh_ends).min(word_at.plus(DIRECTORY_WORD_LASTS))),
             ("refresh", &tokens.refresh_token, refresh_ends),
         ] {
             self.db.execute(

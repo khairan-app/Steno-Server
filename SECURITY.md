@@ -64,9 +64,10 @@ and this section completed, before any first release. In short:
 - People sign in through the company's identity provider. The server keeps no passwords.
 - A browser's session ends after two hours without a request and twelve in any case. Give the server
   a host name of its own: another service on the same name, on another port, could replace the cookie.
-- Somebody removed from the provider can no longer sign in, but the app they signed in with keeps
-  reading until that sign-in ends (`access.sign_in_days`, 7 days by default), unless an administrator
-  closes their account. An administrator can open a closed account again: the person then signs in
+- While somebody uses the server, it asks the provider about them again every 15 minutes: one who was
+  removed, or left the allowed groups, is signed out then. When the provider does not answer, or gave
+  nothing to ask with, its last word holds for a day at most. Closing the account stops them at once.
+  An administrator can open a closed account again: the person then signs in
   anew, with the roles that were not removed meanwhile and no device or session from before.
 - A person reads a project only as one of its members (reader, contributor or owner). Being an
   administrator of the server gives **no access to content**.
@@ -118,6 +119,9 @@ needs, stay in memory. Names come from outside and are shown as text only.
 The company that hosts the server is responsible for the host, its disk encryption and backups,
 TLS in front of the server or its certificate, the identity provider's configuration, who can write
 the configuration file, and applying updates.
+
+The server keeps the provider's refresh token of each device and browser, encrypted with
+`directory.key`, which no backup holds. They are of use to someone who also has the client secret.
 
 **A backup holds every shared meeting**, the names of the people and who may read what, and the key
 that signs the server's tokens; it holds no token nor the hash of one, so it signs nobody in. Protect

@@ -19,12 +19,32 @@ Any OpenID Connect provider. Create a **confidential client** (authorization cod
 | What | Value |
 |---|---|
 | Redirect address | `https://meetings.orbis.example/oauth/callback` |
-| Scopes | `openid profile email`, and `groups` if the provider lists it |
+| Scopes | `openid profile email`, and `groups` and `offline_access` if the provider lists them |
 | Client authentication | the secret, as HTTP Basic or in the form |
 | Groups | a claim of the ID token that lists a person's groups (`groups` by default) |
 
 Keep the client id and the secret. To manage the server by group, create one, here
 `meetings-admins`, and send it in the claim. Some providers send no group: see section 4.
+
+### Let the server ask again
+
+Every 15 minutes of use the server asks the provider whether a person may still come in, and which
+groups they are in. That takes a **refresh token**. Without one it works, and everybody signs in again
+once a day. What follows comes from each provider's documentation and was **not tried** against any of
+them.
+
+| Provider | To allow it |
+|---|---|
+| Keycloak | Keep `offline_access` among the client's optional scopes, and give people the realm role `offline_access` (both are the default). « Offline Session Idle » (30 days by default) must be at least a few days. Signing a person's sessions out does not end offline tokens: disable the account, or revoke its offline sessions |
+| Microsoft Entra ID | Add the delegated permission `offline_access` to the application registration, with the administrator's consent so that nobody is asked |
+| Okta | In the application's general settings, allow the grant type « Refresh Token ». With a custom authorization server, its access policy must allow `offline_access`. Rotating the token after every use works |
+| Google | Not supported: Google gives a refresh token for a parameter of its own (`access_type=offline`), which the server does not send. People sign in once a day |
+
+A provider that lists `offline_access` and does not let this client ask for it refuses the sign-in
+itself: the log says `sign_in_not_completed`. The identity token given at a refresh must carry the
+groups as the one of a sign-in does: a provider that leaves them out then takes the person's groups away
+at the first question. An identity token that does not pass renews nothing and the log says why
+(`directory_not_asked`): after a day of it, sign-ins end.
 
 ## Check what you download
 
@@ -171,7 +191,8 @@ own, one year unless you change it. Count the disk with that in mind.
 
 ## 4. Name the first administrator
 
-With `access.admin_group`, its members administer at their next sign-in: there is nothing to do.
+With `access.admin_group`, its members administer once the provider has said so: at their next sign-in,
+or within 15 minutes for who is signed in.
 Without a group, the person signs in from the app once, and you name them:
 
 ```sh
@@ -301,6 +322,8 @@ title or a token. The server keeps no log file: keeping and rotating them is you
 | `start_failed` | It did not start: `why`. Fix it, or run `check-config` |
 | `request` | One per request: `method`, `route` (the pattern, `null` for none), `status`, `duration_ms`. `error` when the status is 5xx, and `fault` says what the server could not do |
 | `sign_in_not_started`, `sign_in_not_completed` | `why`: the provider could not be read or reached, refused, or what it sent did not pass. Check the registration (section 1), the authorities (section 3), and `identity_provider.other_hosts` |
+| `directory_not_asked` | `why`: the provider did not renew a sign-in (unreachable, refused, or a token that did not pass). One person: they left or lost access. Everybody: check the provider, its keys and the client secret, within the day |
+| `sign_in_ended` | The provider's refusal, or its silence for a day, ended a device or a browser's session |
 | `sign_in_refused` | Somebody came back from the provider to a sign-in their browser did not start, or too late |
 | `limit_reached` | Somebody, or a script, went past `limit` (one line a window): `person` or `device` says who. One person often: look at their computers. `sign_in_starts` from a whole company: the proxy is not declared |
 | `forwarded_address_ignored` | A proxy that is not in `reverse_proxy.addresses` sent `X-Forwarded-For`. Put its address there; until then everybody behind it shares one sign-in limit |

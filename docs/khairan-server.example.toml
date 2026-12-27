@@ -56,11 +56,12 @@ admin_group = "khairan-admins"
 #allowed_groups = ["staff"]
 # Only the members of these groups, and the administrators, may create a project. Without the key,
 # everyone who signs in may. An empty list, [], means the administrators only (unlike
-# allowed_groups, where an empty list is refused). A change of group counts from the next sign-in.
+# allowed_groups, where an empty list is refused). A change of group counts when the provider is asked
+# again, every 15 minutes of use.
 #project_creators = ["team-leads"]
 # Days a sign-in of the app lasts, from 1 to 90; then the person signs in with the provider again.
-# It is also how long somebody removed from the directory can still read what they had access to,
-# unless an administrator closes their account.
+# A provider that gives no refresh token, or cannot be asked, ends it after a day whatever is here
+# (docs/operating.md).
 #sign_in_days = 7
 
 # What the server announces to the app.

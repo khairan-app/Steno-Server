@@ -115,6 +115,8 @@ actions! {
     /// An authorization code came a second time: what the first use gave was revoked.
     CodeReused "code_reused" SignIns,
     DeviceRevoked "device_revoked" SignIns,
+    /// The identity provider refused, or its last word grew too old: a device or a session ended.
+    SignInEnded "sign_in_ended" SignIns,
     AccountClosed "account_closed" Administration,
     AccountReopened "account_reopened" Administration,
     AdministratorBootstrapped "administrator_bootstrapped" Administration,

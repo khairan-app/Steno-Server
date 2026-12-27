@@ -87,12 +87,17 @@ pub(crate) enum TokenEndpoint {
     Right,
     Answers(u16, &'static str),
     NeverAnswers,
+    /// Answers as it should, after longer than a request usually waits.
+    #[allow(dead_code, reason = "each test binary uses a part of the fake provider")]
+    Late,
 }
 
 pub(crate) struct Behaviour {
     pub(crate) token_endpoint: TokenEndpoint,
     pub(crate) key: Key,
     pub(crate) signature: Signature,
+    /// Signs with a key that the list of keys does not hold yet.
+    pub(crate) unpublished: Option<Key>,
     pub(crate) discovery: Discovery,
     /// Replaces members of the discovery document.
     pub(crate) discovery_changes: Value,
@@ -102,6 +107,12 @@ pub(crate) struct Behaviour {
     pub(crate) people: HashMap<String, Value>,
     /// Replaces claims of the identity token; `null` removes one.
     pub(crate) claim_changes: Value,
+    /// Whether a sign-in comes with a refresh token.
+    pub(crate) refresh_tokens: bool,
+    /// Whether each use of a refresh token gives another in its place.
+    pub(crate) rotates: bool,
+    /// Whether a refresh is answered with an identity token.
+    pub(crate) refresh_identity: bool,
 }
 
 #[derive(Default)]
@@ -110,6 +121,11 @@ pub(crate) struct Seen {
     pub(crate) key_reads: usize,
     pub(crate) token_requests: usize,
     pub(crate) last_code: String,
+    pub(crate) last_scope: String,
+    pub(crate) refreshes: usize,
+    /// The refresh tokens that work, with whose they are.
+    pub(crate) refresh_tokens: HashMap<String, Option<Value>>,
+    issued: usize,
     codes: HashMap<String, Grant>,
 }
 
@@ -201,6 +217,7 @@ async fn authorize(State(shared): State<Shared>, headers: HeaderMap, RawQuery(qu
     let cookie = headers.get(header::COOKIE).and_then(|value| value.to_str().ok()?.split("; ").find_map(|c| c.strip_prefix("person=")));
     let person = cookie.map(|key| shared.behaviour.lock().unwrap().people[key].clone());
     let mut seen = shared.seen.lock().unwrap();
+    seen.last_scope.clone_from(&query["scope"]);
     let code = format!("made-up-code-{}", seen.codes.len() + 1);
     let grant = Grant {
         nonce: query["nonce"].clone(),
@@ -236,23 +253,38 @@ async fn token(State(shared): State<Shared>, headers: HeaderMap, body: String) -
         TokenEndpoint::Right => {}
         TokenEndpoint::Answers(status, body) => return (StatusCode::from_u16(status).unwrap(), body).into_response(),
         TokenEndpoint::NeverAnswers => std::future::pending().await,
+        TokenEndpoint::Late => tokio::time::sleep(std::time::Duration::from_millis(3_500)).await,
     }
     let mut seen = shared.seen.lock().unwrap();
-    seen.token_requests += 1;
-    let Some(grant) = seen.codes.get_mut(&form["code"]).filter(|grant| !grant.used) else {
-        return refused("invalid_grant");
-    };
-    grant.used = true;
-    let challenge = URL_SAFE_NO_PAD.encode(digest(&SHA256, form["code_verifier"].as_bytes()));
-    if form["grant_type"] != "authorization_code" || challenge != grant.challenge || form["redirect_uri"] != grant.redirect_uri {
-        return refused("invalid_grant");
-    }
-
     let behaviour = shared.behaviour.lock().unwrap();
-    let mut claims = json!({
-        "iss": shared.issuer, "aud": CLIENT_ID, "iat": NOW, "exp": NOW + 300, "nonce": grant.nonce,
-    });
-    for changes in [grant.person.as_ref().unwrap_or(&behaviour.person), &behaviour.claim_changes] {
+    let refreshing = form["grant_type"] == "refresh_token";
+    let mut claims = json!({ "iss": shared.issuer, "aud": CLIENT_ID, "iat": NOW, "exp": NOW + 300 });
+    let (person, give) = if refreshing {
+        seen.refreshes += 1;
+        let Some(person) = seen.refresh_tokens.get(&form["refresh_token"]).cloned() else { return refused("invalid_grant") };
+        if behaviour.rotates {
+            seen.refresh_tokens.remove(&form["refresh_token"]);
+        }
+        (person, behaviour.rotates)
+    } else {
+        seen.token_requests += 1;
+        let Some(grant) = seen.codes.get_mut(&form["code"]).filter(|grant| !grant.used) else { return refused("invalid_grant") };
+        grant.used = true;
+        let challenge = URL_SAFE_NO_PAD.encode(digest(&SHA256, form["code_verifier"].as_bytes()));
+        if form["grant_type"] != "authorization_code" || challenge != grant.challenge || form["redirect_uri"] != grant.redirect_uri {
+            return refused("invalid_grant");
+        }
+        claims["nonce"] = json!(grant.nonce);
+        (grant.person.clone(), behaviour.refresh_tokens)
+    };
+    let mut answer = json!({ "access_token": "unused", "token_type": "Bearer" });
+    if give {
+        seen.issued += 1;
+        let token = format!("made-up-provider-refresh-{}", seen.issued);
+        answer["refresh_token"] = json!(token);
+        seen.refresh_tokens.insert(token, person.clone());
+    }
+    for changes in [person.as_ref().unwrap_or(&behaviour.person), &behaviour.claim_changes] {
         for (key, value) in changes.as_object().into_iter().flatten() {
             if value.is_null() {
                 claims.as_object_mut().unwrap().remove(key);
@@ -261,7 +293,10 @@ async fn token(State(shared): State<Shared>, headers: HeaderMap, body: String) -
             }
         }
     }
-    let key = &behaviour.key;
+    if refreshing && !behaviour.refresh_identity {
+        return json_answer(StatusCode::OK, &answer);
+    }
+    let key = behaviour.unpublished.as_ref().unwrap_or(&behaviour.key);
     let sign = |algorithm, private: &EncodingKey| {
         let mut header = Header::new(algorithm);
         header.kid = Some(key.kid.to_owned());
@@ -276,7 +311,8 @@ async fn token(State(shared): State<Shared>, headers: HeaderMap, body: String) -
             format!("{}.{}.", URL_SAFE_NO_PAD.encode(header), URL_SAFE_NO_PAD.encode(claims.to_string()))
         }
     };
-    json_answer(StatusCode::OK, &json!({ "access_token": "unused", "token_type": "Bearer", "id_token": id_token }))
+    answer["id_token"] = json!(id_token);
+    json_answer(StatusCode::OK, &answer)
 }
 
 async fn keys(State(shared): State<Shared>) -> Response {
@@ -316,12 +352,16 @@ pub(crate) async fn start(key: Key) -> Fake {
         behaviour: Arc::new(Mutex::new(Behaviour {
             key,
             signature: Signature::Right,
+            unpublished: None,
             discovery: Discovery::Right,
             token_endpoint: TokenEndpoint::Right,
             discovery_changes: json!({}),
             person: lea(),
             people: HashMap::new(),
             claim_changes: json!({}),
+            refresh_tokens: false,
+            rotates: false,
+            refresh_identity: true,
         })),
         seen: Arc::default(),
     };

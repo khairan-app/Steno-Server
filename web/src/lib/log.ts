@@ -62,6 +62,8 @@ export function sentence(event: LogEvent): string {
       return t('Un code de connexion de {by} a servi deux fois : ce qu’il avait ouvert a été fermé.', vars);
     case 'device_revoked':
       return self ? t('{by} a déconnecté un de ses appareils.', vars) : t('{by} a déconnecté un appareil de {person}.', vars);
+    case 'sign_in_ended':
+      return t('L’annuaire ne confirme plus {by} : l’appareil ou le navigateur a été déconnecté.', vars);
     case 'account_closed':
       return t('{by} a fermé le compte de {person}.', vars);
     case 'account_reopened':

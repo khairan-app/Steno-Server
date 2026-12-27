@@ -20,6 +20,7 @@ use tokio::sync::Semaphore;
 
 use super::{Refusal, create, id, may_create_projects, ok, role};
 use crate::data::{Checked, Data};
+use crate::directory::{Directory, FOR_A_SESSION};
 use crate::http::{self, Info, Log};
 use crate::limits::Limited;
 use crate::metrics::Metrics;
@@ -44,6 +45,8 @@ pub(super) struct Web {
     origin: String,
     everyone_creates_projects: bool,
     limited: Arc<Limited>,
+    /// Asks the identity provider again about who uses a session.
+    directory: Option<Arc<Directory>>,
     downloads: Arc<Semaphore>,
     /// Whether the log was told that no download has a place, since one last had.
     downloads_full: AtomicBool,
@@ -53,13 +56,22 @@ pub(super) struct Web {
 }
 
 impl Web {
-    pub(super) fn new(info: &Info, data: Data, clock: Clock, log: Log, metrics: Arc<Metrics>, limited: Arc<Limited>) -> Arc<Self> {
+    pub(super) fn new(
+        info: &Info,
+        data: Data,
+        clock: Clock,
+        log: Log,
+        metrics: Arc<Metrics>,
+        limited: Arc<Limited>,
+        directory: Option<Arc<Directory>>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             data,
             clock,
             origin: info.public_url.clone(),
             everyone_creates_projects: info.everyone_creates_projects,
             limited,
+            directory,
             downloads: journal::downloads(),
             downloads_full: AtomicBool::new(false),
             log,
@@ -144,7 +156,7 @@ pub(super) async fn session(State(web): State<Arc<Web>>, mut request: Request, n
     drop(sent);
     let csrf = Csrf::of(&token);
     let now = web.now();
-    let actor = match web.data.run(move |store| store.session(now, &token)).await {
+    let actor = match signed_in(&web, now, token).await {
         Ok(actor) => actor,
         Err(why) => return Denied(why).into_response(),
     };
@@ -172,6 +184,19 @@ pub(super) async fn session(State(web): State<Arc<Web>>, mut request: Request, n
     request.extensions_mut().insert(actor);
     request.extensions_mut().insert(csrf);
     next.run(request).await
+}
+
+/// Who the cookie's token is of, after the provider was asked again when that is due.
+async fn signed_in(web: &Web, now: Time, token: String) -> Result<Actor, Error> {
+    let presented = token.clone();
+    let actor = web.data.run(move |store| store.session(now, &presented)).await?;
+    let (Some(directory), Some(held)) = (&web.directory, actor.held()) else { return Ok(actor) };
+    if !directory.refresh(held, FOR_A_SESSION).await? {
+        return Ok(actor);
+    }
+    // Its answer may have ended the session.
+    let now = web.now();
+    web.data.run(move |store| store.session(now, &token)).await
 }
 
 fn csrf_refused() -> Response {

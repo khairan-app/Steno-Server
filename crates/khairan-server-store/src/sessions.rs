@@ -44,8 +44,10 @@ pub struct Session {
     pub current: bool,
 }
 
-fn web(person: Id, session: Id) -> Actor {
-    Actor { person, device: None, session: Some(session), interface: Interface::Web }
+impl Actor {
+    pub(crate) fn web(person: Id, session: Id) -> Self {
+        Self { person, device: None, session: Some(session), interface: Interface::Web }
+    }
 }
 
 fn token_hash(token: &str) -> [u8; 32] {
@@ -62,10 +64,11 @@ impl Store {
                 tx.db.execute("DELETE FROM session WHERE ends_at <= ?1 OR last_seen_at <= ?2", [now, now.minus(SESSION_IDLE)])?;
                 let (session, token) = (Id::random()?, hex(&random::<32>()?));
                 tx.db.execute(
-                    "INSERT INTO session (id, person_id, hash, created_at, last_seen_at, ends_at) VALUES (?1, ?2, ?3, ?4, ?4, ?5)",
+                    "INSERT INTO session (id, person_id, hash, created_at, last_seen_at, ends_at, word_at, asked_at)
+                     VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?4, ?4)",
                     params![session, person, token_hash(&token), now, now.plus(SESSION_LIFETIME)],
                 )?;
-                tx.record(&Record::by(Action::SignedIn, &web(person, session)))?;
+                tx.record(&Record::by(Action::SignedIn, &Actor::web(person, session)))?;
                 let past = tx
                     .db
                     .prepare(
@@ -76,7 +79,7 @@ impl Store {
                     .query_map(params![person, session, MOST_SIGNED_IN - 1], |r| r.get(0))?
                     .collect::<Result<Vec<Id>, _>>()?;
                 for ended in past {
-                    let by = Record::by(Action::SignedOut, &web(person, session));
+                    let by = Record::by(Action::SignedOut, &Actor::web(person, session));
                     tx.record(&Record { session: Some(ended), ..by })?;
                 }
                 Ok(Opened { person, session, token })
@@ -104,7 +107,7 @@ impl Store {
                 tx.change(|| Ok(tx.db.execute("UPDATE session SET last_seen_at = ?2 WHERE id = ?1", params![session, now])?))
             })?;
         }
-        Ok(web(person, session))
+        Ok(Actor::web(person, session))
     }
 }
 

@@ -4,6 +4,7 @@
 mod audit;
 mod backup;
 mod db;
+mod directory;
 mod error;
 mod files;
 mod journal;
@@ -34,6 +35,7 @@ use rusqlite::{Connection, TransactionBehavior};
 
 pub use audit::{DEFAULT_RETENTION, Export, Interface, Kind, Verification};
 pub use backup::{Damage, check_backup, restore};
+pub use directory::{DIRECTORY_WORD_LASTS, Due, Held, Word};
 pub use error::Error;
 pub use journal::{Cursor, Entry, LOG_PAGE, Log, LogEvent, Period, Wanted};
 pub use meetings::{CheckedMeeting, MANIFEST_ENTRIES, MANIFEST_PROJECTS, Meeting, MeetingFacts, Project, Shared, Status};
@@ -63,6 +65,7 @@ pub struct Store {
     database: PathBuf,
     files: Files,
     key: tokens::Key,
+    sealer: directory::Key,
     server_id: Id,
     /// [`RESERVE`], unless a test sets another.
     reserve: u64,
@@ -98,6 +101,7 @@ impl Store {
             return Err(Error::Corrupt("there are shared files and no database"));
         }
         let key = tokens::Key::open(&dir.join("token.key"), version == 0)?;
+        let sealer = directory::Key::open(&dir.join("directory.key"))?;
         db::configure(&db)?;
         let update_copy =
             if version > 0 && version < migrations.len() { Some(backup::keep_before_update(&db, dir, Time::now())?) } else { None };
@@ -112,6 +116,7 @@ impl Store {
             database: path,
             files,
             key,
+            sealer,
             server_id,
             reserve: RESERVE,
             update_copy,
