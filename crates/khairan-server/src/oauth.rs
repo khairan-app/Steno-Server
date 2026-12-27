@@ -5,7 +5,7 @@
 //! Everything a request holds is untrusted. A client or a redirect address that is not the app's is
 //! never redirected to. The log gets causes, never a code, a state, a token, a cookie or a person.
 
-mod waiting;
+pub(crate) mod waiting;
 
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, Ordering};

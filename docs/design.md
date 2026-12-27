@@ -2,7 +2,8 @@
 
 **Status: the configuration, the HTTP service, what the server keeps (`crates/khairan-server-store`:
 sections 4, 6, 7 for tokens, and 9), the sign-in of the app (sections 5 and 7) and the reads it asks
-for and the browser's session are implemented**; nothing can be shared yet, and there are no pages. What the maintainer decided (decision D-009 of the app
+for, the browser's session and what the web interface will call for the people of a project are
+implemented**; nothing can be shared yet, and there are no pages. What the maintainer decided (decision D-009 of the app
 repository, the design validated on 2026-12-12, the answers of 2026-12-26 and 2026-12-27) is marked
 **Decided** or **answered**; everything else is a **Proposal** and may change. The questions that came
 before any code were answered on 2026-12-27, so the first slice (section 14) can be built. The
@@ -434,6 +435,17 @@ Project roles (a person's role is the highest of their own grant and their group
   gives no content.
 - **A project keeps an owner whose account is open**, unless an administrator says explicitly that
   it may be left without one. Closing an account is never held back by this.
+- **Anybody may leave** a project, whatever their role, the last owner excepted.
+- **Members are shown** with their role, who gave it and when, and a mark when an administrator gave
+  them a role at any time since they joined, themselves included. Changing the role later does not
+  remove the mark.
+- **The history of a project's members** is for its owners and for administrators: who was added,
+  changed or removed, by whom, as an owner or as an administrator, newest first. It is read from the
+  audit log, which holds ids; names are put in when it is shown.
+- **The directory** is not public. Only who may manage a project can search it, for that project:
+  three characters at least, against names and the part of the address before the `@` (the domain is
+  in every address), twenty answers at most, open accounts only, 30 searches a minute and 200 a day
+  per person. Only people who signed in at least once exist: there is no invitation (#133).
 - **An administrator who wants to read a project must add themselves as a member.** That is a
   logged grant, visible to the project's owners in its member list and history. No approval is asked
   (**decided**, Q9).
@@ -633,7 +645,7 @@ the table it reserves, `[company_ai]`; its own policies (transcripts allowed, sy
   question and the meetings it used; role granted or removed; role gained or lost through a group;
   policy and team settings changed;
   link between meetings made or undone; administrator actions.
-- A browser's sign-in and sign-out name the session, not a device.
+- A project renamed is an event too. A browser's sign-in and sign-out name the session, not a device.
 - Each event holds the time, the person, the device or session, the interface, the action, and
   **ids only** (project, share id), never titles or text, so that administrators can read the log
   without reading content.
@@ -878,6 +890,9 @@ Before any first release this section is reviewed again with the implemented cod
 | Anyone on the network | Signs in as someone else, steals a session | OIDC with PKCE and `state`/`nonce` checks; no passwords; short access tokens; rotating refresh tokens with reuse detection; secure cookies; CSRF tokens; sign-in rate limits |
 | Another site the person visits while signed in | Acts in their name | `SameSite=Lax`; a change needs the CSRF token, which another origin cannot read, and `Sec-Fetch-Site` or `Origin` saying us; `GET` changes nothing; no CORS |
 | A page on another port or subdomain of the company, which can set cookies | Plants a session, or acts with the person's | `__Host-` cookie, which a subdomain cannot set; `same-site` and foreign origins refused. Residual: cookies do not separate ports, so a hostile service on **the same host name** can replace the session with its own author's, and see what it is sent with the cookie. Give the server a host name of its own |
+| A colleague | Guesses ids, or lists the directory letter by letter | Random ids, and the same answer for a project one may not see as for none; the directory searched only for a project one manages, with the bounds of section 6. Residual: whoever may create a project manages one, and can gather names a few hundred a day |
+| An owner removed while their page is open | Goes on managing | Every request asks the database again: nothing of a right is kept in the session |
+| An administrator who wants to read a project unseen | Joins, reads, leaves | The member list marks them; the history keeps the grant and the removal as long as the log is kept. Residual: an administrator can also remove the owners, who then see nothing of it; the whole log, exported, still says it |
 | An employee | Reads a project they are not a member of (guessing ids, other interfaces) | One authorization function on every path (API, sync, files, web, search, MCP, AI); random ids; tests per interface; search and AI retrieval filtered before ranking, not after |
 | A removed employee | Keeps reading | Rights checked per request; sync lists nothing; devices revocable; SCIM deactivation. Residual: what they exported or copied before |
 | An administrator | Reads content through the administrator role | The role is not an input of the authorization function; the administrator view shows no content; self-granted membership is logged and visible to owners (Q9) |

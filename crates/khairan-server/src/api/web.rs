@@ -2,23 +2,25 @@
 //! session cookie only. No `Authorization` header is ever read here.
 
 use std::fmt::Write as _;
-use std::sync::Arc;
-use std::time::UNIX_EPOCH;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use aws_lc_rs::digest::{SHA256, digest};
 use axum::Router;
-use axum::extract::{Extension, Path, Request, State};
-use axum::http::{HeaderMap, Method, StatusCode, header};
+use axum::body::Bytes;
+use axum::extract::{Extension, Path, RawQuery, Request, State};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{AppendHeaders, IntoResponse, Response};
-use axum::routing::{delete, get, post};
-use khairan_server_store::{Actor, Error, Id, Time, Tx};
+use axum::routing::{delete, get, post, put};
+use khairan_server_store::{Actor, Administration, Error, History, Id, Member, Named, Proof, Right, Role, Time, Tx};
 use serde_json::{Value, json};
 
-use super::{EVERYONE_CREATES_PROJECTS, Refusal, id, ok};
+use super::{EVERYONE_CREATES_PROJECTS, Refusal, id, ok, role};
 use crate::data::Data;
 use crate::http::{self, Info};
-use crate::oauth::{Clock, cookies};
+use crate::oauth::waiting::Rate;
+use crate::oauth::{Clock, Parameters, cookies};
 use crate::sign_in::same;
 
 /// The session's cookie. `__Host-`: only this origin, over HTTPS, can set it.
@@ -26,15 +28,39 @@ pub(crate) const SESSION_COOKIE: &str = "__Host-khairan-session";
 /// The header that carries the session's CSRF token.
 const CSRF_HEADER: &str = "x-csrf-token";
 
+/// Searches of the directory a person may make: enough to add people to a project, typing, and too
+/// few to copy a company's directory in an afternoon.
+const SEARCHES_A_MINUTE: u32 = 30;
+const SEARCHES_A_DAY: u32 = 200;
+
 pub(super) struct Web {
     data: Data,
     clock: Clock,
     origin: String,
+    searches: Mutex<Searches>,
+}
+
+struct Searches {
+    minute: Rate<Id>,
+    day: Rate<Id>,
+}
+
+impl Searches {
+    /// Counts a search, or says how many seconds to wait.
+    fn take(&mut self, person: Id, now: SystemTime) -> Result<(), u64> {
+        if let Some(wait) = self.minute.over(person, now).max(self.day.over(person, now)) {
+            return Err(wait);
+        }
+        self.minute.count(person, now);
+        self.day.count(person, now);
+        Ok(())
+    }
 }
 
 impl Web {
     pub(super) fn new(info: &Info, data: Data, clock: Clock) -> Arc<Self> {
-        Arc::new(Self { data, clock, origin: info.public_url.clone() })
+        let searches = Searches { minute: Rate::new(SEARCHES_A_MINUTE), day: Rate::per(Duration::from_secs(24 * 3600), SEARCHES_A_DAY) };
+        Arc::new(Self { data, clock, origin: info.public_url.clone(), searches: Mutex::new(searches) })
     }
 
     fn now(&self) -> Time {
@@ -56,6 +82,15 @@ pub(super) fn routes(web: Arc<Web>) -> Router {
         .route("/web/api/sessions", get(sessions))
         .route("/web/api/sessions/{id}", delete(end_session))
         .route("/web/api/devices/{id}", delete(revoke_device))
+        .route("/web/api/projects", get(projects).post(create_project))
+        .route("/web/api/projects/{id}", get(project).patch(rename_project))
+        .route("/web/api/projects/{id}/members/{person}", put(give_role).delete(remove_member))
+        .route("/web/api/projects/{id}/history", get(history))
+        .route("/web/api/people", get(people))
+        .route("/web/api/admin/people", get(all_people))
+        .route("/web/api/admin/projects", get(all_projects))
+        .route("/web/api/admin/people/{id}/close", post(close_account))
+        .route("/web/api/admin/people/{id}/revoke-devices", post(revoke_devices))
         .with_state(web)
 }
 
@@ -129,7 +164,8 @@ fn is_json(headers: &HeaderMap) -> bool {
     kind.is_some_and(|kind| kind.trim().eq_ignore_ascii_case("application/json"))
 }
 
-/// A refusal of this door: the app's, but with no word of a bearer token.
+/// A refusal of this door: the app's, but with no word of a bearer token, and the last owner told
+/// apart so that the page can say it.
 struct Denied(Error);
 
 impl From<Error> for Denied {
@@ -142,6 +178,7 @@ impl IntoResponse for Denied {
     fn into_response(self) -> Response {
         match self.0 {
             Error::Unauthorized | Error::AccountClosed => http::refusal(StatusCode::UNAUTHORIZED, "unauthorized", "sign in first"),
+            Error::LastOwner => http::refusal(StatusCode::CONFLICT, "last_owner", "the project would be left without an owner"),
             other => Refusal(other).into_response(),
         }
     }
@@ -153,8 +190,24 @@ fn done() -> Response {
     StatusCode::NO_CONTENT.into_response()
 }
 
+fn unreadable(what: &'static str) -> Denied {
+    Denied(Error::InvalidInput(what))
+}
+
 fn path_id(text: &str) -> Result<Id, Denied> {
     id(text).map_err(|refusal| Denied(refusal.0))
+}
+
+/// The query, each parameter once.
+fn query(raw: Option<String>) -> Result<Parameters, Denied> {
+    let read = Parameters::read(&raw.unwrap_or_default()).filter(|query| !query.repeats());
+    read.ok_or_else(|| unreadable("the query"))
+}
+
+/// The one member of the JSON body that is read. Others are ignored.
+fn field(body: &Bytes, name: &str) -> Result<String, Denied> {
+    let value = serde_json::from_slice::<Value>(body).ok().and_then(|body| body.get(name)?.as_str().map(str::to_owned));
+    value.ok_or_else(|| unreadable("the body"))
 }
 
 async fn me(State(web): State<Arc<Web>>, Extension(actor): Extension<Actor>, Extension(csrf): Extension<Csrf>) -> Answer {
@@ -203,5 +256,236 @@ async fn end_session(State(web): State<Arc<Web>>, Extension(actor): Extension<Ac
 async fn revoke_device(State(web): State<Arc<Web>>, Extension(actor): Extension<Actor>, Path(device): Path<String>) -> Answer {
     let device = path_id(&device)?;
     web.run(move |tx| tx.revoke_device(&actor, device)).await?;
+    Ok(done())
+}
+
+async fn projects(State(web): State<Arc<Web>>, Extension(actor): Extension<Actor>) -> Answer {
+    let projects = web.run(move |tx| tx.member_projects(&actor)?.iter().map(Proof::info).collect::<Result<Vec<_>, _>>()).await?;
+    let projects: Vec<Value> = projects.iter().map(|p| json!({ "id": p.id.to_string(), "name": p.name, "role": role(p.role) })).collect();
+    Ok(ok(&json!({ "projects": projects })))
+}
+
+async fn create_project(State(web): State<Arc<Web>>, Extension(actor): Extension<Actor>, body: Bytes) -> Answer {
+    let name = field(&body, "name")?;
+    if !EVERYONE_CREATES_PROJECTS {
+        return Err(Denied(Error::Forbidden));
+    }
+    let project = web.run(move |tx| tx.create_project(&actor, &name)?.info()).await?;
+    let body = json!({ "id": project.id.to_string(), "name": project.name, "role": role(project.role) });
+    Ok((StatusCode::CREATED, [(header::CONTENT_TYPE, "application/json")], body.to_string()).into_response())
+}
+
+/// Whether the person has the administrator role.
+fn administers(tx: &Tx<'_>, actor: &Actor) -> Result<bool, Error> {
+    match tx.administrator(actor) {
+        Ok(_) => Ok(true),
+        Err(Error::Forbidden) => Ok(false),
+        Err(why) => Err(why),
+    }
+}
+
+/// Under which authority somebody manages a project's members and name.
+enum Manager<'t> {
+    Owner(Proof<'t>),
+    Administrator(Administration<'t>),
+}
+
+/// An owner manages as one; an administrator who is not, or who says that the project may be left
+/// without an owner, as an administrator, and the log says so.
+fn manager<'t>(tx: &'t Tx<'t>, actor: &Actor, project: Id, without_owner: bool) -> Result<Manager<'t>, Error> {
+    match tx.authorize(actor, project, Right::Manage) {
+        Ok(proof) if !without_owner => Ok(Manager::Owner(proof)),
+        owner => match tx.administrator(actor) {
+            Ok(administration) => Ok(Manager::Administrator(administration)),
+            // As for anybody: not theirs to manage, or nothing to them.
+            Err(Error::Forbidden) => Err(owner.err().unwrap_or(Error::Forbidden)),
+            Err(why) => Err(why),
+        },
+    }
+}
+
+fn named(person: &Named) -> Value {
+    json!({ "id": person.id.to_string(), "name": person.name })
+}
+
+fn member(m: &Member) -> Value {
+    json!({ "id": m.id.to_string(), "name": m.name, "role": role(m.role), "closed": m.closed, "granted_by": named(&m.granted_by),
+            "granted_at": m.granted_at.rfc3339(), "by_administrator": m.by_administrator })
+}
+
+async fn project(State(web): State<Arc<Web>>, Extension(actor): Extension<Actor>, Path(project): Path<String>) -> Answer {
+    let project = path_id(&project)?;
+    let (name, mine, may_manage, members) = web
+        .run(move |tx| match tx.authorize(&actor, project, Right::Read) {
+            Ok(proof) => {
+                let info = proof.info()?;
+                let may_manage = info.role == Role::Owner || administers(tx, &actor)?;
+                Ok((info.name, Some(info.role), may_manage, proof.members()?))
+            }
+            // Not a member: the name and the members are the administrator's to see, no more.
+            Err(Error::NotFound) if administers(tx, &actor)? => {
+                let administration = tx.administrator(&actor)?;
+                Ok((administration.project_name(project)?, None, true, administration.members(project)?))
+            }
+            Err(why) => Err(why),
+        })
+        .await?;
+    Ok(ok(&json!({
+        "id": project.to_string(),
+        "name": name,
+        "role": mine.map(role),
+        "may_manage": may_manage,
+        "members": members.iter().map(member).collect::<Vec<_>>(),
+    })))
+}
+
+async fn rename_project(
+    State(web): State<Arc<Web>>,
+    Extension(actor): Extension<Actor>,
+    Path(project): Path<String>,
+    body: Bytes,
+) -> Answer {
+    let (project, name) = (path_id(&project)?, field(&body, "name")?);
+    web.run(move |tx| match manager(tx, &actor, project, false)? {
+        Manager::Owner(proof) => proof.rename(&name),
+        Manager::Administrator(administration) => administration.rename(project, &name),
+    })
+    .await?;
+    Ok(done())
+}
+
+/// `?leave_without_owner=true`: the words that let an administrator take the last owner away.
+fn without_owner(raw: Option<String>) -> Result<bool, Denied> {
+    match query(raw)?.one("leave_without_owner") {
+        None => Ok(false),
+        Some("true") => Ok(true),
+        Some(_) => Err(unreadable("leave_without_owner")),
+    }
+}
+
+async fn give_role(
+    State(web): State<Arc<Web>>,
+    Extension(actor): Extension<Actor>,
+    Path((project, person)): Path<(String, String)>,
+    RawQuery(raw): RawQuery,
+    body: Bytes,
+) -> Answer {
+    let (project, person, without) = (path_id(&project)?, path_id(&person)?, without_owner(raw)?);
+    let given = match field(&body, "role")?.as_str() {
+        "reader" => Role::Reader,
+        "contributor" => Role::Contributor,
+        "owner" => Role::Owner,
+        _ => return Err(unreadable("role")),
+    };
+    web.run(move |tx| match manager(tx, &actor, project, without)? {
+        Manager::Owner(proof) => proof.grant(person, given),
+        Manager::Administrator(administration) => administration.grant(project, person, given, without),
+    })
+    .await?;
+    Ok(done())
+}
+
+async fn remove_member(
+    State(web): State<Arc<Web>>,
+    Extension(actor): Extension<Actor>,
+    Path((project, person)): Path<(String, String)>,
+    RawQuery(raw): RawQuery,
+) -> Answer {
+    let (project, person, without) = (path_id(&project)?, path_id(&person)?, without_owner(raw)?);
+    web.run(move |tx| {
+        // Anybody may leave.
+        if person == actor.person && !without {
+            return tx.authorize(&actor, project, Right::Read)?.leave();
+        }
+        match manager(tx, &actor, project, without)? {
+            Manager::Owner(proof) => proof.remove(person),
+            Manager::Administrator(administration) => administration.remove(project, person, without),
+        }
+    })
+    .await?;
+    Ok(done())
+}
+
+/// An event number, as the page before gave it.
+fn event_number(text: &str) -> Result<i64, Denied> {
+    let digits = Some(text).filter(|text| text.bytes().all(|b| b.is_ascii_digit()));
+    digits.and_then(|text| text.parse().ok()).ok_or_else(|| unreadable("before"))
+}
+
+async fn history(
+    State(web): State<Arc<Web>>,
+    Extension(actor): Extension<Actor>,
+    Path(project): Path<String>,
+    RawQuery(raw): RawQuery,
+) -> Answer {
+    let project = path_id(&project)?;
+    let before = query(raw)?.one("before").map(event_number).transpose()?;
+    let History { events, next } = web
+        .run(move |tx| match manager(tx, &actor, project, false)? {
+            Manager::Owner(proof) => proof.history(before),
+            Manager::Administrator(administration) => administration.history(project, before),
+        })
+        .await?;
+    let events: Vec<Value> = events
+        .iter()
+        .map(|e| {
+            json!({ "at": e.at.rfc3339(), "action": e.action, "by": e.by.as_ref().map(named), "person": e.person.as_ref().map(named),
+                    "role": e.role, "by_administrator": e.by_administrator })
+        })
+        .collect();
+    Ok(ok(&json!({ "events": events, "next": next })))
+}
+
+async fn people(State(web): State<Arc<Web>>, Extension(actor): Extension<Actor>, RawQuery(raw): RawQuery) -> Answer {
+    let asked = query(raw)?;
+    let (Some(project), Some(q)) = (asked.one("project"), asked.one("q")) else { return Err(unreadable("project and q")) };
+    let (project, q) = (path_id(project)?, q.to_owned());
+    // Every search counts, the refused ones too, whichever of the person's browsers asks.
+    let taken = web.searches.lock().unwrap_or_else(PoisonError::into_inner).take(actor.person, (web.clock)());
+    if let Err(wait) = taken {
+        let mut response = http::error(StatusCode::TOO_MANY_REQUESTS);
+        response.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from(wait));
+        return Ok(response);
+    }
+    let found = web
+        .run(move |tx| match manager(tx, &actor, project, false)? {
+            Manager::Owner(proof) => proof.people(&q),
+            Manager::Administrator(administration) => administration.find_people(project, &q),
+        })
+        .await?;
+    let found: Vec<Value> = found.iter().map(|p| json!({ "id": p.id.to_string(), "name": p.name, "email": p.email })).collect();
+    Ok(ok(&json!({ "people": found })))
+}
+
+async fn all_people(State(web): State<Arc<Web>>, Extension(actor): Extension<Actor>) -> Answer {
+    let people = web.run(move |tx| tx.administrator(&actor)?.people()).await?;
+    let people: Vec<Value> = people
+        .iter()
+        .map(|p| {
+            json!({ "id": p.id.to_string(), "name": p.name, "email": p.email,
+                    "role": if p.administrator { "admin" } else { "member" }, "closed": p.closed })
+        })
+        .collect();
+    Ok(ok(&json!({ "people": people })))
+}
+
+async fn all_projects(State(web): State<Arc<Web>>, Extension(actor): Extension<Actor>) -> Answer {
+    let projects = web.run(move |tx| tx.administrator(&actor)?.projects()).await?;
+    let projects: Vec<Value> = projects
+        .iter()
+        .map(|p| json!({ "id": p.id.to_string(), "name": p.name, "members": p.members, "owners": p.owners, "meetings": p.meetings }))
+        .collect();
+    Ok(ok(&json!({ "projects": projects })))
+}
+
+async fn close_account(State(web): State<Arc<Web>>, Extension(actor): Extension<Actor>, Path(person): Path<String>) -> Answer {
+    let person = path_id(&person)?;
+    web.run(move |tx| tx.administrator(&actor)?.close_account(person)).await?;
+    Ok(done())
+}
+
+async fn revoke_devices(State(web): State<Arc<Web>>, Extension(actor): Extension<Actor>, Path(person): Path<String>) -> Answer {
+    let person = path_id(&person)?;
+    web.run(move |tx| tx.administrator(&actor)?.revoke_devices(person)).await?;
     Ok(done())
 }

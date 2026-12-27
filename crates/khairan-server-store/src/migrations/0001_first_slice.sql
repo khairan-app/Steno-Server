@@ -65,6 +65,8 @@ CREATE TABLE project_grant (
     role TEXT NOT NULL CHECK (role IN ('reader', 'contributor', 'owner')),
     granted_by TEXT NOT NULL REFERENCES person (id),
     granted_at INTEGER NOT NULL,
+    -- Given by an administrator at some time since the person joined: shown to the members.
+    by_administrator INTEGER NOT NULL CHECK (by_administrator IN (0, 1)),
     PRIMARY KEY (project_id, person_id)
 ) STRICT;
 CREATE INDEX project_grant_person ON project_grant (person_id);
@@ -113,6 +115,8 @@ CREATE TABLE audit_event (
     prev BLOB NOT NULL,
     hash BLOB NOT NULL
 ) STRICT;
+
+CREATE INDEX audit_event_project ON audit_event (project);
 
 -- Where the chain starts (retention moves it) and where it ends (so that a cut end shows).
 CREATE TABLE audit_head (

@@ -9,6 +9,7 @@ mod files;
 #[cfg(test)]
 mod measure;
 mod meetings;
+mod members;
 mod operator;
 mod queue;
 mod rights;
@@ -32,6 +33,7 @@ pub use audit::{DEFAULT_RETENTION, Interface, Verification};
 pub use backup::{Damage, check_backup, restore};
 pub use error::Error;
 pub use meetings::{CheckedMeeting, MANIFEST_ENTRIES, MANIFEST_PROJECTS, Meeting, MeetingFacts, Project, Shared, Status};
+pub use members::{AdminPerson, AdminProject, Event, Found, HISTORY_PAGE, History, Member, Named};
 pub use operator::{Operator, Person};
 pub use rights::{Administration, Proof, Right, Role};
 pub use sessions::{Opened, SESSION_IDLE, SESSION_LIFETIME, Session};

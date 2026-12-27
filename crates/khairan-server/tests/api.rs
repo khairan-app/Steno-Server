@@ -483,7 +483,7 @@ async fn a_manifest_past_the_contract_limits_is_an_error_and_never_a_part() {
         "BEGIN;
          WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 26)
          INSERT INTO project SELECT printf('00000000-0000-4000-8000-%012d', i), 'Made-up', '{ada}', 0 FROM n;
-         INSERT INTO project_grant SELECT id, '{ada}', 'owner', '{ada}', 0 FROM project WHERE name = 'Made-up';
+         INSERT INTO project_grant SELECT id, '{ada}', 'owner', '{ada}', 0, 0 FROM project WHERE name = 'Made-up';
          INSERT INTO subscription SELECT '{ada}', id FROM project WHERE name = 'Made-up';
          WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 50000)
          INSERT INTO shared_meeting SELECT printf('10000000-0000-4000-8000-%012d', i), printf('20000000-0000-4000-8000-%012d', i), '{ada}',

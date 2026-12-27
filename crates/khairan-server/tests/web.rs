@@ -22,6 +22,7 @@ struct Browser<'w> {
     world: &'w World,
     cookie: String,
     csrf: String,
+    id: String,
 }
 
 fn form_encoded(text: &str) -> String {
@@ -58,7 +59,7 @@ impl World {
         let me = self.get("/web/api/me", &[("Cookie", &cookie)]).await;
         assert_eq!(me.status, 200, "{}", me.body);
         let text = |key: &str| me.json()[key].as_str().unwrap().to_owned();
-        Browser { world: self, csrf: text("csrf_token"), cookie }
+        Browser { world: self, csrf: text("csrf_token"), id: text("id"), cookie }
     }
 }
 
@@ -84,10 +85,45 @@ impl Browser<'_> {
     async fn delete(&self, path: &str) -> Answer {
         self.send("DELETE", path, Value::Null).await
     }
+
+    async fn project(&self, name: &str) -> String {
+        let made = self.post("/web/api/projects", json!({ "name": name })).await;
+        assert_eq!(made.status, 201, "{}", made.body);
+        made.json()["id"].as_str().unwrap().to_owned()
+    }
+
+    async fn give(&self, project: &str, person: &Browser<'_>, role: &str) -> Answer {
+        self.send("PUT", &format!("/web/api/projects/{project}/members/{}", person.id), json!({ "role": role })).await
+    }
+
+    /// The members' names and roles, as this browser is told.
+    async fn members(&self, project: &str) -> Vec<(String, String)> {
+        let answer = self.get(&format!("/web/api/projects/{project}")).await;
+        assert_eq!(answer.status, 200, "{}", answer.body);
+        let text = |v: &Value, key: &str| v[key].as_str().unwrap().to_owned();
+        answer.json()["members"].as_array().unwrap().iter().map(|m| (text(m, "name"), text(m, "role"))).collect()
+    }
+}
+
+fn pairs(of: &[(&str, &str)]) -> Vec<(String, String)> {
+    of.iter().map(|(a, b)| ((*a).to_owned(), (*b).to_owned())).collect()
 }
 
 fn code(answer: &Answer) -> (u16, String) {
     (answer.status, answer.json()["error"]["code"].as_str().unwrap_or_default().to_owned())
+}
+
+/// A company with an owner, a contributor, a reader, somebody outside and an administrator.
+async fn people(world: &World) -> (Browser<'_>, Browser<'_>, Browser<'_>, Browser<'_>, Browser<'_>, String) {
+    let ada = world.browser("s-ada", "Ada", &["staff"]).await;
+    let bob = world.browser("s-bob", "Bob", &["staff"]).await;
+    let cleo = world.browser("s-cleo", "Cleo", &["staff"]).await;
+    let dan = world.browser("s-dan", "Dan", &["staff"]).await;
+    let zoe = world.browser("s-zoe", "Zoe", &["khairan-admins"]).await;
+    let project = ada.project("Tamarin API").await;
+    assert_eq!(ada.give(&project, &bob, "contributor").await.status, 204);
+    assert_eq!(ada.give(&project, &cleo, "reader").await.status, 204);
+    (ada, bob, cleo, dan, zoe, project)
 }
 
 #[tokio::test]
@@ -240,22 +276,23 @@ async fn a_change_needs_the_cookie_the_token_and_our_own_origin() {
         &[cookie, token, ("Sec-Fetch-Site", "cross-site"), origin, json_type],
         &[cookie, token, ("Sec-Fetch-Site", "same-origin"), ("Origin", "https://elsewhere.example"), json_type],
     ];
-    let body = "{}";
+    let body = r#"{"name":"Sifaka"}"#;
     for headers in refused {
-        let answer = world.send("POST", "/web/api/sign-out", headers, body).await;
+        let answer = world.send("POST", "/web/api/projects", headers, body).await;
         assert_eq!(code(&answer), (403, "csrf_refused".to_owned()), "{headers:?}");
     }
     let form: &[(&str, &str)] = &[cookie, token, origin, ("Content-Type", "application/x-www-form-urlencoded")];
     let text: &[(&str, &str)] = &[cookie, token, origin, ("Content-Type", "text/plain")];
     let none: &[(&str, &str)] = &[cookie, token, origin];
     for headers in [form, text, none] {
-        assert_eq!(world.send("POST", "/web/api/sign-out", headers, body).await.status, 415, "{headers:?}");
+        assert_eq!(world.send("POST", "/web/api/projects", headers, body).await.status, 415, "{headers:?}");
     }
-    assert_eq!(ada.get("/web/api/me").await.status, 200);
+    assert_eq!(world.send("POST", "/web/api/sign-out", &[cookie, json_type, origin], "{}").await.status, 403);
+    assert_eq!(ada.get("/web/api/projects").await.json()["projects"], json!([]));
 
     let fetch_site: &[(&str, &str)] =
         &[cookie, token, ("Sec-Fetch-Site", "same-origin"), ("Content-Type", "application/json; charset=utf-8")];
-    assert_eq!(world.send("POST", "/web/api/sign-out", fetch_site, body).await.status, 204);
+    assert_eq!(world.send("POST", "/web/api/projects", fetch_site, body).await.status, 201);
 }
 
 #[tokio::test]
@@ -304,4 +341,233 @@ async fn a_person_sees_their_browsers_and_computers_and_ends_each() {
     assert_eq!(there.get("/web/api/me").await.status, 401);
     assert_eq!(world.get("/api/v1/me", &[("Authorization", &format!("Bearer {access}"))]).await.status, 401);
     assert_eq!(here.get("/web/api/me").await.status, 200);
+}
+
+#[tokio::test]
+async fn the_table_of_rights_holds_on_every_route_of_a_project() {
+    let world = world().await;
+    let (ada, bob, cleo, dan, zoe, project) = people(&world).await;
+    let base = format!("/web/api/projects/{project}");
+    let spare = world.browser("s-eve", "Eve", &["staff"]).await;
+    let search = format!("/web/api/people?project={project}&q=eve");
+
+    // Seeing the name and the members.
+    for who in [&ada, &bob, &cleo, &zoe] {
+        let answer = who.get(&base).await;
+        assert_eq!((answer.status, answer.json()["name"].as_str()), (200, Some("Tamarin API")));
+    }
+    let seen = ada.get(&base).await.json();
+    assert_eq!((seen["role"].as_str(), seen["may_manage"].as_bool()), (Some("owner"), Some(true)));
+    let seen = zoe.get(&base).await.json();
+    assert_eq!((seen["role"].as_str(), seen["may_manage"].as_bool()), (None, Some(true)));
+    let seen = cleo.get(&base).await.json();
+    assert_eq!((seen["role"].as_str(), seen["may_manage"].as_bool()), (Some("reader"), Some(false)));
+    assert_eq!(ada.members(&project).await, pairs(&[("Ada", "owner"), ("Bob", "contributor"), ("Cleo", "reader")]));
+
+    // Somebody outside is told nothing, whether the project exists or not.
+    let unknown = "00000000-0000-4000-8000-000000000000";
+    for path in [base.clone(), format!("{base}/history"), search.clone(), format!("/web/api/projects/{unknown}")] {
+        assert_eq!(code(&dan.get(&path).await), (404, "not_found".to_owned()), "{path}");
+    }
+    for answer in [
+        dan.send("PATCH", &base, json!({ "name": "Mine" })).await,
+        dan.give(&project, &dan, "owner").await,
+        dan.delete(&format!("{base}/members/{}", ada.id)).await,
+        dan.delete(&format!("{base}/members/{}", dan.id)).await,
+    ] {
+        assert_eq!(code(&answer), (404, "not_found".to_owned()));
+    }
+
+    // A member who is no owner manages nothing.
+    for who in [&bob, &cleo] {
+        assert_eq!(code(&who.send("PATCH", &base, json!({ "name": "Mine" })).await), (403, "forbidden".to_owned()));
+        assert_eq!(code(&who.give(&project, &spare, "reader").await), (403, "forbidden".to_owned()));
+        assert_eq!(code(&who.give(&project, who, "owner").await), (403, "forbidden".to_owned()));
+        assert_eq!(code(&who.delete(&format!("{base}/members/{}", ada.id)).await), (403, "forbidden".to_owned()));
+        assert_eq!(code(&who.get(&format!("{base}/history")).await), (403, "forbidden".to_owned()));
+        assert_eq!(code(&who.get(&search).await), (403, "forbidden".to_owned()));
+    }
+    assert_eq!(dan.get("/web/api/projects").await.json()["projects"], json!([]));
+    assert_eq!(zoe.get("/web/api/projects").await.json()["projects"], json!([]));
+
+    // An owner, and an administrator who is not a member.
+    for (who, name) in [(&ada, "Gibbon API"), (&zoe, "Saki API")] {
+        assert_eq!(who.send("PATCH", &base, json!({ "name": name })).await.status, 204);
+        assert_eq!(who.give(&project, &spare, "reader").await.status, 204);
+        assert_eq!(who.delete(&format!("{base}/members/{}", spare.id)).await.status, 204);
+        assert_eq!(who.get(&format!("{base}/history")).await.status, 200);
+        assert_eq!(who.get(&search).await.json()["people"][0]["email"], "eve@orbis.example");
+    }
+    assert_eq!(cleo.get(&base).await.json()["name"], "Saki API");
+
+    // Ids that are not ids, roles that are not roles.
+    for path in ["/web/api/projects/..%2f..".to_owned(), format!("{base}x")] {
+        assert_eq!(ada.get(&path).await.status, 404, "{path}");
+    }
+    assert_eq!(ada.delete(&format!("{base}/members/nobody")).await.status, 404);
+    for body in [json!({ "role": "administrator" }), json!({}), json!("owner")] {
+        let answer = ada.send("PUT", &format!("{base}/members/{}", spare.id), body).await;
+        assert_eq!(code(&answer), (400, "invalid_request".to_owned()));
+    }
+    let nobody = ada.send("PUT", &format!("{base}/members/{unknown}"), json!({ "role": "reader" })).await;
+    assert_eq!(code(&nobody), (404, "not_found".to_owned()));
+
+    // Anybody may leave.
+    assert_eq!(cleo.delete(&format!("{base}/members/{}", cleo.id)).await.status, 204);
+    assert_eq!(cleo.get(&base).await.status, 404);
+}
+
+#[tokio::test]
+async fn an_owner_removed_in_another_tab_is_refused_at_once() {
+    let world = world().await;
+    let (ada, bob, cleo, _dan, _zoe, project) = people(&world).await;
+    assert_eq!(ada.give(&project, &bob, "owner").await.status, 204);
+    assert_eq!(bob.get(&format!("/web/api/projects/{project}/history")).await.status, 200);
+    assert_eq!(ada.delete(&format!("/web/api/projects/{project}/members/{}", bob.id)).await.status, 204);
+    assert_eq!(bob.give(&project, &cleo, "owner").await.status, 404);
+    assert_eq!(bob.get(&format!("/web/api/projects/{project}/history")).await.status, 404);
+    assert_eq!(bob.get(&format!("/web/api/people?project={project}&q=cleo")).await.status, 404);
+}
+
+#[tokio::test]
+async fn the_last_owner_stays_unless_an_administrator_says_it_in_so_many_words() {
+    let world = world().await;
+    let (ada, bob, _cleo, _dan, zoe, project) = people(&world).await;
+    let own = format!("/web/api/projects/{project}/members/{}", ada.id);
+    let plainly = format!("{own}?leave_without_owner=true");
+    let last = (409, "last_owner".to_owned());
+    assert_eq!(code(&ada.delete(&own).await), last);
+    assert_eq!(code(&ada.give(&project, &ada, "reader").await), last);
+    assert_eq!(code(&zoe.delete(&own).await), last);
+    for who in [&ada, &bob] {
+        assert_eq!(code(&who.delete(&plainly).await), (403, "forbidden".to_owned()));
+    }
+    for odd in ["?leave_without_owner=false", "?leave_without_owner", "?leave_without_owner=true&leave_without_owner=true"] {
+        assert_eq!(code(&zoe.delete(&format!("{own}{odd}")).await), (400, "invalid_request".to_owned()), "{odd}");
+    }
+    assert_eq!(zoe.delete(&plainly).await.status, 204);
+    assert_eq!(zoe.members(&project).await, pairs(&[("Bob", "contributor"), ("Cleo", "reader")]));
+}
+
+#[tokio::test]
+async fn an_administrator_cannot_join_a_project_without_its_owners_seeing_it() {
+    let world = world().await;
+    let (ada, _bob, _cleo, _dan, zoe, project) = people(&world).await;
+    let base = format!("/web/api/projects/{project}");
+    assert_eq!(zoe.give(&project, &zoe, "owner").await.status, 204);
+    // Changing their own role afterwards, now as an owner, hides nothing.
+    assert_eq!(zoe.give(&project, &zoe, "reader").await.status, 204);
+    let seen = ada.get(&base).await.json();
+    let member = seen["members"].as_array().unwrap().iter().find(|m| m["id"] == zoe.id.as_str()).unwrap().clone();
+    assert_eq!((member["name"].as_str(), member["by_administrator"].as_bool()), (Some("Zoe"), Some(true)));
+    assert_eq!(member["granted_by"]["name"], "Zoe");
+    // Leaving takes them out of the list, not out of the history.
+    assert_eq!(zoe.delete(&format!("{base}/members/{}", zoe.id)).await.status, 204);
+    let events = ada.get(&format!("{base}/history")).await.json()["events"].clone();
+    let joined: Vec<_> = events.as_array().unwrap().iter().filter(|e| e["person"]["name"] == "Zoe").collect();
+    assert_eq!(joined.len(), 3, "{events}");
+    let first = joined.last().unwrap();
+    assert_eq!((first["action"].as_str(), first["by"]["name"].as_str()), (Some("role_granted"), Some("Zoe")));
+    assert_eq!(first["by_administrator"], true);
+}
+
+#[tokio::test]
+async fn the_history_is_read_a_page_at_a_time() {
+    let world = world().await;
+    let (ada, bob, _cleo, _dan, _zoe, project) = people(&world).await;
+    for n in 0..50 {
+        let role = if n % 2 == 0 { "reader" } else { "contributor" };
+        assert_eq!(ada.give(&project, &bob, role).await.status, 204);
+    }
+    let history = format!("/web/api/projects/{project}/history");
+    let first = ada.get(&history).await.json();
+    assert_eq!(first["events"].as_array().unwrap().len(), 50);
+    assert!(first["events"][0]["at"].as_str().unwrap().ends_with('Z'));
+    let rest = ada.get(&format!("{history}?before={}", first["next"])).await.json();
+    assert_eq!((rest["events"].as_array().unwrap().len(), rest["next"].is_null()), (3, true));
+    for odd in ["?before=x", "?before=-1", "?before=1&before=2", "?before=99999999999999999999"] {
+        assert_eq!(ada.get(&format!("{history}{odd}")).await.status, 400, "{odd}");
+    }
+}
+
+#[tokio::test]
+async fn the_directory_cannot_be_copied() {
+    let world = world().await;
+    let ada = world.browser("s-ada", "Ada", &[]).await;
+    let bob = world.browser("s-bob", "Bob", &[]).await;
+    let project = ada.project("Tamarin API").await;
+    let other = bob.project("Sifaka").await;
+    let search = |project: &str, q: &str| format!("/web/api/people?project={project}&q={}", form_encoded(q));
+    let cleo = world.browser("s-cleo", "Cleo", &[]).await;
+    let own = cleo.project("Uakari").await;
+    for q in ["", "a", "ad", "  a  "] {
+        assert_eq!(code(&cleo.get(&search(&own, q)).await), (400, "invalid_request".to_owned()), "{q:?}");
+    }
+    // Only for a project one manages.
+    assert_eq!(cleo.get("/web/api/people?q=bob").await.status, 400);
+    assert_eq!(cleo.get(&search(&other, "bob")).await.status, 404);
+    for _ in 0..30 {
+        assert_eq!(ada.get(&search(&project, "bob")).await.status, 200);
+    }
+    let limited = ada.get(&search(&project, "bob")).await;
+    assert_eq!(code(&limited), (429, "rate_limited".to_owned()));
+    assert!(limited.header("retry-after").unwrap().parse::<u64>().unwrap() >= 1);
+    // Their other sessions share the count, other people do not.
+    let again = world.browser("s-ada", "Ada", &[]).await;
+    assert_eq!(again.get(&search(&project, "bob")).await.status, 429);
+    assert_eq!(bob.get(&search(&other, "ada")).await.status, 200);
+    world.pass(60);
+    assert_eq!(ada.get(&search(&project, "bob")).await.status, 200);
+    // And only so many a day.
+    let mut answered = 31;
+    while answered <= 200 {
+        world.pass(60);
+        let session = world.browser("s-ada", "Ada", &[]).await;
+        for _ in 0..30 {
+            match session.get(&search(&project, "bob")).await.status {
+                200 => answered += 1,
+                status => {
+                    assert_eq!((status, answered), (429, 200));
+                    return;
+                }
+            }
+        }
+    }
+    panic!("{answered} searches in a day");
+}
+
+#[tokio::test]
+async fn administrators_alone_see_everybody_and_close_accounts() {
+    let world = world().await;
+    let (ada, bob, _cleo, dan, zoe, project) = people(&world).await;
+    let close = format!("/web/api/admin/people/{}/close", bob.id);
+    let revoke = format!("/web/api/admin/people/{}/revoke-devices", bob.id);
+    for who in [&ada, &dan] {
+        for path in ["/web/api/admin/people", "/web/api/admin/projects"] {
+            assert_eq!(code(&who.get(path).await), (403, "forbidden".to_owned()), "{path}");
+        }
+        for path in [&close, &revoke] {
+            assert_eq!(code(&who.post(path, json!({})).await), (403, "forbidden".to_owned()), "{path}");
+        }
+    }
+    let listed = zoe.get("/web/api/admin/people").await.json();
+    assert_eq!(listed["people"].as_array().unwrap().len(), 5);
+    assert_eq!(listed["people"][4], json!({ "id": zoe.id, "name": "Zoe", "email": "zoe@orbis.example", "role": "admin", "closed": false }));
+    let projects = zoe.get("/web/api/admin/projects").await.json();
+    assert_eq!(projects["projects"], json!([{ "id": project, "name": "Tamarin API", "members": 3, "owners": 1, "meetings": 0 }]));
+    assert_eq!(zoe.get("/web/api/me").await.json()["role"], "admin");
+
+    assert_eq!(zoe.post(&revoke, json!({})).await.status, 204);
+    assert_eq!(bob.get("/web/api/me").await.status, 401);
+
+    let bob = world.browser("s-bob", "Bob", &["staff"]).await;
+    assert_eq!(zoe.post(&close, json!({})).await.status, 204);
+    // Stopped at the very next request, and no way back in.
+    assert_eq!(bob.get("/web/api/me").await.status, 401);
+    world.who("s-bob", "Bob", &["staff"]);
+    let back = world.web_trip("/", &[]).await;
+    back.assert_page(403);
+    assert_eq!(back.set_cookie(SESSION), None);
+    let unknown = "/web/api/admin/people/00000000-0000-4000-8000-000000000000/close";
+    assert_eq!(zoe.post(unknown, json!({})).await.status, 404);
 }

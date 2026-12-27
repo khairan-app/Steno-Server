@@ -31,7 +31,7 @@ Where things are:
 **Status**: `serve` opens the store, signs the app in with the identity provider (`/oauth/…`) and
 answers `GET /api/v1/server` and, to a token, the app's reads (projects, subscriptions, manifest,
 files, withdrawal). A browser signs in at `/sign-in` and the server's own pages will call `/web/api/…`
-(its session, for now); no page is written yet. The operator's commands (`admin`, `audit`, `backup`, `restore`, `check`) work on
+(session, projects, members, administration); no page is written yet. The operator's commands (`admin`, `audit`, `backup`, `restore`, `check`) work on
 the host. The maintainer answered the questions that came before
 any code on 2026-12-27: the first slice (`docs/design.md`, section 14) can be built. A part whose
 question is still open waits for its answer.
