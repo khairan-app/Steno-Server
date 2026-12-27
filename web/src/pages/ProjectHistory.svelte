@@ -4,13 +4,23 @@
   import { moment } from '../lib/dates';
   import { explain, type Failure } from '../lib/failure';
   import { sentence, type HistoryEvent } from '../lib/projects';
-  import { untrack } from 'svelte';
+  import { tick, untrack } from 'svelte';
 
   let { base, changes }: { base: string; changes: number } = $props();
 
   let events = $state.raw<HistoryEvent[] | null>(null);
   let next = $state<number | null>(null);
   let failure = $state<Failure | null>(null);
+
+  let list = $state<HTMLOListElement>();
+
+  /** The button that brought older events may be gone with the last of them: the focus follows them. */
+  async function older() {
+    const first = events?.length ?? 0;
+    await read(next);
+    await tick();
+    (list?.children[first] as HTMLElement | undefined)?.focus();
+  }
 
   async function read(before: number | null = null) {
     const answer = await get<{ events: HistoryEvent[]; next: number | null }>(`${base}/history${before ? `?before=${before}` : ''}`);
@@ -32,9 +42,9 @@
   {#if events === null}
     <button type="button" class="btn" onclick={() => read()}>{t('Afficher l’historique')}</button>
   {:else}
-    <ol class="rows">
+    <ol class="rows" bind:this={list}>
       {#each events as event, i (i)}
-        <li>
+        <li tabindex="-1">
           <div class="what">
             <bdi>{sentence(event)}</bdi>
             <div class="meta">
@@ -46,7 +56,7 @@
       {/each}
     </ol>
     {#if next !== null}
-      <button type="button" class="btn more" onclick={() => read(next)}>{t('Voir plus ancien')}</button>
+      <button type="button" class="btn more" onclick={older}>{t('Voir plus ancien')}</button>
     {/if}
   {/if}
   {#if failure && failure.kind !== 'signed-out'}<p class="problem" role="alert">{explain(failure)}</p>{/if}

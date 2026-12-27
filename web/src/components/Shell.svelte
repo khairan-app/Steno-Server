@@ -18,9 +18,9 @@
   const links = $derived(
     (
       [
-        { path: '/', label: tk('Projets'), icon: 'project', here: router.path === '/' || router.path.startsWith('/projects/') },
+        { path: '/', label: tk('Projets'), icon: 'project', here: !router.administering && (router.path === '/' || router.path.startsWith('/projects/')) },
         { path: '/account', label: tk('Mon compte'), icon: 'user', here: router.path === '/account' },
-        { path: '/admin', label: tk('Administration'), icon: 'shield', here: router.path.startsWith('/admin'), admin: true },
+        { path: '/admin', label: tk('Administration'), icon: 'shield', here: router.administering || router.path.startsWith('/admin'), admin: true },
       ] satisfies { path: string; label: string; icon: IconName; here: boolean; admin?: boolean }[]
     ).filter((link) => !link.admin || session.me?.role === 'admin'),
   );

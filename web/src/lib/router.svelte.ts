@@ -1,6 +1,10 @@
 // The pages change without a load: links of this origin are followed here.
 
-export const router = $state({ path: location.pathname });
+export const router = $state({
+  path: location.pathname,
+  /** The page shown belongs to the administration, whatever its address says. */
+  administering: false,
+});
 
 /** A page change that the focus has not followed yet. */
 let moved = false;
@@ -13,6 +17,7 @@ export function navigate(path: string): void {
 
 function show(): void {
   moved = true;
+  router.administering = false;
   router.path = location.pathname;
 }
 

@@ -45,7 +45,7 @@ export function explain(failure: Failure): string {
     case 'last-owner':
       return t('Le projet resterait sans propriétaire. Désignez d’abord un autre propriétaire.');
     case 'has-owner':
-      return t('Ce projet a de nouveau un propriétaire.');
+      return t('Ce projet a de nouveau un propriétaire : sa suppression revient à cette personne. Rien n’a été supprimé.');
     case 'archived':
       return t('Ce projet est archivé : il ne reçoit plus rien de nouveau.');
     case 'conflict':

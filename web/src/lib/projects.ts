@@ -48,6 +48,15 @@ export function roleCan(role: Role): string {
   }[role];
 }
 
+/**
+ * Whether what was typed is the name shown. A page shows several spaces as one, and an accent can be
+ * typed two ways: neither is held against who types.
+ */
+export function sameName(typed: string, name: string): boolean {
+  const seen = (s: string) => s.normalize('NFC').replace(/\s+/g, ' ').trim();
+  return seen(typed) !== '' && seen(typed) === seen(name);
+}
+
 /** One event of a project's history, as a sentence. */
 export function sentence(event: HistoryEvent): string {
   const by = event.by?.name ?? t('Le serveur');

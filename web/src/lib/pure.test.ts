@@ -1,3 +1,4 @@
+import { sameName, sentence } from './projects';
 import { describe, expect, it } from 'vitest';
 import { failureOf, explain } from './failure';
 import { matches } from './filter';
@@ -56,5 +57,26 @@ describe('a filter', () => {
     expect(matches('  ', 'anything')).toBe(true);
     expect(matches('orbis', 'Léa Martin', 'lea@orbis.example')).toBe(true);
     expect(matches('zoé', 'Léa Martin', null)).toBe(false);
+  });
+});
+
+describe('a name typed to confirm', () => {
+  it('is the name shown, however its spaces and accents were typed', () => {
+    expect(sameName(' Comite\u0301  produit ', 'Comité produit')).toBe(true);
+    expect(sameName('Comité produit', 'Comité  produit')).toBe(true);
+  });
+  it('is not another one, nor nothing', () => {
+    for (const typed of ['comité produit', 'Comité', '', '   ']) expect(sameName(typed, 'Comité produit')).toBe(false);
+    expect(sameName('', '   ')).toBe(false);
+  });
+});
+
+describe('the history of a project', () => {
+  it('names what happens to the project and its meetings', () => {
+    const event = { at: '', by: { id: '1', name: 'Léa Martin' }, person: { id: '2', name: 'Bruno Petit' }, role: null, by_administrator: false };
+    const said = (action: string) => sentence({ ...event, action }).replaceAll('\u00a0', ' ');
+    expect(said('project_archived')).toBe('Léa Martin a archivé le projet.');
+    expect(said('project_reopened')).toBe('Léa Martin a rouvert le projet.');
+    expect(said('meeting_removed')).toBe('Léa Martin a retiré une réunion partagée par Bruno Petit.');
   });
 });

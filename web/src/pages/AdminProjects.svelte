@@ -1,5 +1,6 @@
 <script lang="ts">
   import AdminHead from '../components/AdminHead.svelte';
+  import DeleteProject from '../components/DeleteProject.svelte';
   import Problem from '../components/Problem.svelte';
   import Icon from '../from-app/Icon.svelte';
   import { t, tn } from '../from-app/i18n.svelte';
@@ -20,6 +21,9 @@
   let typed = $state('');
   let shown = $state(100);
   const found = $derived((list.data?.projects ?? []).filter((p) => matches(typed, p.name)));
+
+  // Only a project that no owner is left to delete. The server asks again when it deletes.
+  let deleting = $state.raw<Counted | null>(null);
 </script>
 
 <svelte:head><title>{t('Projets')} · {t('Administration')} · {session.server || 'Khairan'}</title></svelte:head>
@@ -56,6 +60,9 @@
             </span>
             <Icon name="chevron" />
           </a>
+          {#if project.owners === 0}
+            <button type="button" class="btn sm danger" aria-label={t('Supprimer {name}', { name: project.name })} onclick={() => (deleting = project)}>{t('Supprimer')}</button>
+          {/if}
         </li>
       {/each}
     </ul>
@@ -65,7 +72,33 @@
   {/if}
 {/if}
 
+{#if deleting}
+  <DeleteProject
+    name={deleting.name}
+    path="/web/api/admin/projects/{deleting.id}"
+    meetings={deleting.meetings}
+    deleted={async () => {
+      await list.load();
+      deleting = null;
+    }}
+    refused={() => void list.load()}
+    onclose={() => (deleting = null)}
+  />
+{/if}
+
 <style>
+  .to-link > a {
+    flex: 1 1 260px;
+  }
+  /* Beside the row, or under it where there is no room for both. */
+  .to-link > button {
+    margin: 0 16px;
+  }
+  @media (max-width: 520px) {
+    .to-link > button {
+      margin-bottom: 12px;
+    }
+  }
   .what,
   .meta {
     display: block;
