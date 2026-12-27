@@ -23,8 +23,9 @@ Where things are:
 - `SECURITY.md`: how to report a vulnerability, and the security model;
 - `LICENSE`: PolyForm Shield 1.0.0, exact text.
 
-**Status**: design only. No server code is written until the maintainer has validated
-`docs/design.md`.
+**Status**: no code yet. The maintainer answered the questions that came before any code on
+2026-12-27: the first slice (`docs/design.md`, section 14) can be built. A part whose question is still
+open waits for its answer.
 
 ## Non-negotiable guarantees
 
@@ -80,7 +81,8 @@ Tests and the guarantees they cover are listed in `docs/design.md` (Guarantees).
 ## Licence and the app repository
 
 - This repository is under **PolyForm Shield 1.0.0** (`LICENSE`): public code, not open source.
-  One repository, one licence.
+  One repository, one licence. **No outside contribution is merged for now**: the licensor would need
+  the right to publish it under the same terms.
 - The app stays under MIT and **never depends on this repository's code**. Never suggest moving
   server code into the app repository, or making the app import it.
 - This repository **may reuse MIT code from the app**. Copied or vendored code keeps its MIT
@@ -98,8 +100,10 @@ Tests and the guarantees they cover are listed in `docs/design.md` (Guarantees).
 Do not settle these in code, in a pull request or in documentation. Write them up as questions
 (`docs/design.md`, Open questions) and wait:
 
-- how the server is packaged (binary, container image, distribution…);
-- how the server reuses the app's interface from the other repository;
+- where the container images are published;
+- how the app's building blocks (theme, icons, Markdown renderer) are shared with the web application;
+- who the licensor is (`Required Notice`, before the first release);
+- the open issues labelled `decision`;
 - any choice that would touch one of the guarantees above.
 
 ## Conventions

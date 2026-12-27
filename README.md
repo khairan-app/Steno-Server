@@ -4,9 +4,9 @@ Self-hosted team server for [Khairan](https://github.com/khairan-app/khairan): s
 projects inside your company, with your own sign-in and access rights. Audio never leaves each
 computer, and nothing goes through us.
 
-> **Status: design only.** There is no server code yet. This repository holds the proposed
-> architecture ([`docs/design.md`](docs/design.md)), waiting for the maintainer's review. Nothing
-> here can be installed or run today.
+> **Status: nothing to install yet.** This repository holds the architecture
+> ([`docs/design.md`](docs/design.md)). The questions that came before any code were answered on
+> 2026-12-27; a first slice comes next (its section 14).
 
 ## What it is
 
@@ -59,7 +59,8 @@ Each guarantee gets an automated test when it is implemented ([`AGENTS.md`](AGEN
 > **A proposal, not a decision.** The drawing follows [`docs/design.md`](docs/design.md), with the
 > stack proposed in [pull request #2](https://github.com/khairan-app/Steno-Server/pull/2), and the
 > issues of this repository. It says, part by part, what the maintainer decided, what is proposed
-> and what is still open. Nothing in it settles an open question.
+> and what is still open. It dates from 2026-12-12: what was decided since, the stack, the packaging,
+> the sign-in and the audit log among others, is in the design, which is right where they differ.
 
 [![Planned architecture of Steno-Server, in five levels: people and their tools, transport, the server as one process, the company's infrastructure, delivery and guarantees](docs/architecture.svg)](docs/architecture.svg)
 
@@ -95,3 +96,7 @@ Please report vulnerabilities privately: see [`SECURITY.md`](SECURITY.md).
 
 Read [`AGENTS.md`](AGENTS.md) first: it holds the rules for people and coding agents working on
 this repository. Pull requests are reviewed and merged by the maintainer.
+
+**Outside contributions of code are not accepted for now**: under PolyForm Shield, the licensor would
+need the right to publish them under the same terms, and how to give it is not settled. Issues are
+welcome.

@@ -1,9 +1,10 @@
 # Steno-Server design
 
-**Status: proposal, waiting for the maintainer's review.** Nothing here is implemented. What the
-maintainer already decided (decision D-009 of the app repository, and the design validated on
-2026-12-12) is marked **Decided**; everything else is a **Proposal** and may change. The
-[Open questions](#open-questions) at the end need an answer before the parts they touch are built.
+**Status: nothing here is implemented yet.** What the maintainer decided (decision D-009 of the app
+repository, the design validated on 2026-12-12, the answers of 2026-12-26 and 2026-12-27) is marked
+**Decided** or **answered**; everything else is a **Proposal** and may change. The questions that came
+before any code were answered on 2026-12-27, so the first slice (section 14) can be built. The
+[Open questions](#open-questions) that remain need an answer before the parts they touch are built.
 
 The API between the app and the server is settled: it is [§13 of the app's `docs/contracts.md`](https://github.com/khairan-app/khairan/blob/main/docs/contracts.md#13-company-server),
 called **the contract** below. This document does not repeat it; where the two differ, the contract is
@@ -67,6 +68,12 @@ Examples use a made-up company, Orbis (`orbis.example`), and made-up people.
 - No federation between servers of different companies.
 - No hosted offering, no multi-tenant mode: one server serves one company.
 - No editing of shared content on the server (web view included) in the first versions.
+
+**Why a server, and not a shared folder.** `.khairan` files in a folder of the company's drive already
+have a sign-in, access rights and one place to fetch from. The server exists for what a folder cannot
+do, and that comes first: a removal that deletes the copies already fetched (G8), an entry that only
+the person who shared it changes, files checked before they are stored (G1, G3, G4), a log of who read
+what (G7). Search and questions across projects come after.
 
 ## 2. Guarantees and where they are enforced
 
@@ -134,11 +141,11 @@ the company's reverse proxy or by the server itself.
 - **A derived index** for search and for the MCP and AI features: the parsed text of each meeting
   (title, summary, decisions, actions, and the transcript when shared), rebuilt from the files at
   any time. It is never the source of truth.
-- **Database engine**: SQLite (WAL mode) in a single data directory, next to the files. Writes are
+- **Database engine** (**decided**, Q7): SQLite (WAL mode) in a single data directory, next to the files. Writes are
   rare (a share is a button press, a sync is a read every 30 minutes per person), so one SQLite
   file serves thousands of people, and a small company backs up one directory. Access goes through
-  a storage interface so that PostgreSQL can be added if a company needs several server instances
-  (open question Q7).
+  a storage interface, so that PostgreSQL could be added if a company needed several server instances.
+  High availability is not a goal of the first version: one server, no automatic standby.
 - **Encryption at rest** is the operator's (disk or volume encryption). The server does not add its
   own layer in the first versions: the key would sit on the same host.
 - **Deletion**: a withdrawn meeting, a deleted project or a person's data removed on request
@@ -198,8 +205,8 @@ directory (OIDC first, then automatic provisioning).
 - **Administrators** are the members of a group named in the configuration, plus a first
   administrator set by a command-line bootstrap (so that a fresh server is never open).
 - **Small teams**: "adding people by hand" means granting project roles to people who signed in at
-  least once, or inviting an email that is matched at first sign-in. Local password accounts are
-  not proposed (open question Q8).
+  least once, or inviting an email that is matched at first sign-in (its limits are #133). There are
+  **no local password accounts** (**decided**, Q8).
 
 ## 6. Rights
 
@@ -235,8 +242,8 @@ Project roles (a person's role is the highest of their own grant and their group
   database, on every request. The administrator role is not one of its inputs, so no code path can
   turn it into read access. Rights are never cached in tokens.
 - **An administrator who wants to read a project must add themselves as a member.** That is a
-  logged grant, visible to the project's owners in its member list and history (open question
-  Q9: is that enough, or must an owner approve?).
+  logged grant, visible to the project's owners in its member list and history. No approval is asked
+  (**decided**, Q9).
 - **To each their own entry** (**decided on 2026-12-26**, Q25): the share id is written in the file, so
   it proves nothing about who holds it. A shared meeting is an entry of the person who shared it, one
   per person and share id, updated, withdrawn and moved by them alone, or by a project owner once they
@@ -367,8 +374,8 @@ the table it reserves, `[company_ai]`; its own policies (transcripts allowed, sy
 - Append-only: the server has no code path that edits or deletes events, except the retention set
   by the operator. A hash chain over events (each event holds the hash of the previous one) makes
   later tampering visible.
-- Readable by administrators, and by project owners for their project (open question Q15, which
-  also covers IP addresses and retention).
+- **Decided** (Q15): readable by administrators, and by project owners for their project; **no IP
+  address** in it; kept **one year** by default, a length the operator can change.
 - **A role that comes from a group leaves a trace in the project it opens** (#90). When a sign-in or
   provisioning adds a person to a group that holds a role, each project concerned gets an event: the
   person, the role, the group and where the change came from. Its owners see it as they see a
@@ -401,14 +408,12 @@ last in the order of work.
 ## 11. Web interface
 
 **Decided**: the employee web view reuses the app's Svelte interface, which already runs on an
-HTTP backend, to read, search and ask, never to record; the administrator view is new. How the
-server reuses the interface from the other repository is **not decided** (open question Q2).
+HTTP backend, to read, search and ask, never to record; the administrator view is new.
 
-**Input from the review discussion (2026-12-12)**: the server's views are **not the same screens as
-the app's**. They are designed for the server (shared projects, people, rights), and they are a
-polished, modern interface in their own right, not a stripped-down copy of the app. What is reused
-from the app is its design language and its building blocks, not its screens (open question Q2
-asks the maintainer to confirm this reading of "reuses the app's interface").
+**Decided** (Q2, D-031 of the app repository): the server's views are **not the same screens as the
+app's**. They are designed for the server (shared projects, people, rights), and they are a polished,
+modern interface in their own right, not a stripped-down copy of the app. What is reused from the app
+is its design language and its building blocks, not its screens.
 
 **Proposal**:
 
@@ -422,8 +427,8 @@ asks the maintainer to confirm this reading of "reuses the app's interface").
 - **Reused from the app** (MIT, with its notice): the theme tokens and styles, the icons, the
   Markdown renderer and its sanitizer, the way of handling both languages (French source, English
   translation), and the accessibility checks (contrast, keyboard, announcements). How they are
-  shared, a small package published from the app repository or a copy kept in sync here, is part of
-  open question Q2.
+  shared, a small package published from the app repository (proposed) or a copy kept in sync here, is
+  settled before the web application (#58).
 - **Never reused**: the app's HTTP backend (`khairan serve`) and its API, which are internal to the
   app. The web application talks to the server's own API (section 7, plus read endpoints for
   search and questions), under a session cookie.
@@ -438,7 +443,7 @@ asks the maintainer to confirm this reading of "reuses the app's interface").
 
 ## 12. Packaging and code reuse
 
-How the server is packaged is **not decided** (open question Q1). The options:
+**Decided** (Q1): **A and B from the same binary** for the first version, C only if a company asks.
 
 | Option | For | Against |
 |---|---|---|
@@ -446,9 +451,9 @@ How the server is packaged is **not decided** (open question Q1). The options:
 | B. A container image built from that binary, with a Compose example | What most companies' infrastructure expects; same binary as A | An image registry to publish to; base image to maintain (or none: a scratch image) |
 | C. A Helm chart on top of B | Kubernetes shops | Needs several instances to be worth it, so PostgreSQL (Q7); more to maintain |
 
-Proposal: **A and B from the same binary** for the first version, C only if asked.
+Where the images are published is settled with the first release (#55).
 
-### Stack (Proposal)
+### Stack (decided, Q6)
 
 Two aims decide it: **as secure as possible, and as few resources as possible**.
 
@@ -477,7 +482,7 @@ Trade-offs, stated plainly:
   alternative, pages rendered by the server with almost no JavaScript, has no such chain but cannot
   reuse the app's components and gives a plainer interface.
 - **SQLite is C code**, the one part that is not memory-safe: among the most tested libraries there
-  are, and an accepted risk. It also means a single server instance (open question Q7).
+  are, and an accepted risk. It also means a single server instance (Q7).
 
 Not retained: Node.js or TypeScript on the server (a heavier runtime, and the most exposed supply
 chain at run time), Java or .NET (too heavy for a service this size), PostgreSQL by default (one
@@ -501,12 +506,12 @@ The server never calls the project (G9), so nothing can tell an administrator th
 The server reuses the app's MIT code that
 reads and checks `.khairan` files (`khairan-core`, `inbound/` and `share/`), so the server and the app
 cannot disagree on what a valid file is. The app's crate APIs are internal, though, so the server
-must not depend on them as they are. Two ways (open question Q5):
+must not depend on them as they are.
 
-- **a small stable crate in the app repository** (`khairan-format`, MIT) that reads and writes `.khairan`
-  files, used by both the app and the server; the app keeps depending on nothing of the server;
-- **or a vendored copy** of those modules here, with their MIT notice, checked against the app's
-  `.khairan` fixtures in CI.
+**Decided** (Q5, D-031 of the app repository): **a small stable crate in the app repository**
+(`khairan-format`, MIT) reads and writes `.khairan` files, and both the app and the server use it. The app
+keeps depending on nothing of the server. A copy of those modules here was not retained: two copies end
+up disagreeing.
 
 ## Threat model
 
@@ -599,6 +604,12 @@ meeting of their own (D-029 of the app repository).
 
 **Decided** order; the steps inside each phase are a Proposal, each a small pull request.
 
+**The first slice** (**decided**, #88) comes before the rest of phase 1, and is tried end to end with a
+real build of the app: sign in, one project, share one meeting, receive it on a second computer, remove
+the person and see their copy deleted. It holds the guarantees it goes through (G1 to G4, G6 to G9),
+with their tests. What it leaves for later: groups, moving a meeting, linking recordings, team
+settings, the web application.
+
 1. **Server, sign-in, projects and roles, sharing, sync.** Contract of the API in the app
    repository (done); skeleton (configuration, storage, health check, no outbound call); OIDC sign-in and
    devices; projects and grants; upload with all checks and their tests; sync manifest; audit log;
@@ -616,41 +627,38 @@ For the maintainer. Each answer will be recorded here before the part it touches
 
 **Not decided by D-009**
 
-1. **Packaging**: one static binary and a container image (proposed), or something else? Which
-   platforms (Linux x86-64 and arm64 proposed)? Where are images published?
-2. **Reusing the interface**: D-009 says the employee web view "reuses the app's interface". The
-   review discussion of 2026-12-12 reads it as: the server has **its own screens**, in its own web
-   application, and reuses the app's design language and building blocks (section 11). Is that
-   reading confirmed, and should the app's decision log say so? And how are those building blocks
-   shared: a small package published from the app repository (proposed), or a copy kept in sync
-   here?
+1. **Packaging**: **answered on 2026-12-27**: one static binary for Linux (x86-64 and arm64), and a container
+   image made from it. Where images are published is still to say, before the first release.
+2. **Reusing the interface**: **answered on 2026-12-27**: the server has **its own screens**, in its own web
+   application, with the app's style (section 11, D-031 of the app repository). How the building blocks
+   are shared is still to say, before the web application: a small package published from the app
+   repository (proposed), or a copy kept in sync here?
 
 **Licence and contributions**
 
 3. **Licensor and `Required Notice`**: PolyForm Shield names "the licensor", whose products the
    noncompete protects. Who is it: a company, a person, "The Sténo contributors" as in the app's MIT
    licence (not a legal entity)? `LICENSE` holds the exact text only; a `Required Notice:` line
-   (and, if wanted, a `Licensor Line of Business:` line) is added once this is answered.
-4. **Outside contributions**: under PolyForm Shield, the licensor needs the right to publish
-   contributions under the same terms. A contributor licence agreement, a Developer Certificate of
-   Origin with an inbound licence statement, or no outside contributions at first?
-5. **Reusing the app's code**: a small stable `khairan-format` crate in the app repository
-   (proposed), or a vendored copy here?
+   (and, if wanted, a `Licensor Line of Business:` line) is added once this is answered. Needed before
+   the first release, not before the code.
+4. **Outside contributions**: **answered on 2026-12-27**: none at first. Under PolyForm Shield, the licensor
+   needs the right to publish a contribution under the same terms; how to give it is a question for the
+   day contributions open.
+5. **Reusing the app's code**: **answered on 2026-12-27**: a small stable `khairan-format` crate in the app
+   repository (section 12).
 
 **Architecture**
 
-6. **Stack**: Rust, `axum`, embedded SQLite, and a Svelte web application built to static files
-   (proposed, section 12)? In particular, is a JavaScript build chain in this repository accepted
-   for the sake of the interface?
-7. **Database**: SQLite in a data directory (proposed), with PostgreSQL only when a company needs
-   several instances? Is high availability a goal of the first version?
-8. **Without an identity provider**: is OIDC-only acceptable for small teams (they can use the
-   accounts they already have), or are local password accounts wanted?
+6. **Stack**: **answered on 2026-12-27**: Rust, `axum`, embedded SQLite, and a Svelte web application built to
+   static files (section 12), with the JavaScript build chain that it brings.
+7. **Database**: **answered on 2026-12-27**: SQLite in a data directory. High availability is not a goal of the
+   first version.
+8. **Without an identity provider**: **answered on 2026-12-27**: OIDC only, no password account.
 
 **Rights and content**
 
-9. **Administrator joining a project**: allowed, logged and shown to the owners (proposed), or only
-   with an owner's approval?
+9. **Administrator joining a project**: **answered on 2026-12-27**: allowed, logged and shown to the project's
+   owners. No approval is asked.
 10. **Creating projects**: **answered on 2026-12-26**: the company chooses between every member,
     the members of some groups and administrators only. The default is every member.
 11. **Same meeting**: link automatically above an overlap of half the shorter meeting, suggest
@@ -662,8 +670,8 @@ For the maintainer. Each answer will be recorded here before the part it touches
 14. **Transcripts forbidden after the fact**: when an administrator forbids transcripts, does the
     server rewrite the stored files without their transcripts (proposed), or stop serving them
     until they are shared again?
-15. **Audit log**: readable by administrators and by owners for their project (proposed)? Does it
-    keep IP addresses (personal data), and for how long by default?
+15. **Audit log**: **answered on 2026-12-27**: readable by administrators, and by owners for their project. No
+    IP address. Kept one year by default.
 16. **Password-protected files**: **answered on 2026-12-26**: the server refuses them, since it cannot
     check them.
 17. **Versions**: **answered on 2026-12-26**: only the current version of a meeting is kept. An update
