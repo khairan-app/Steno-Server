@@ -279,6 +279,8 @@ test('the keyboard reaches everything, and a page change takes the focus', async
   await page.keyboard.press('Enter');
   await expect(heading(page)).toBeFocused();
   await expect(page).toHaveTitle('Mon compte · Orbis');
+  // The list comes after the heading: Tab would go round a page without it.
+  await expect(page.getByRole('button', { name: 'Déconnecter Khairan (macOS)' })).toBeVisible();
   await press('Déconnecter Khairan (macOS)');
   await page.keyboard.press('Enter');
   await expect(page.getByRole('dialog').getByRole('button', { name: 'Annuler' })).toBeFocused();
