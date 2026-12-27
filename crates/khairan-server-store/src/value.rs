@@ -133,6 +133,16 @@ impl FileHash {
     pub fn of(bytes: &[u8]) -> Self {
         Self(Sha256::digest(bytes).into())
     }
+
+    /// For bytes hashed a piece at a time.
+    pub(crate) fn from_digest(digest: [u8; 32]) -> Self {
+        Self(digest)
+    }
+
+    /// The name the server gives a file, read back.
+    pub(crate) fn parse(text: &str) -> Option<Self> {
+        unhex(text).map(Self)
+    }
 }
 
 impl fmt::Display for FileHash {

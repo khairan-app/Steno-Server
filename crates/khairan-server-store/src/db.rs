@@ -8,13 +8,17 @@ use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 use crate::Error;
 use crate::value::Id;
 
-const MIGRATIONS: &[&str] = &[include_str!("migrations/0001_first_slice.sql")];
+pub(crate) const MIGRATIONS: &[&str] = &[include_str!("migrations/0001_first_slice.sql")];
 
 /// The version the database is at. Read before anything is changed: a database of a newer version
 /// is left as it is.
 pub(crate) fn version(db: &Connection) -> Result<usize, Error> {
+    version_among(db, MIGRATIONS.len())
+}
+
+fn version_among(db: &Connection, known: usize) -> Result<usize, Error> {
     let version: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-    usize::try_from(version).ok().filter(|v| *v <= MIGRATIONS.len()).ok_or(Error::NewerDatabase)
+    usize::try_from(version).ok().filter(|v| *v <= known).ok_or(Error::NewerDatabase)
 }
 
 pub(crate) fn connect(path: &Path) -> Result<Connection, Error> {
@@ -53,13 +57,18 @@ pub(crate) fn harden(db: &Connection) -> Result<(), Error> {
 
 /// Applies what is missing, all or nothing.
 pub(crate) fn migrate(db: &mut Connection) -> Result<(), Error> {
-    migrate_to(db, MIGRATIONS.len())
+    apply(db, MIGRATIONS)
 }
 
-fn migrate_to(db: &mut Connection, target: usize) -> Result<(), Error> {
+/// Where the database is among `migrations`: the ones of this code, unless a test gives others.
+pub(crate) fn version_in(db: &Connection, migrations: &[&str]) -> Result<usize, Error> {
+    version_among(db, migrations.len())
+}
+
+pub(crate) fn apply(db: &mut Connection, migrations: &[&str]) -> Result<(), Error> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let from = version(&tx)?;
-    for (number, sql) in (1..).zip(MIGRATIONS).take(target).skip(from) {
+    let from = version_in(&tx, migrations)?;
+    for (number, sql) in (1..).zip(migrations).skip(from) {
         tx.execute_batch(sql)?;
         if number == 1 {
             tx.execute("INSERT INTO server (one, server_id) VALUES (1, ?1)", [Id::random()?])?;
@@ -80,7 +89,7 @@ mod tests {
     fn a_database_of_each_earlier_version_is_brought_up_to_date() {
         for earlier in 1..=MIGRATIONS.len() {
             let mut db = Connection::open_in_memory().unwrap();
-            migrate_to(&mut db, earlier).unwrap();
+            apply(&mut db, &MIGRATIONS[..earlier]).unwrap();
             let id = Id::random().unwrap();
             db.execute("INSERT INTO person (id, issuer, subject, name) VALUES (?1, 'https://id.orbis.example', 'ada', 'Ada')", [id])
                 .unwrap();

@@ -69,6 +69,8 @@ pub(crate) enum Action {
     MeetingWithdrawn,
     FileFetched,
     EventsDeleted,
+    /// The data directory was filled from a backup.
+    Restored,
 }
 
 impl Action {
@@ -93,6 +95,7 @@ impl Action {
             Self::MeetingWithdrawn => "meeting_withdrawn",
             Self::FileFetched => "file_fetched",
             Self::EventsDeleted => "events_deleted",
+            Self::Restored => "restored",
         }
     }
 }
@@ -115,6 +118,8 @@ pub(crate) struct Record {
     pub(crate) target_device: Option<Id>,
     pub(crate) role: Option<Role>,
     pub(crate) deleted_up_to: Option<i64>,
+    /// When the backup that was restored had been made.
+    pub(crate) backup_at: Option<Time>,
 }
 
 impl Record {
@@ -132,6 +137,7 @@ impl Record {
             target_device: None,
             role: None,
             deleted_up_to: None,
+            backup_at: None,
         }
     }
 
@@ -141,7 +147,7 @@ impl Record {
 }
 
 /// The columns that are hashed, in the order of the table. A new one goes at the end.
-const COLUMNS: [&str; 14] = [
+const COLUMNS: [&str; 15] = [
     "seq",
     "at",
     "actor",
@@ -156,6 +162,7 @@ const COLUMNS: [&str; 14] = [
     "target_device",
     "role",
     "deleted_up_to",
+    "backup_at",
 ];
 
 fn select(filter: &str) -> String {
@@ -211,6 +218,7 @@ pub(crate) fn append(db: &Connection, now: Time, record: &Record) -> Result<(), 
         id(record.target_device),
         record.role.map_or(Value::Null, |role| Value::Text(role.name().into())),
         record.deleted_up_to.map_or(Value::Null, Value::Integer),
+        record.backup_at.map_or(Value::Null, |at| Value::Integer(at.millis())),
     ];
     let hash = chain(&prev, &values);
     values.extend([Value::Blob(prev), Value::Blob(hash.clone())]);
@@ -276,7 +284,8 @@ fn reader(database: &Path) -> Result<Connection, Error> {
 pub(crate) fn export(database: &Path, out: &mut impl Write) -> Result<u64, Error> {
     let db = reader(database)?;
     let mut statement = db.prepare(&select(""))?;
-    let names: Vec<String> = statement.column_names().map(|n| if n == "at" { "at_ms".into() } else { n.into() }).collect();
+    let names: Vec<String> =
+        statement.column_names().map(|n| if n == "at" || n == "backup_at" { format!("{n}_ms") } else { n.into() }).collect();
     let mut rows = statement.query([])?;
     let mut events = 0;
     while let Some(row) = rows.next()? {

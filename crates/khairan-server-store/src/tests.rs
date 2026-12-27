@@ -1,0 +1,174 @@
+//! What needs the inside of the crate to be provoked: a full disk, a full database, and an update
+//! to a version of the schema that does not exist.
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::time::{Duration, SystemTime};
+
+use rusqlite::{Connection, ErrorCode};
+
+use super::*;
+
+/// A folder of the test's own, removed when the test ends.
+struct Root(PathBuf);
+
+impl Drop for Root {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+struct Server {
+    root: Root,
+    store: Store,
+    ada: Actor,
+    project: Id,
+}
+
+impl Server {
+    fn new() -> Self {
+        let root = std::env::temp_dir().join(format!("khairan-store-unit-{}", Id::random().unwrap()));
+        fs::create_dir(&root).unwrap();
+        let store = Store::open(&root.join("data")).unwrap();
+        let who = SignIn {
+            issuer: "https://id.orbis.example",
+            subject: "ada",
+            name: "Ada",
+            email: None,
+            device_name: "Khairan",
+            administrator_by_group: None,
+        };
+        let (_, tokens) = store.sign_in(Time::now(), &who, Duration::from_secs(3600)).unwrap();
+        let ada = store.authenticate(Time::now(), &tokens.access_token).unwrap();
+        let project = store.transaction(Time::now(), |tx| Ok(tx.create_project(&ada, "Tamarin API")?.project())).unwrap();
+        Self { root: Root(root), store, ada, project }
+    }
+
+    fn share(&self, share_id: Id, exported_at: i64, text: &str) -> Result<Shared, Error> {
+        let facts =
+            MeetingFacts { share_id, exported_at: Time::from_millis(exported_at), transcript: false, started_at: None, ended_at: None };
+        let file = CheckedMeeting::for_tests(facts, text.as_bytes().to_vec());
+        self.store.transaction(Time::now(), |tx| tx.authorize(&self.ada, self.project, Right::Contribute)?.share(&file))
+    }
+
+    fn files(&self) -> Vec<String> {
+        fs::read_dir(self.root.0.join("data").join("files")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect()
+    }
+
+    fn count(&self, sql: &str) -> i64 {
+        self.store.db.lock().unwrap().query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+
+    /// The most pages the database may hold: the size it has is the closest to a full disk.
+    fn limit_pages(&self, pages: i64) {
+        self.store.db.lock().unwrap().query_row(&format!("PRAGMA max_page_count = {pages}"), [], |_| Ok(())).unwrap();
+    }
+}
+
+#[test]
+fn short_of_space_sharing_is_refused_and_reading_goes_on() {
+    let mut server = Server::new();
+    let share_id = Id::random().unwrap();
+    let entry = server.share(share_id, 1, "made-up minutes").unwrap().id;
+    let before = server.files();
+    server.store.reserve = u64::MAX;
+
+    assert!(matches!(server.share(Id::random().unwrap(), 1, "one more"), Err(Error::NoRoom)));
+    assert!(matches!(server.share(share_id, 2, "a newer one"), Err(Error::NoRoom)));
+    assert_eq!(server.files(), before);
+    assert_eq!(server.count("SELECT count(*) FROM shared_meeting"), 1);
+
+    // What writes no file goes on, and so do the reads and their events.
+    server.share(share_id, 1, "made-up minutes").unwrap();
+    server.store.read_meeting_file(Time::now(), &server.ada, entry).unwrap();
+    assert_eq!(server.count("SELECT count(*) FROM audit_event WHERE action = 'file_fetched'"), 1);
+    server.store.transaction(Time::now(), |tx| tx.authorize(&server.ada, server.project, Right::Read)?.withdraw(entry)).unwrap();
+}
+
+#[test]
+fn what_cannot_be_logged_is_not_read_and_a_write_that_fails_leaves_nothing() {
+    let server = Server::new();
+    let entry = server.share(Id::random().unwrap(), 1, "made-up minutes").unwrap().id;
+    server.limit_pages(server.count("PRAGMA page_count"));
+
+    let full = |error: &Error| matches!(error, Error::Database(e) if e.sqlite_error_code() == Some(ErrorCode::DiskFull));
+    let mut read = 0;
+    let error = loop {
+        match server.store.read_meeting_file(Time::now(), &server.ada, entry) {
+            Ok(_) => read += 1,
+            Err(error) => break error,
+        }
+        assert!(read < 1000, "the database never filled");
+    };
+    assert!(full(&error), "{error:?}");
+    assert!(full(&server.store.read_meeting_file(Time::now(), &server.ada, entry).unwrap_err()));
+    assert_eq!(server.count("SELECT count(*) FROM audit_event WHERE action = 'file_fetched'"), read);
+    assert!(matches!(server.store.verify_audit().unwrap(), Verification::Intact { .. }));
+
+    let before = server.files();
+    assert!(full(&server.share(Id::random().unwrap(), 1, "one more").unwrap_err()));
+    assert_eq!(server.files(), before);
+    assert_eq!(server.count("SELECT count(*) FROM shared_meeting"), 1);
+
+    server.limit_pages(1_000_000);
+    server.store.read_meeting_file(Time::now(), &server.ada, entry).unwrap();
+}
+
+/// A next version of the schema, made up: the tests give it, the binary does not hold it.
+const NEXT: &str = "ALTER TABLE project ADD COLUMN made_up TEXT;";
+
+fn next() -> Vec<&'static str> {
+    db::MIGRATIONS.iter().copied().chain([NEXT]).collect()
+}
+
+#[test]
+fn before_an_update_the_database_is_copied_and_the_copy_does_not_last() {
+    let server = Server::new();
+    let data = server.root.0.join("data");
+    let copy = data.join("server.db.before-update");
+    assert_eq!(server.store.updated_from_copy(), None);
+    let Server { root: _root, store, .. } = server;
+    drop(store);
+    assert!(!copy.exists());
+
+    let store = Store::open_with(&data, &next()).unwrap();
+
+    assert_eq!(store.updated_from_copy(), Some(copy.as_path()));
+    let kept = Connection::open(&copy).unwrap();
+    let count = |sql: &str| kept.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+    assert_eq!(count("PRAGMA user_version"), i64::try_from(db::MIGRATIONS.len()).unwrap());
+    assert_eq!(count("SELECT count(*) FROM project"), 1);
+    assert_eq!(count("SELECT count(*) FROM token"), 0);
+    drop(kept);
+    assert_eq!(fs::metadata(&copy).unwrap().permissions().mode() & 0o777, 0o600);
+
+    // It stays thirty days: what was withdrawn since must not stay in it for ever.
+    let day = Duration::from_secs(24 * 3600);
+    fs::write(data.join("server.db.before-update.partial"), "cut by a crash").unwrap();
+    assert!(!store.drop_old_update_copy(SystemTime::now() + day * 29).unwrap());
+    assert!(!data.join("server.db.before-update.partial").exists());
+    assert!(copy.exists());
+    assert!(store.drop_old_update_copy(SystemTime::now() + day * 31).unwrap());
+    assert!(!copy.exists());
+    assert!(!store.drop_old_update_copy(SystemTime::now() + day * 31).unwrap());
+}
+
+#[test]
+fn an_update_cut_halfway_leaves_the_previous_schema() {
+    let server = Server::new();
+    let data = server.root.0.join("data");
+    let Server { root: _root, store, .. } = server;
+    drop(store);
+    let mut broken: Vec<&str> = db::MIGRATIONS.to_vec();
+    broken.push("ALTER TABLE project ADD COLUMN made_up TEXT; INSERT INTO nowhere VALUES (1);");
+
+    for _ in 0..2 {
+        assert!(matches!(Store::open_with(&data, &broken), Err(Error::Database(_))));
+        let db = Connection::open(data.join("server.db")).unwrap();
+        assert!(db.prepare("SELECT made_up FROM project").is_err());
+        drop(db);
+        assert!(data.join("server.db.before-update").exists());
+    }
+    Store::open(&data).unwrap();
+}

@@ -146,7 +146,8 @@ the company's reverse proxy or by the server itself.
 - **Database engine** (**decided**, Q7): SQLite (WAL mode) in a single data directory, next to the files. A share
   is a button press, a sync is a read every 30 minutes per person, so one SQLite
   file serves thousands of people, and a small company backs up one directory. Every content read
-  writes its audit event, so writes are small and short rather than rare. All access to the data goes
+  writes its audit event, so writes are frequent, small and short, not rare: see
+  [Audit writes under load](#audit-writes-under-load). All access to the data goes
   through one crate, which is where PostgreSQL would be added if a company needed several server
   instances.
   High availability is not a goal of the first version: one server, no automatic standby.
@@ -155,8 +156,7 @@ the company's reverse proxy or by the server itself.
 - **Deletion**: a withdrawn meeting, a deleted project or a person's data removed on request
   deletes the files and the index entries at once; the audit log keeps ids, not content. A closed
   account keeps its id and those of its devices (section 7; open question Q26).
-- **Backups**: a restored backup keeps the `server_id`. What was shared after the backup is no longer
-  listed, so the apps delete their copies of it; the operator documentation says so.
+- **Backups**: made and restored by the server itself, see below.
 
 ### The data directory
 
@@ -168,7 +168,8 @@ holds it at a time, through a lock on `lock`.
   by a newer version is refused and left as it is. Ids are random UUIDs, times are milliseconds
   since 1970 in UTC.
 - `token.key`: signs the refresh tokens (section 7). **It is backed up with the database**: the server
-  refuses a database that lost it, and a new key would stop closed accounts from being told apart.
+  refuses a database that lost it, and a new key would stop closed accounts from being told apart. It
+  signs nobody in: a refresh token is accepted only when its hash is the one the database holds.
 - `files/`: the shared files, each named by its SHA-256. A file is written beside, flushed and
   renamed before the database names it, and removed after the database stopped naming it, so a crash
   can only leave an unused file. Those are removed at start. Files without any database are refused,
@@ -180,10 +181,106 @@ recordings, policies, team settings and the search index, with the titles it nee
 later migration.
 
 **Beside a running server**, the operator's commands use a narrow handle: it takes no lock, asks for
-exactly this version of the schema, creates, migrates and sweeps nothing, and gives no content. Its
-one write, the first administrator and its audit event, is one SQLite transaction, serialised with
-the server's, so the chain keeps one head. It tries often for the write lock: a busy server leaves
-only short moments between two commits.
+exactly this version of the schema, migrates and sweeps nothing, and creates nothing in the data
+directory. Content leaves through it in one way, a backup. Its one write to the database, the first
+administrator and its audit event, is one SQLite transaction, serialised with the server's, so the
+chain keeps one head. It tries often for the write lock: a busy server leaves only short moments
+between two commits.
+
+### Backup, restore and check
+
+**`khairan-server backup <new folder>`**, beside a running server or not. The folder must not exist;
+it is made for its owner alone, and cannot be inside the data directory. It holds:
+
+- `server.db`, a snapshot that SQLite makes itself (`VACUUM INTO`), never a copy of the file;
+- `files/`, the files the snapshot names, each checked against its hash while it is copied. A meeting
+  withdrawn since the snapshot leaves the copy, once the live database says so; one updated since is
+  copied as it is now. A file that is missing while its entry still names it, or that does not match
+  its hash, fails the backup;
+- `token.key`;
+- `complete`, written last, with the time of the backup. A folder without it, left by a crash or a
+  full disk, is not a backup: `restore` and `check` refuse it. A command that fails removes it.
+
+No lock is held while it lasts. **It holds no token nor the hash of one**: the `token` table is
+emptied, its bytes overwritten, and every device is marked signed out. The devices themselves stay,
+so that the old token of a closed account is still answered as one. The provider's client secret is
+not in the data directory. A test fails for a new table until it is said to be kept or emptied.
+
+**What a stolen backup gives**: every shared meeting, the names and addresses of the people, who may
+read what and the audit log; and, with `token.key`, the power to forge a refresh token that signs a
+device listed in it out of the live server, or that is answered that an account is closed. Never to
+sign in. The operator treats a backup as the data directory itself (encrypted storage, few readers).
+After a theft: treat those meetings as disclosed, and tell whoever has to be told. The key calls for
+nothing more: a device signed out that way shows in the audit log as `token_reused`, and its person
+signs in again. There is no command that replaces the key, since a new one would stop the closed
+account answer for every token already issued.
+
+**`khairan-server restore <folder>`**, with no server running, into a data directory that holds
+nothing. Before anything is written: the backup is finished, its schema is no newer than the binary,
+every file matches its hash, the key is there and the audit chain holds. What it writes is taken whole
+or not at all: the database comes last, and a data directory where a restore was cut is refused at
+start. Then every device is signed out, and the audit log gets `restored` with the time of the backup
+(G7). The `server_id` stays.
+
+**What a restore brings back**, printed by the command: this is the server as it was at the backup.
+People removed from a project since then can read it again, accounts closed since then are open
+again, and meetings withdrawn since then are back (G8): the owners have to look. The audit events
+written since the backup are gone, unless they were exported.
+
+What a person sees after it (contract, sync):
+
+| Since the backup | On their computer |
+|---|---|
+| Nothing changed | The app is signed out and asks to sign in; nothing is deleted, and the copies go on being updated |
+| A meeting was shared | Not listed any more: their copy is **deleted** at the next sync, after they sign in again. Who shared it shares it again, as a new entry |
+| A meeting was updated | The earlier version is listed again, and the app fetches it |
+| A meeting was withdrawn, or they unsubscribed or were removed | It is listed again and fetched again |
+| Their account was closed before the backup | The app is still told it is closed, and deletes its copies |
+| Their account was closed since | The account is open again until it is closed again |
+| They signed in for the first time since | The server does not know them: a new person, with another `person_id`, so the app deletes nothing and the old copies stay |
+
+**`khairan-server check`**, on the data directory, beside a running server or not, or on a backup
+folder: rows against files and hashes, files that nothing references, the database's own integrity,
+the key and the audit chain. One line per damage, by id or number, never a title or a name; exit code
+1. It changes nothing.
+
+### Updates
+
+Before `serve` brings the schema to a newer version, it copies the database, signed out like a backup,
+to `server.db.before-update` in the data directory, over the copy of the update before, and says so.
+The copy takes the size of the database again; without the room the server does not start and nothing
+is changed. It holds what may be withdrawn later, so it is removed **30 days** after it was made. A
+migration cut halfway leaves the previous schema. Undoing an update is restoring the backup made before
+it: a newer database is refused by an older server and left as it is.
+
+### A disk that fills up
+
+Under **1 GiB** free, the server takes no new file: sharing is refused, reading, withdrawing and the
+audit log go on. It is a constant, not a key: a file is at most 32 MB and an event under 1 kB, so 1 GiB
+leaves a large company reading for weeks while the operator makes room. **If an audit event cannot be
+written, nothing is read** (G7), and a failed write leaves no temporary file and no half entry. The
+per-project and per-person quotas of #108 are not built.
+
+### Audit writes under load
+
+One connection, one durable write per content read: that is the rate of the disk. Measured by
+`crates/khairan-server-store/src/measure.rs` (by hand, release build) on a 14-core ARM laptop with an
+SSD, shared with other work, on macOS where a commit waits for the drive (`fullfsync`): 50 people
+reading from a project of 2,000 meetings while 5 of them ask for their manifest ten times a second. It
+times the store, without HTTP.
+
+| | |
+|---|---|
+| Reads a second | 128 to 200, so 8 to 13 minutes for the 100,000 reads of 50 first syncs |
+| A read, 99th percentile | 0.35 to 1.2 s (median 0.25 to 0.33 s), 98 % of it waiting for the write lock |
+| A manifest, 99th percentile | 0.35 to 1.1 s |
+
+The first measure found that it did not hold: Rust's `Mutex` let the thread that had just released the
+connection take it again, so that some reads waited 30 s and the median manifest 18 s. The store now
+serves calls in the order they come (`queue.rs`), and nothing waits for more than its turn. A sync of
+this size therefore ends, in minutes, without errors. **If that is too slow** (not measured on a Linux
+server), the proposal is to commit the events of the reads that are waiting together, one transaction
+for several events, each read still answered after its commit; the log itself would not change.
 
 ### Data model (Proposal)
 
@@ -510,7 +607,7 @@ the table it reserves, `[company_ai]`; its own policies (transcripts allowed, sy
 
 **Proposal**:
 
-- Events: sign-in and sign-out, device created or revoked; meeting shared, updated, moved, withdrawn, taken over by an owner; account closed;
+- Events: sign-in and sign-out, device created or revoked; meeting shared, updated, moved, withdrawn, taken over by an owner; account closed; data restored from a backup;
   file fetched by the app; meeting opened in the web view; MCP tool call returning content; AI
   question and the meetings it used; role granted or removed; role gained or lost through a group;
   policy and team settings changed;
@@ -649,7 +746,8 @@ interface is a web one, for browsers, with nothing to install).
 ### Configuration and HTTP service
 
 `khairan-server serve`, `check-config`, `admin list`, `admin bootstrap <person id>`, `audit verify`
-(exit code 1 when the chain does not hold) and `audit export` (JSON lines), each with
+(exit code 1 when the chain does not hold), `audit export` (JSON lines), `backup`, `restore` and
+`check` (section 4), each with
 `--config <file>`; run them as the server's user. `serve` opens the store before the port, and
 applies the audit log's retention at start and once a day. One TOML file, shown with
 its keys in [`khairan-server.example.toml`](khairan-server.example.toml). The client secret comes
@@ -760,6 +858,7 @@ Before any first release this section is reviewed again with the implemented cod
 | A removed employee | Keeps reading | Rights checked per request; sync lists nothing; devices revocable; SCIM deactivation. Residual: what they exported or copied before |
 | An administrator | Reads content through the administrator role | The role is not an input of the authorization function; the administrator view shows no content; self-granted membership is logged and visible to owners (Q9) |
 | An administrator or operator | Covers their tracks | Append-only audit log with a hash chain, exportable to the company's own log system. Residual: someone with root on the host can rewrite everything |
+| Whoever steals a backup | Reads all it holds, or signs in with what is in it | It holds no token nor the hash of one, so it signs nobody in; with its key, its devices can only be signed out. Residual: the meetings are read. Protecting backups is the operator's |
 | The operator (host, database, backups) | Reads all stored content | Out of scope: the company hosts its own data. Documented in `SECURITY.md`; disk encryption and backup protection are the operator's |
 | A contributor, or a forged client | Uploads audio, a confidential meeting, a transcript that was not ticked | Upload checks G1, G3, G4; a refused file is never stored |
 | A contributor, or a forged client | Uploads a malicious file (zip bomb, huge fields, path tricks, invalid UTF-8) | The app's bounded reader (sizes, entries, decompressed size, field limits); only listed entries read; entry names never used as paths; files stored by hash |

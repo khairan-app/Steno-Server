@@ -97,6 +97,7 @@ CREATE TABLE audit_event (
     target_device TEXT,
     role TEXT,
     deleted_up_to INTEGER,
+    backup_at INTEGER,
     prev BLOB NOT NULL,
     hash BLOB NOT NULL
 ) STRICT;

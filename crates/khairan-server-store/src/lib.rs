@@ -2,12 +2,18 @@
 //! who may read a project. It knows nothing of HTTP.
 
 mod audit;
+mod backup;
 mod db;
 mod error;
 mod files;
+#[cfg(test)]
+mod measure;
 mod meetings;
 mod operator;
+mod queue;
 mod rights;
+#[cfg(test)]
+mod tests;
 mod tokens;
 mod value;
 
@@ -17,10 +23,12 @@ use std::io;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
+use std::time::SystemTime;
 
 use rusqlite::{Connection, TransactionBehavior};
 
 pub use audit::{DEFAULT_RETENTION, Interface, Verification};
+pub use backup::{Damage, check_backup, restore};
 pub use error::Error;
 pub use meetings::{CheckedMeeting, MANIFEST_ENTRIES, MANIFEST_PROJECTS, Meeting, MeetingFacts, Project, Shared, Status};
 pub use operator::{Operator, Person};
@@ -30,22 +38,36 @@ pub use value::{FileHash, Id, Time};
 
 use files::Files;
 
+/// Under this much free space no file is taken, so that reads and their audit events go on. A
+/// shared file is at most 32 MB and an event under 1 kB: 1 GiB leaves a large company reading for
+/// weeks while the operator makes room, and holds the copy of the database an update makes.
+const RESERVE: u64 = 1024 * 1024 * 1024;
+
 /// The data directory of one server, held by one process. Every operation goes through one
 /// connection, one at a time: writes are small, and nothing can change between a check and what it
 /// allows.
 #[derive(Debug)]
 pub struct Store {
     db: Mutex<Connection>,
+    /// Who has the connection next.
+    queue: queue::Queue,
     database: PathBuf,
     files: Files,
     key: tokens::Key,
     server_id: Id,
+    /// [`RESERVE`], unless a test sets another.
+    reserve: u64,
+    update_copy: Option<PathBuf>,
     _lock: File,
 }
 
 impl Store {
     /// Opens the data directory, creating what is missing.
     pub fn open(dir: &Path) -> Result<Self, Error> {
+        Self::open_with(dir, db::MIGRATIONS)
+    }
+
+    fn open_with(dir: &Path, migrations: &[&str]) -> Result<Self, Error> {
         match DirBuilder::new().mode(0o700).create(dir) {
             Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e.into()),
             _ => {}
@@ -53,17 +75,14 @@ impl Store {
         if fs::metadata(dir)?.permissions().mode() & 0o077 != 0 {
             return Err(Error::UnsafeDirectory);
         }
-        let lock = private_file(&dir.join("lock"))?;
-        lock.try_lock().map_err(|e| match e {
-            fs::TryLockError::WouldBlock => Error::InUse,
-            fs::TryLockError::Error(e) => e.into(),
-        })?;
+        let lock = lock(dir)?;
+        refuse_half_restored(dir)?;
 
         let path = dir.join("server.db");
         // SQLite gives its log files the mode of the database: create it first.
         private_file(&path)?;
         let mut db = db::connect(&path)?;
-        let version = db::version(&db)?;
+        let version = db::version_in(&db, migrations)?;
         let files = Files::open(dir.join("files"))?;
         // A new database named no file yet: these belong to one that is gone. They are not swept.
         if version == 0 && !files.is_empty()? {
@@ -71,12 +90,24 @@ impl Store {
         }
         let key = tokens::Key::open(&dir.join("token.key"), version == 0)?;
         db::configure(&db)?;
-        db::migrate(&mut db)?;
+        let update_copy =
+            if version > 0 && version < migrations.len() { Some(backup::keep_before_update(&db, dir, Time::now())?) } else { None };
+        db::apply(&mut db, migrations)?;
         let server_id = db.query_row("SELECT server_id FROM server", [], |row| row.get(0))?;
 
         files.sweep(&Self::used_files(&db)?)?;
         File::open(dir)?.sync_all()?;
-        Ok(Self { db: Mutex::new(db), database: path, files, key, server_id, _lock: lock })
+        Ok(Self {
+            db: Mutex::new(db),
+            queue: queue::Queue::default(),
+            database: path,
+            files,
+            key,
+            server_id,
+            reserve: RESERVE,
+            update_copy,
+            _lock: lock,
+        })
     }
 
     /// Made with the database, and never changed: an emptied server has another one.
@@ -85,15 +116,38 @@ impl Store {
     }
 
     /// Looks without a transaction: nothing here takes the database's write lock. What is seen may
-    /// change the moment this returns, so a write looks again inside its transaction.
+    /// change the moment this returns, so a write looks again inside its transaction. It waits its
+    /// turn like a write: one connection serves both, and a flood of reads must not go first.
     fn read<T>(&self, work: impl FnOnce(&Connection) -> Result<T, Error>) -> Result<T, Error> {
+        let _turn = self.queue.wait();
         work(&self.db.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Where the database was copied before this opening updated its schema, if it did.
+    pub fn updated_from_copy(&self) -> Option<&Path> {
+        self.update_copy.as_deref()
+    }
+
+    /// Removes the copy made before an update once it is thirty days old.
+    pub fn drop_old_update_copy(&self, now: SystemTime) -> Result<bool, Error> {
+        match self.database.parent() {
+            Some(dir) => backup::drop_old_update_copy(dir, now),
+            None => Ok(false),
+        }
+    }
+
+    /// Refuses another file when it would eat into [`RESERVE`].
+    fn room_for(&self, bytes: usize) -> Result<(), Error> {
+        let disk = rustix::fs::statvfs(&self.files.0).map_err(io::Error::from)?;
+        let free = disk.f_bavail.saturating_mul(disk.f_frsize);
+        if free < self.reserve.saturating_add(bytes as u64) { Err(Error::NoRoom) } else { Ok(()) }
     }
 
     /// Runs `work` in one transaction: all of it is kept, or none. What `work` returns reaches the
     /// caller only once the commit is on disk. `work` must not call back into the store: there is
     /// one connection, and it would wait for itself.
     pub fn transaction<T>(&self, now: Time, work: impl FnOnce(&Tx<'_>) -> Result<T, Error>) -> Result<T, Error> {
+        let _turn = self.queue.wait();
         // A panic while the lock was held rolled its transaction back: the connection is sound.
         let mut db = self.db.lock().unwrap_or_else(PoisonError::into_inner);
         let inner = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -141,6 +195,20 @@ impl Tx<'_> {
     fn change<T>(&self, change: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
         change().inspect_err(|_| self.failed.set(true))
     }
+}
+
+/// Takes the data directory for this process, for as long as the file is kept.
+fn lock(dir: &Path) -> Result<File, Error> {
+    let lock = private_file(&dir.join("lock"))?;
+    lock.try_lock().map_err(|e| match e {
+        fs::TryLockError::WouldBlock => Error::InUse,
+        fs::TryLockError::Error(e) => e.into(),
+    })?;
+    Ok(lock)
+}
+
+fn refuse_half_restored(dir: &Path) -> Result<(), Error> {
+    if dir.join(backup::RESTORING).try_exists()? { Err(Error::HalfRestored) } else { Ok(()) }
 }
 
 fn private_file(path: &Path) -> Result<File, Error> {

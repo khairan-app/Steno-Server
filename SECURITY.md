@@ -77,9 +77,14 @@ and this section completed, before any first release. In short:
 
 The company that hosts the server is responsible for the host, its disk encryption and backups,
 TLS in front of the server or its certificate, the identity provider's configuration, who can write
-the configuration file, and applying updates. A backup holds the whole data directory, the token key
-included. Anyone
-with administrative access to the host or its database can read the stored meetings: the
+the configuration file, and applying updates.
+
+**A backup holds every shared meeting**, the names of the people and who may read what, and the key
+that signs the server's tokens; it holds no token nor the hash of one, so it signs nobody in. Protect
+it as the data directory itself (`docs/design.md`, section 4, says what a stolen one gives). Restoring
+one brings back the access and the meetings of its date: the project owners have to look.
+
+Anyone with administrative access to the host or its database can read the stored meetings: the
 "administrators have no access to content" guarantee is about the server's administrator role, not
 about the people who run the machine.
 

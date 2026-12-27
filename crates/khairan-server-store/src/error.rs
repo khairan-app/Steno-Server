@@ -28,6 +28,20 @@ pub enum Error {
     NoDatabase,
     /// The database is of an earlier version: the server brings it up to date when it starts.
     OlderDatabase,
+    /// Too little free space to take another file. Reading goes on.
+    NoRoom,
+    /// There is something at the place a backup was to be written.
+    Exists,
+    /// A backup inside the directory it copies would be swept away, or copy itself.
+    InsideDataDirectory,
+    /// Not a folder a backup was finished in.
+    NotABackup,
+    /// A restore only fills a directory that holds nothing.
+    NotEmpty,
+    /// A restore was cut before its end.
+    HalfRestored,
+    /// What a data directory or a backup holds is not what it should be.
+    Damaged(Vec<crate::Damage>),
     /// The token key beside the database is missing or damaged.
     MissingKey,
     /// What is stored does not hold together.
@@ -55,6 +69,16 @@ impl std::fmt::Display for Error {
             Self::NoDatabase => "there is no database: start the server once first",
             Self::OlderDatabase => "the database is of an earlier version: start this server once first",
             Self::MissingKey => "the token key is missing or damaged",
+            Self::NoRoom => "not enough free space to take another file",
+            Self::Exists => "there is already something there",
+            Self::InsideDataDirectory => "a backup cannot be written inside the data directory",
+            Self::NotABackup => "not a finished backup: there is no usable `complete` file",
+            Self::NotEmpty => "the data directory is not empty",
+            Self::HalfRestored => "a restore did not finish here: empty the data directory and restore again",
+            Self::Damaged(damage) => {
+                let first = damage.first().map_or_else(String::new, ToString::to_string);
+                return write!(f, "damage found ({}), the first: {first}", damage.len());
+            }
             Self::Corrupt(what) => return write!(f, "stored data is damaged: {what}"),
             Self::Database(e) => return write!(f, "database: {e}"),
             Self::Io(e) => return write!(f, "storage: {e}"),
