@@ -1,0 +1,269 @@
+//! What the app asks with a token, against the real service on a loopback port.
+#![cfg(test)]
+
+mod common;
+
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use common::Folder;
+use khairan_server::api::app;
+use khairan_server::config::Policy;
+use khairan_server::data::Data;
+use khairan_server::http::{Info, Limits, Log, serve};
+use khairan_server_store::{Actor, CheckedMeeting, Id, MeetingFacts, Operator, Right, Role, SignIn, Store, Time, Tokens, Verification};
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::{TcpListener, TcpStream};
+
+struct Person {
+    actor: Actor,
+    tokens: Tokens,
+}
+
+impl Person {
+    fn token(&self) -> &str {
+        &self.tokens.access_token
+    }
+
+    fn id(&self) -> String {
+        self.actor.person.to_string()
+    }
+}
+
+/// A signs in on one more computer.
+fn sign_in(store: &Store, subject: &str) -> Person {
+    let name = format!("{subject} Orbis");
+    let who = SignIn { issuer: "https://login.orbis.example", subject, name: &name, email: None, device_name: "Khairan (Linux)" };
+    let (_, tokens) = store.sign_in(Time::now(), &who, Duration::from_secs(3600)).unwrap();
+    let actor = store.authenticate(Time::now(), &tokens.access_token).unwrap();
+    Person { actor, tokens }
+}
+
+/// Ada owns a project; Bob contributes to it, Cleo reads it, Dan is nobody to it, and Zoe
+/// administers the server without being a member. Bob shared one meeting.
+struct World {
+    address: SocketAddr,
+    data: Data,
+    lines: Arc<Mutex<Vec<String>>>,
+    project: Id,
+    entry: Id,
+    etag: String,
+    ada: Person,
+    bob: Person,
+    cleo: Person,
+    dan: Person,
+    zoe: Person,
+    folder: Folder,
+}
+
+const MINUTES: &[u8] = b"made-up minutes of the made-up company";
+
+impl World {
+    async fn new() -> Self {
+        let folder = Folder::new();
+        let dir = folder.0.join("data");
+        let store = Store::open(&dir).unwrap();
+        let [ada, bob, cleo, dan, zoe] = ["ada", "bob", "cleo", "dan", "zoe"].map(|name| sign_in(&store, name));
+        Operator::open(&dir).unwrap().bootstrap_administrator(Time::now(), zoe.actor.person).unwrap();
+        let (project, shared) = store
+            .transaction(Time::now(), |tx| {
+                let project = tx.create_project(&ada.actor, "Tamarin API")?.project();
+                tx.authorize(&ada.actor, project, Right::Manage)?.grant(bob.actor.person, Role::Contributor)?;
+                tx.authorize(&ada.actor, project, Right::Manage)?.grant(cleo.actor.person, Role::Reader)?;
+                let facts = MeetingFacts {
+                    share_id: Id::random()?,
+                    exported_at: Time::from_millis(1_797_000_000_000),
+                    transcript: false,
+                    started_at: None,
+                    ended_at: None,
+                };
+                let shared =
+                    tx.authorize(&bob.actor, project, Right::Contribute)?.share(&CheckedMeeting::for_tests(facts, MINUTES.to_vec()))?;
+                Ok((project, shared))
+            })
+            .unwrap();
+
+        let info = Info {
+            server_id: store.server_id().to_string(),
+            name: "Orbis".to_owned(),
+            public_url: "https://khairan.orbis.example".to_owned(),
+            policy: Policy { transcripts_allowed: true, min_sync_interval_s: 3600, max_file_bytes: 33_554_432 },
+        };
+        let data = Data::new(store);
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let sink = lines.clone();
+        let log: Log = Arc::new(move |line| sink.lock().unwrap().push(line));
+        let limits = Limits::default();
+        let router = app(&info, data.clone(), &limits, log);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(serve(listener, router, None, limits, std::future::pending()));
+        let etag = format!("\"sha256:{}\"", shared.file);
+        Self { address, data, lines, project, entry: shared.id, etag, ada, bob, cleo, dan, zoe, folder }
+    }
+
+    async fn send(&self, method: &str, path: &str, headers: &str, body: &str) -> Answer {
+        let mut stream = TcpStream::connect(self.address).await.unwrap();
+        let length = if body.is_empty() { String::new() } else { format!("Content-Length: {}\r\n", body.len()) };
+        let request =
+            format!("{method} {path} HTTP/1.1\r\nHost: khairan.orbis.example\r\nConnection: close\r\n{headers}{length}\r\n{body}");
+        // The server may refuse and close before everything is written.
+        let _ = stream.write_all(request.as_bytes()).await;
+        let mut all = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut all)).await.unwrap();
+        Answer::read(&all)
+    }
+
+    async fn call(&self, who: &Person, method: &str, path: &str) -> Answer {
+        self.send(method, path, &bearer(who.token()), "").await
+    }
+
+    /// A manifest, from a computer that has not asked yet: one asks once a minute.
+    async fn sync(&self, subject: &'static str) -> Value {
+        let person = self.data.run(move |store| Ok(sign_in(store, subject))).await.unwrap();
+        let answer = self.call(&person, "GET", "/api/v1/sync").await;
+        assert_eq!(answer.status, 200, "{}", answer.body);
+        answer.json()
+    }
+
+    /// How many times the log holds this action.
+    fn logged(&self, action: &str) -> i64 {
+        let db = rusqlite::Connection::open(self.folder.0.join("data").join("server.db")).unwrap();
+        db.query_row("SELECT count(*) FROM audit_event WHERE action = ?1", [action], |r| r.get(0)).unwrap()
+    }
+
+    async fn subscribe(&self, who: &Person) {
+        let answer = self.call(who, "PUT", &format!("/api/v1/subscriptions/{}", self.project)).await;
+        assert_eq!(answer.status, 204, "{}", answer.body);
+    }
+
+    async fn remove(&self, who: &Person) {
+        let (ada, project, gone) = (self.ada.actor, self.project, who.actor.person);
+        self.data
+            .run(move |store| store.transaction(Time::now(), |tx| tx.authorize(&ada, project, Right::Manage)?.remove(gone)))
+            .await
+            .unwrap();
+    }
+
+    fn file(&self) -> String {
+        format!("/api/v1/meetings/{}/file", self.entry)
+    }
+}
+
+fn bearer(token: &str) -> String {
+    format!("Authorization: Bearer {token}\r\n")
+}
+
+struct Answer {
+    status: u16,
+    head: String,
+    body: String,
+}
+
+impl Answer {
+    fn read(all: &[u8]) -> Self {
+        let text = String::from_utf8_lossy(all);
+        let Some((head, body)) = text.split_once("\r\n\r\n") else { return Self { status: 0, head: String::new(), body: String::new() } };
+        let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+        Self { status, head: head.to_ascii_lowercase(), body: body.to_owned() }
+    }
+
+    fn header(&self, name: &str) -> Option<&str> {
+        self.head.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix(':').map(str::trim))
+    }
+
+    fn json(&self) -> Value {
+        serde_json::from_str(&self.body).unwrap_or_else(|_| panic!("not JSON: {} {}", self.status, self.body))
+    }
+
+    fn refusal(&self) -> (u16, String) {
+        (self.status, self.json()["error"]["code"].as_str().unwrap().to_owned())
+    }
+}
+
+fn not_found() -> (u16, String) {
+    (404, "not_found".to_owned())
+}
+
+/// Every route there is, and some that are not: nothing under `/api/v1` answers without a token.
+#[tokio::test]
+async fn nothing_but_the_server_answer_is_given_without_a_token() {
+    let world = World::new().await;
+    let id = world.project;
+    let paths = [
+        "/api/v1/me".to_owned(),
+        "/api/v1/projects".to_owned(),
+        format!("/api/v1/subscriptions/{id}"),
+        format!("/api/v1/meetings/{id}"),
+        world.file(),
+        "/api/v1/sync".to_owned(),
+        "/api/v1/team-settings".to_owned(),
+        "/api/v1/not-yet".to_owned(),
+        "/api/v1/server/more".to_owned(),
+        "/api/v1/".to_owned(),
+        "/api/v1".to_owned(),
+    ];
+    let long = "x".repeat(100 * 1024);
+    let two = format!("{}{}", bearer(world.ada.token()), bearer(world.ada.token()));
+    for path in &paths {
+        for method in ["GET", "HEAD", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"] {
+            let answer = world.send(method, path, "", "").await;
+            assert_eq!(answer.status, 401, "{method} {path}");
+        }
+        for headers in [
+            "Authorization: Bearer\r\n",
+            "Authorization: Basic YWRhOmFkYQ==\r\n",
+            "Authorization: Bearer a.0000\r\n",
+            &bearer(&world.ada.tokens.refresh_token),
+            &two,
+        ] {
+            let answer = world.send("GET", path, headers, "").await;
+            assert_eq!(answer.refusal(), (401, "unauthorized".to_owned()), "{path} {headers:.40}");
+            assert_eq!(answer.header("www-authenticate"), Some("bearer"));
+        }
+        let answer = world.send("GET", path, &bearer(&long), "").await;
+        assert!(![200, 204, 304].contains(&answer.status), "{path}");
+    }
+    for path in ["/api/v1/not-yet", "/api/v1/server/more", "/api/v1/"] {
+        assert_eq!(world.call(&world.ada, "GET", path).await.refusal(), not_found(), "{path}");
+    }
+    assert_eq!(world.send("GET", "/api/v1/server", "", "").await.status, 200);
+    assert_eq!(world.send("GET", "/healthz", "", "").await.status, 200);
+}
+
+#[tokio::test]
+async fn me_is_the_contract_shape() {
+    let world = World::new().await;
+    let me = world.call(&world.zoe, "GET", "/api/v1/me").await.json();
+    let device = world.zoe.actor.device.unwrap().to_string();
+    let at = me["devices"][0]["created_at"].as_str().unwrap().to_owned();
+    assert!(at.len() >= 20 && at.ends_with('Z') && &at[10..11] == "T", "{at}");
+    assert_eq!(
+        me,
+        json!({ "id": world.zoe.id(), "name": "zoe Orbis", "server_role": "admin", "can_create_projects": true, "groups": [],
+                "devices": [{ "id": device, "name": "Khairan (Linux)", "created_at": at,
+                              "last_seen_at": me["devices"][0]["last_seen_at"], "current": true }] })
+    );
+    assert_eq!(world.call(&world.ada, "GET", "/api/v1/me").await.json()["server_role"], "member");
+}
+
+#[tokio::test]
+async fn projects_are_listed_to_members_and_created_with_their_creator_as_owner() {
+    let world = World::new().await;
+    let listed = world.call(&world.cleo, "GET", "/api/v1/projects").await.json();
+    assert_eq!(
+        listed,
+        json!({ "projects": [{ "id": world.project.to_string(), "name": "Tamarin API", "role": "reader", "subscribed": false }] })
+    );
+    let dan = bearer(world.dan.token());
+    let post = |body: &'static str| world.send("POST", "/api/v1/projects", &dan, body);
+    let made = post(r#"{ "name": "Ocelot", "unknown": 1 }"#).await;
+    assert_eq!(made.status, 201, "{}", made.body);
+    let made = made.json();
+    assert_eq!((made["name"].as_str(), made["role"].as_str(), made["subscribed"].as_bool()), (Some("Ocelot"), Some("owner"), Some(false)));
+    for body in ["", "{}", "[]", "\"Ocelot\"", r#"{ "name": 3 }"#, r#"{ "name": "" }"#, r#"{ "name": "a\nb" }"#, "{"] {
+        assert_eq!(post(body).await.refusal(), (400, "invalid_request".to_owned()), "{body}");
+    }
+}

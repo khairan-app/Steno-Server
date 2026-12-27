@@ -6,9 +6,10 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use khairan_server::api::app;
 use khairan_server::config::{self, Config, SECRET_VARIABLE};
 use khairan_server::data::{Data, maintain_daily};
-use khairan_server::http::{Info, Limits, Log, guard, panic_report, routes, serve, stop_signal};
+use khairan_server::http::{Info, Limits, Log, panic_report, serve, stop_signal};
 use khairan_server_store::{Id, Operator, Person, Store, Time, Verification};
 use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
@@ -122,7 +123,7 @@ async fn listen(config: Config, info: Info, data: Data) -> Result<(), String> {
     });
     log(format!("listening on {address}, reached at {}", info.public_url));
     let limits = Limits::default();
-    let app = guard(routes(&info), &info, &limits, log.clone());
+    let app = app(&info, data.clone(), &limits, log.clone());
     tokio::spawn(maintain_daily(data, config.audit_retention_days, log));
     serve(listener, app, config.tls.map(TlsAcceptor::from), limits, stop).await;
     Ok(())
