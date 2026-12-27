@@ -1735,7 +1735,7 @@ async fn one_withdraws_from_the_pages_what_one_shared_and_those_who_received_it_
     let bearer = format!("Bearer {access}");
     let subscription = format!("/api/v1/subscriptions/{project}");
     assert_eq!(world.send("PUT", &subscription, &[("Authorization", &bearer)], "").await.status, 204);
-    assert_eq!(listed_to_the_app(&world, &bearer).await, [entry.clone()]);
+    assert_eq!(listed_to_the_app(&world, &bearer).await, std::slice::from_ref(&entry));
     let file = world.get(&format!("/api/v1/meetings/{entry}/file"), &[("Authorization", &bearer)]).await;
     assert_eq!(file.status, 200, "{}", file.body);
     assert_eq!(stored_files(&world), 1);

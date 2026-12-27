@@ -115,6 +115,17 @@
     if (opened) opened = still.data;
     asked = null;
     announce(t('Vous n’êtes plus membre de ce projet. La réunion y reste.'));
+    // Its button went: the line has the focus, or the heading in the page of the meeting.
+    await focusLine(open === null ? (meetings?.findIndex((m) => m.id === id) ?? -1) : -1);
+  }
+
+  /** The line at `index`, else the section's heading. */
+  async function focusLine(index: number) {
+    await tick();
+    // After the dialog gave the focus back, which some browsers do at the next frame.
+    await new Promise(requestAnimationFrame);
+    const line = index < 0 ? undefined : list?.querySelectorAll('li')[index];
+    (line ?? heading)?.focus();
   }
 
   /** The line goes, and the focus goes to the one that took its place. */
@@ -127,11 +138,7 @@
     announce(said);
     // Not the whole list when what was read of it is gone and more is left.
     if (meetings === null || (meetings.length === 0 && next !== null)) await load(next);
-    await tick();
-    // After the dialog gave the focus back, which some browsers do at the next frame.
-    await new Promise(requestAnimationFrame);
-    const line = at < 0 ? undefined : list?.querySelectorAll('li')[at];
-    (line ?? heading)?.focus();
+    await focusLine(at);
   }
 
   /** A meeting of an event that the person shared: only those open. */
@@ -180,14 +187,13 @@
     <p class="only">
       {t('Tout ce que le journal dit de la réunion {id}.', { id: short(open) })}
       <button type="button" class="btn sm" onclick={() => show(null)}>{t('Toutes vos réunions')}</button>
-    </p>
-    {#if opened}
-      {#if isMember(opened)}
+      {#if opened && isMember(opened)}
         {const meeting = $derived(opened)}
         <button type="button" class="btn sm danger" aria-label={t('Retirer la réunion {id}', { id: short(meeting.id) })} onclick={() => ask(meeting)}>{t('Retirer')}</button>
-      {:else}
-        <p class="meta">{t('Vous n’êtes plus membre de ce projet : un de ses propriétaires peut retirer la réunion.')}</p>
       {/if}
+    </p>
+    {#if opened && !isMember(opened)}
+      <p class="meta">{t('Vous n’êtes plus membre de ce projet : un de ses propriétaires peut retirer la réunion.')}</p>
     {/if}
     {#key open}
       <LogList read={page(`/web/api/me/meetings/${open}/log`)} via />
