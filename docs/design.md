@@ -186,6 +186,14 @@ one write, the first administrator and its audit event, is one SQLite transactio
 the server's, so the chain keeps one head. It tries often for the write lock: a busy server leaves
 only short moments between two commits.
 
+### A disk that fills up
+
+Under **1 GiB** free, the server takes no new file: sharing is refused, reading, withdrawing and the
+audit log go on. It is a constant, not a key: a file is at most 32 MB and an event under 1 kB, so 1 GiB
+leaves a large company reading for weeks while the operator makes room. **If an audit event cannot be
+written, nothing is read** (G7), and a failed write leaves no temporary file and no half entry. The
+per-project and per-person quotas of #108 are not built.
+
 ### Audit writes under load
 
 One connection, one durable write per content read: that is the rate of the disk. Measured by

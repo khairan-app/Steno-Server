@@ -173,6 +173,7 @@ impl<'t> Tx<'t> {
     }
 
     fn write_file(&self, bytes: &[u8]) -> Result<FileHash, Error> {
+        self.store.room_for(bytes.len())?;
         // Noted before the write, so that even a partial one is looked at when the transaction ends.
         self.files.borrow_mut().push(FileHash::of(bytes));
         self.store.files.write(bytes)

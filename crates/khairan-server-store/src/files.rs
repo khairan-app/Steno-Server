@@ -13,7 +13,7 @@ use crate::Error;
 use crate::value::{FileHash, hex, random};
 
 #[derive(Debug)]
-pub(crate) struct Files(PathBuf);
+pub(crate) struct Files(pub(crate) PathBuf);
 
 impl Files {
     pub(crate) fn open(dir: PathBuf) -> Result<Self, Error> {

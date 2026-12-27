@@ -28,6 +28,8 @@ pub enum Error {
     NoDatabase,
     /// The database is of an earlier version: the server brings it up to date when it starts.
     OlderDatabase,
+    /// Too little free space to take another file. Reading goes on.
+    NoRoom,
     /// The token key beside the database is missing or damaged.
     MissingKey,
     /// What is stored does not hold together.
@@ -55,6 +57,7 @@ impl std::fmt::Display for Error {
             Self::NoDatabase => "there is no database: start the server once first",
             Self::OlderDatabase => "the database is of an earlier version: start this server once first",
             Self::MissingKey => "the token key is missing or damaged",
+            Self::NoRoom => "not enough free space to take another file",
             Self::Corrupt(what) => return write!(f, "stored data is damaged: {what}"),
             Self::Database(e) => return write!(f, "database: {e}"),
             Self::Io(e) => return write!(f, "storage: {e}"),

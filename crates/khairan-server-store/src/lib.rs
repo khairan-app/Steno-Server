@@ -11,6 +11,8 @@ mod meetings;
 mod operator;
 mod queue;
 mod rights;
+#[cfg(test)]
+mod tests;
 mod tokens;
 mod value;
 
@@ -33,6 +35,11 @@ pub use value::{FileHash, Id, Time};
 
 use files::Files;
 
+/// Under this much free space no file is taken, so that reads and their audit events go on. A
+/// shared file is at most 32 MB and an event under 1 kB: 1 GiB leaves a large company reading for
+/// weeks while the operator makes room, and holds the copy of the database an update makes.
+const RESERVE: u64 = 1024 * 1024 * 1024;
+
 /// The data directory of one server, held by one process. Every operation goes through one
 /// connection, one at a time: writes are small, and nothing can change between a check and what it
 /// allows.
@@ -45,6 +52,8 @@ pub struct Store {
     files: Files,
     key: tokens::Key,
     server_id: Id,
+    /// [`RESERVE`], unless a test sets another.
+    reserve: u64,
     _lock: File,
 }
 
@@ -81,7 +90,16 @@ impl Store {
 
         files.sweep(&Self::used_files(&db)?)?;
         File::open(dir)?.sync_all()?;
-        Ok(Self { db: Mutex::new(db), queue: queue::Queue::default(), database: path, files, key, server_id, _lock: lock })
+        Ok(Self {
+            db: Mutex::new(db),
+            queue: queue::Queue::default(),
+            database: path,
+            files,
+            key,
+            server_id,
+            reserve: RESERVE,
+            _lock: lock,
+        })
     }
 
     /// Made with the database, and never changed: an emptied server has another one.
@@ -90,9 +108,18 @@ impl Store {
     }
 
     /// Looks without a transaction: nothing here takes the database's write lock. What is seen may
-    /// change the moment this returns, so a write looks again inside its transaction.
+    /// change the moment this returns, so a write looks again inside its transaction. It waits its
+    /// turn like a write: one connection serves both, and a flood of reads must not go first.
     fn read<T>(&self, work: impl FnOnce(&Connection) -> Result<T, Error>) -> Result<T, Error> {
+        let _turn = self.queue.wait();
         work(&self.db.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Refuses another file when it would eat into [`RESERVE`].
+    fn room_for(&self, bytes: usize) -> Result<(), Error> {
+        let disk = rustix::fs::statvfs(&self.files.0).map_err(io::Error::from)?;
+        let free = disk.f_bavail.saturating_mul(disk.f_frsize);
+        if free < self.reserve.saturating_add(bytes as u64) { Err(Error::NoRoom) } else { Ok(()) }
     }
 
     /// Runs `work` in one transaction: all of it is kept, or none. What `work` returns reaches the
