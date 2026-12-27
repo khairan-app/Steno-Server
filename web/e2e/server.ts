@@ -5,7 +5,7 @@
 import { spawn } from 'node:child_process';
 import { test as base, expect, type BrowserContext, type Page } from '@playwright/test';
 
-export type Seed = 'orbis' | 'large';
+export type Seed = 'orbis' | 'large' | 'crowd';
 export type Person = 'lea' | 'bruno' | 'chloe' | 'hugo' | 'markup' | 'emma' | 'nadia';
 
 async function start(seed: Seed): Promise<{ url: string; stop: () => void }> {

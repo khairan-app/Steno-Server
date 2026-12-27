@@ -5,7 +5,8 @@
   import { change, get } from '../lib/api';
   import type { Failure } from '../lib/failure';
   import { announce } from '../lib/notice.svelte';
-  import { roleName, type GroupRole, type Named, type Project, type Role } from '../lib/projects';
+  import { roleName, ROLES, type GroupRole, type Named, type Project, type Role } from '../lib/projects';
+  import { navigate } from '../lib/router.svelte';
   import { session } from '../lib/session.svelte';
 
   let { base, project, changed }: { base: string; project: Project; changed: () => Promise<void> } = $props();
@@ -35,13 +36,30 @@
     if (group) ask('add', group);
   }
 
+  /**
+   * What the question would leave of one's own role: `null` for none, `undefined` when it takes
+   * nothing from it.
+   */
+  const lowered = $derived.by((): Role | null | undefined => {
+    const me = project.members.find((m) => m.id === session.me?.id);
+    if (!asked || !me?.through.includes(asked.group.id)) return undefined;
+    const group = asked.group.id;
+    const others = project.groups.filter((g) => g.id !== group && me.through.includes(g.id)).map((g) => g.role);
+    const left = [me.own_role, ...others, asked.what === 'remove' ? null : role];
+    const after = [...ROLES].reverse().find((each) => left.includes(each)) ?? null;
+    return after === null || ROLES.indexOf(after) < ROLES.indexOf(me.role) ? after : undefined;
+  });
+
   /** `withoutOwner`: an administrator saying that the project may be left without one. */
   async function carryOut(withoutOwner = false) {
     if (!asked) return;
     const path = `${base}/groups/${asked.group.id}${withoutOwner ? '?leave_without_owner=true' : ''}`;
     const answer = asked.what === 'remove' ? await change('DELETE', path) : await change('PUT', path, { role });
     if (!answer.ok) return void (failure = answer.failure);
+    const gone = lowered === null;
     announce(asked.what === 'remove' ? t('Le groupe n’a plus de rôle dans ce projet.') : t('Le rôle du groupe a été enregistré.'));
+    // Nothing of this page is theirs any more.
+    if (gone) return navigate('/');
     picked = '';
     await changed();
     asked = null;
@@ -95,10 +113,19 @@
   </section>
 {/if}
 
+{#snippet mine()}
+  {#if lowered === null}
+    <p><strong>{t('Vous tenez votre rôle de ce groupe : vous ne serez plus membre de ce projet.')}</strong></p>
+  {:else if lowered}
+    <p><strong>{t('Vous tenez votre rôle de ce groupe : il deviendra « {role} ».', { role: roleName(lowered) })}</strong></p>
+  {/if}
+{/snippet}
+
 {#if asked?.what === 'remove'}
   <Dialog title={t('Retirer le rôle du groupe {group} ?', { group: asked.group.name })} confirm={t('Retirer le rôle')} danger {failure} onconfirm={() => carryOut()} onclose={() => (asked = null)}>
     <p>{t('Les personnes qui ne tiennent leur rôle que de ce groupe ne verront plus ce projet, et leur application supprimera les copies de ses réunions.')}</p>
     <p>{t('Ce qui a déjà été exporté ou copié n’est pas repris.')}</p>
+    {@render mine()}
     {#snippet instead()}
       {#if failure?.kind === 'last-owner' && session.me?.role === 'admin'}
         <button type="button" class="btn danger" onclick={() => carryOut(true)}>{t('Retirer quand même')}</button>
@@ -108,6 +135,7 @@
 {:else if asked}
   <Dialog title={t('Rôle du groupe {group}', { group: asked.group.name })} confirm={asked.what === 'add' ? t('Ajouter au projet') : t('Enregistrer')} {failure} onconfirm={() => carryOut()} onclose={() => (asked = null)}>
     <RoleChoice bind:role />
+    {@render mine()}
     {#snippet instead()}
       {#if failure?.kind === 'last-owner' && session.me?.role === 'admin'}
         <button type="button" class="btn danger" onclick={() => carryOut(true)}>{t('Laisser le projet sans propriétaire')}</button>

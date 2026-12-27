@@ -4,10 +4,11 @@
   import Dialog from '../components/Dialog.svelte';
   import Problem from '../components/Problem.svelte';
   import RoleChoice from '../components/RoleChoice.svelte';
-  import { t } from '../from-app/i18n.svelte';
+  import { t, tn } from '../from-app/i18n.svelte';
   import { change } from '../lib/api';
   import { day } from '../lib/dates';
   import { explain, type Failure } from '../lib/failure';
+  import { matches } from '../lib/filter';
   import { announce } from '../lib/notice.svelte';
   import { roleCan, roleName, ROLES, type Member, type Project, type Role } from '../lib/projects';
   import { Remote } from '../lib/remote.svelte';
@@ -53,6 +54,13 @@
     await reload();
     lifecycle = null;
   }
+
+  // A group brings members by the thousand: the first ones, and a filter for the others.
+  const PAGE = 100;
+  let typed = $state('');
+  let shown = $state(PAGE);
+  const many = $derived((project.data?.members.length ?? 0) > PAGE);
+  const found = $derived((project.data?.members ?? []).filter((m) => !many || matches(typed, m.name)));
 
   // Renaming, in place.
   let renaming = $state(false);
@@ -224,11 +232,19 @@
 
   <section class="section" aria-labelledby="members">
     <h2 id="members">{t('Membres')} <span class="quiet">({data.members.length})</span></h2>
+    {#if many}
+      <div class="filter">
+        <input class="input" type="search" aria-label={t('Filtrer les membres')} placeholder={t('Filtrer les membres')} bind:value={typed} oninput={() => (shown = PAGE)} />
+        <span class="quiet" role="status">{tn(found.length, '{n} personne', '{n} personnes')}</span>
+      </div>
+    {/if}
     {#if data.members.length === 0}
       <p class="empty">{t('Ce projet n’a plus aucun membre.')}</p>
+    {:else if found.length === 0}
+      <p class="empty">{t('Personne ne correspond.')}</p>
     {:else}
       <ul class="rows">
-        {#each data.members as member (member.id)}
+        {#each found.slice(0, shown) as member (member.id)}
           <li>
             <div class="what">
               <span class="title-line">
@@ -255,6 +271,9 @@
           </li>
         {/each}
       </ul>
+      {#if found.length > shown}
+        <button type="button" class="btn more" onclick={() => (shown += PAGE)}>{t('Afficher la suite')}</button>
+      {/if}
     {/if}
     <details>
       <summary>{t('Ce que permet chaque rôle')}</summary>
