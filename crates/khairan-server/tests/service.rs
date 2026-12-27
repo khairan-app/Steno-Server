@@ -172,7 +172,7 @@ async fn the_server_answer_is_the_contract_example() {
     assert_eq!(answer.header("content-type"), Some("application/json"));
     // Copied from section 13 of the app's docs/contracts.md.
     let contract = json!(
-        { "server_id": "6b1f0c9e-2f4a-4c55-9a51-0a9d7e3b4c21", "name": "Orbis", "server_version": "0.1.0", "api_versions": [1],
+        { "server_id": "6b1f0c9e-2f4a-4c55-9a51-0a9d7e3b4c21", "name": "Orbis", "server_version": env!("CARGO_PKG_VERSION"), "api_versions": [1],
           "sign_in": { "authorization_endpoint": "https://khairan.orbis.example/oauth/authorize",
                        "token_endpoint": "https://khairan.orbis.example/oauth/token",
                        "revocation_endpoint": "https://khairan.orbis.example/oauth/revoke" },
