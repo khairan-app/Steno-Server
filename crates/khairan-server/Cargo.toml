@@ -1,0 +1,12 @@
+[package]
+name = "khairan-server"
+description = "The server a company hosts itself so that its employees can share Khairan meetings and projects"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
