@@ -5,3 +5,6 @@ CLAUDE.local.md
 *.db
 *.db-wal
 *.db-shm
+/web/node_modules
+/web/dist
+/web/test-results

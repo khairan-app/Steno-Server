@@ -84,7 +84,17 @@ The server is not sold: there is no licence key and no paid edition. The licence
 someone else from selling it.
 
 The Khairan app stays under MIT and never depends on this repository's code. This repository may
-reuse MIT code from the app, keeping its notice.
+reuse MIT code from the app, keeping its notice: the parts of the app's style that the web
+application copies are in [`web/src/from-app/`](web/src/from-app/), which stays under MIT.
+
+## Building
+
+`cargo build` and `cargo test` need no Node.js: a debug build without the web pages says so on the
+pages. A release build holds them and fails without them, so build them first:
+
+```bash
+cd web && npm ci && npm run build && cd .. && cargo build --release
+```
 
 ## Support
 

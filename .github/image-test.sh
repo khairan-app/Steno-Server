@@ -62,6 +62,10 @@ curl --fail --silent --show-error --retry 5 --retry-all-errors --cacert "$work/t
     tee /dev/stderr | grep -q '"name":"Orbis meetings"'
 echo
 
+echo "GET /, the web application that the binary holds:"
+curl --fail --silent --show-error --cacert "$work/tls/certificate.pem" \
+    --connect-to "meetings.orbis.example:443:127.0.0.1:${port##*:}" https://meetings.orbis.example/ | grep -q '<div id="app">'
+
 exec_server() { docker exec "$id" /khairan-server "$@" --config /etc/khairan-server/config.toml; }
 exec_server backup /backup/first
 exec_server check /backup/first

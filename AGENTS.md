@@ -28,7 +28,9 @@ Where things are:
   needs it, a crate of its own only when another crate must not see what it holds;
 - `crates/khairan-server-store`: everything the server keeps (database, shared files, audit log,
   tokens, who may read a project). It knows nothing of HTTP;
-- `crates/khairan-server-outbound`: the only crate that opens a connection (guarantee G9).
+- `crates/khairan-server-outbound`: the only crate that opens a connection (guarantee G9);
+- `web/`: the web application (Svelte), built into the server's binary. `web/src/from-app/` is a copy
+  from the app, under MIT, and says what was changed.
 
 **Status**: `serve` opens the store, signs the app in with the identity provider (`/oauth/…`) and
 answers `GET /api/v1/server` and, to a token, the app's reads (projects, subscriptions, manifest,
@@ -46,6 +48,15 @@ cargo fmt --all --check
 CARGO_BUILD_WARNINGS=deny cargo clippy --workspace --all-targets -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --document-private-items
 cargo deny check       # advisories, licences, sources, forbidden crates (deny.toml)
+```
+
+In `web/`, when it or the pages' serving changed:
+
+```bash
+npm ci
+npm run check && npm test && npm run build
+npm audit --omit=dev
+npm run test:e2e       # the real binary in Playwright's Chromium (npx playwright install chromium)
 ```
 
 CI runs these with the exact compiler of `.github/workflows/ci.yml` (raise it with `rust-version`),
@@ -170,6 +181,11 @@ Do not settle these in code, in a pull request or in documentation. Write them u
   only. Errors become a status and a code in one place (`api::Refusal`, wrapped by `api::web`).
 - A router that asks for neither goes into `api::app` as its `sign_in` argument, under both layers:
   merged outside them, its fallback would answer unknown paths under their prefixes.
+- Without `web/dist` a debug build serves pages that say they were not built, and a release build
+  fails. `build.rs` reads `web/dist`: run `npm run build` in `web/` before testing pages by hand.
+- The pages' Content-Security-Policy allows no inline style: no `style` attribute, no `style:`
+  directive, no `data:` address. A browser test fails on any violation.
+- Every text of the pages is `t('…')` in French, with its English in `web/src/i18n/en.ts`.
 - A route is added to the router **before** `http::guard`: one added after it has no bounds, no
   security headers and no log line. A JSON error a handler writes itself passes the guard unchanged.
 - Tests that need a data directory write under `CARGO_TARGET_TMPDIR`: the system's temporary

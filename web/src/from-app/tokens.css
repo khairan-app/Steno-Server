@@ -1,0 +1,60 @@
+/* Khairan's theme tokens: neutral and warm content, one forest accent. MIT, see README.md. */
+
+:root {
+  color-scheme: light dark;
+  --font: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', system-ui, 'Segoe UI', Roboto, sans-serif;
+  --font-display: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Helvetica Neue', system-ui, 'Segoe UI', Roboto, sans-serif;
+
+  --fs-h1: 22px;
+  --fs-h2: 17px;
+  --fs-h3: 15px;
+  --fs-body: 14px;
+  --fs-ui: 13px;
+  --fs-meta: 12px;
+
+  --radius: 8px;
+  --radius-lg: 12px;
+  --t-fast: 120ms;
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+
+  --bg: light-dark(#fbfcf9, #141b18);
+  --surface: light-dark(#ffffff, #1a231f);
+  --surface-2: light-dark(#f4f7f3, #212b26);
+  --text: light-dark(#15211c, #eaf0ec);
+  --text-2: light-dark(#495952, #adbdb5);
+  --text-3: light-dark(#697570, #86938c);
+  --line: light-dark(rgba(21, 33, 28, 0.08), rgba(255, 255, 255, 0.07));
+  --line-strong: light-dark(rgba(21, 33, 28, 0.14), rgba(255, 255, 255, 0.13));
+  /* Text field outline: 3:1 or more on every background (WCAG 1.4.11). */
+  --field-border: light-dark(rgba(21, 33, 28, 0.5), rgba(255, 255, 255, 0.38));
+
+  --accent: light-dark(#135842, #4e977a);
+  --accent-hover: light-dark(#0e4735, #5aa587);
+  --accent-ink: light-dark(#ffffff, #0c1914);
+  --accent-text: light-dark(#104e3a, #7fd4b0);
+  --accent-soft: light-dark(rgba(19, 88, 66, 0.09), rgba(78, 151, 122, 0.13));
+  --focus: light-dark(#135842, #6ec4a0);
+
+  /* The forest band of the application, darker at night. */
+  --side-1: light-dark(#123c2f, #0d1c17);
+  --side-2: light-dark(#0e3126, #0a1612);
+  --side-3: light-dark(#0a271e, #08120e);
+  --side-glow: light-dark(rgba(114, 212, 174, 0.08), rgba(110, 200, 164, 0.065));
+  --side-bg:
+    radial-gradient(120% 60% at 0% 0%, var(--side-glow), transparent 60%),
+    linear-gradient(180deg, var(--side-1) 0%, var(--side-2) 55%, var(--side-3) 100%);
+  --side-text: rgba(236, 244, 240, 0.92);
+  --side-text-2: rgba(236, 244, 240, 0.66);
+  --side-line: rgba(255, 255, 255, 0.1);
+  --side-accent: #8dd6b8;
+
+  --shadow-xs: 0 1px 1px light-dark(rgba(27, 31, 42, 0.04), transparent);
+}
+
+/* A theme chosen in the application, over the system's. */
+:root[data-theme='light'] {
+  color-scheme: light;
+}
+:root[data-theme='dark'] {
+  color-scheme: dark;
+}

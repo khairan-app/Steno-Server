@@ -75,6 +75,13 @@ and this section completed, before any first release. In short:
 - To the company's **own AI**, when the operator configures one, with only what the asking person
   may read. A confidential meeting never reaches the server, so it never reaches that AI.
 
+### The pages in a browser
+
+The web application is served by the server from its own binary, under a Content Security Policy
+that allows its own origin only: no inline script or style, no `eval`, no frame, no other host. The
+browser is told that the pages use no camera, microphone or screen capture. The browser keeps the
+language and theme a person chose, and nothing else.
+
 ### What the operator is responsible for
 
 The company that hosts the server is responsible for the host, its disk encryption and backups,
