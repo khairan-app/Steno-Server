@@ -129,7 +129,8 @@ impl FromSql for Time {
 pub struct FileHash([u8; 32]);
 
 impl FileHash {
-    pub(crate) fn of(bytes: &[u8]) -> Self {
+    /// Also how the server makes the `etag` of what is not a stored file.
+    pub fn of(bytes: &[u8]) -> Self {
         Self(Sha256::digest(bytes).into())
     }
 }

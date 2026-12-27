@@ -5,7 +5,9 @@
 //! exist included. One layer over all the routes sees to it, so a route added under that prefix is
 //! covered without doing anything.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, Bytes};
@@ -15,9 +17,10 @@ use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, put};
 use futures_util::stream;
-use khairan_server_store::{Actor, Error, FileHash, Id, Meeting, Project, Right, Role, Time};
+use khairan_server_store::{Actor, Error, FileHash, Id, MANIFEST_ENTRIES, MANIFEST_PROJECTS, Meeting, Project, Right, Role, Store, Time};
 use serde_json::{Value, json};
 use tokio::io::AsyncReadExt as _;
+use tokio::time::Instant;
 
 use crate::data::Data;
 use crate::http::{self, Fault, Info, Limits, Log, guard, routes};
@@ -26,22 +29,43 @@ use crate::http::{self, Fault, Info, Limits, Log, guard, routes};
 /// yet: everyone signed in may, and `can_create_projects` says so from this same place.
 const EVERYONE_CREATES_PROJECTS: bool = true;
 
+/// The contract's bounds on the time between two periodic fetches, in seconds.
+const SYNC_INTERVAL: (u64, u64) = (1_800, 86_400);
+/// The sync button: once a minute at most, per device.
+const SYNC_WINDOW: Duration = Duration::from_secs(60);
+/// The most devices remembered within one window.
+const SYNC_DEVICES: usize = 100_000;
+
+/// What the app accepts of a manifest; the two counts are the store's.
+const MANIFEST_BYTES: usize = 16 * 1024 * 1024;
+
 /// How much of a file is in memory at once, per download.
 const CHUNK: usize = 64 * 1024;
 
 struct Api {
     data: Data,
+    server_id: String,
+    min_interval_s: u64,
+    syncs: Mutex<Syncs>,
 }
 
 /// The whole service: the public routes, these, and the bounds every request goes through.
 pub fn app(info: &Info, data: Data, limits: &Limits, log: Log) -> Router {
-    let api = Arc::new(Api { data: data.clone() });
+    let api = Arc::new(Api {
+        data: data.clone(),
+        server_id: info.server_id.clone(),
+        min_interval_s: info.policy.min_sync_interval_s.clamp(SYNC_INTERVAL.0, SYNC_INTERVAL.1),
+        syncs: Mutex::default(),
+    });
     let signed_in = Router::new()
         .route("/api/v1/me", get(me))
         .route("/api/v1/projects", get(projects).post(create_project))
         .route("/api/v1/subscriptions/{project_id}", put(subscribe).delete(unsubscribe))
         .route("/api/v1/meetings/{entry}", delete(withdraw))
         .route("/api/v1/meetings/{entry}/file", get(meeting_file))
+        .route("/api/v1/sync", get(sync))
+        // There are none yet, which is what the contract's `not_found` says.
+        .route("/api/v1/team-settings", get(|| async { Refusal(Error::NotFound) }))
         .with_state(api);
     let router = routes(info).merge(signed_in).layer(from_fn_with_state(data, authenticate));
     guard(router, info, limits, log)
@@ -266,4 +290,138 @@ async fn meeting_file(
     });
     Ok((StatusCode::OK, [kind, (header::ETAG, etag(hash)), (header::CONTENT_LENGTH, length.to_string())], Body::from_stream(pieces))
         .into_response())
+}
+
+/// When each device last had a manifest, in memory only: nothing is written to count, and what is
+/// older than the window is forgotten.
+#[derive(Default)]
+struct Syncs(HashMap<Id, Instant>);
+
+impl Syncs {
+    /// Lets this device through, or gives the seconds it has to wait.
+    fn take(&mut self, device: Id, now: Instant) -> Result<(), u64> {
+        if let Some(last) = self.0.get(&device) {
+            let since = now.duration_since(*last);
+            if since < SYNC_WINDOW {
+                return Err((SYNC_WINDOW - since).as_secs().max(1));
+            }
+        }
+        if self.0.len() >= 1024 {
+            self.0.retain(|_, last| now.duration_since(*last) < SYNC_WINDOW);
+        }
+        if self.0.len() >= SYNC_DEVICES {
+            return Err(SYNC_WINDOW.as_secs());
+        }
+        self.0.insert(device, now);
+        Ok(())
+    }
+}
+
+struct Listed {
+    person: Id,
+    projects: Vec<(Project, Vec<Meeting>)>,
+}
+
+/// Everything the person subscribed to and may read now, or nothing: the app deletes the copies
+/// that a manifest does not list.
+fn manifest(store: &Store, actor: &Actor) -> Result<Option<Listed>, Error> {
+    store.transaction(Time::now(), |tx| {
+        let proofs = tx.subscribed_projects(actor)?;
+        if i64::try_from(proofs.len()).map_or(true, |count| count > MANIFEST_PROJECTS) {
+            return Ok(None);
+        }
+        let (mut projects, mut entries) = (Vec::new(), 0);
+        for proof in proofs {
+            let meetings = proof.meetings()?;
+            entries += i64::try_from(meetings.len()).unwrap_or(MANIFEST_ENTRIES + 1);
+            if entries > MANIFEST_ENTRIES {
+                return Ok(None);
+            }
+            projects.push((proof.info()?, meetings));
+        }
+        Ok(Some(Listed { person: actor.person, projects }))
+    })
+}
+
+impl Listed {
+    /// Projects and entries come in the order of their ids: unchanged, the bytes are the same.
+    fn write(&self, server_id: &str, min_interval_s: u64) -> String {
+        let projects: Vec<Value> = self
+            .projects
+            .iter()
+            .map(|(project, meetings)| {
+                let meetings: Vec<Value> = meetings
+                    .iter()
+                    .map(|m| {
+                        json!({ "id": m.id.to_string(), "share_id": m.share_id.to_string(), "etag": format!("sha256:{}", m.file),
+                                "exported_at": m.exported_at.rfc3339(), "shared_by": m.shared_by, "sharer_left": m.sharer_left,
+                                "transcript": m.transcript, "same_as": [] })
+                    })
+                    .collect();
+                json!({ "id": project.id.to_string(), "name": project.name, "role": role(project.role), "template_etag": null,
+                        "meetings": meetings })
+            })
+            .collect();
+        json!({ "server_id": server_id, "person_id": self.person.to_string(), "projects": projects, "team_settings_etag": null,
+                "min_interval_s": min_interval_s })
+        .to_string()
+    }
+}
+
+/// A project can grow after people subscribed to it, past what the app accepts in one manifest.
+/// What the server should then do is open (design, Q27): until it is answered there is no manifest,
+/// which deletes nothing, and the log names the person.
+fn too_large(person: Id) -> Response {
+    let mut response = Refusal(Error::LimitReached).into_response();
+    response.extensions_mut().insert(Fault(format!("the manifest of person {person} is past the contract's limits")));
+    response
+}
+
+async fn sync(State(api): State<Arc<Api>>, Extension(actor): Extension<Actor>, headers: HeaderMap) -> Result<Response, Refusal> {
+    // Every access token is a device's.
+    let device = actor.device.ok_or(Refusal(Error::Unauthorized))?;
+    let taken = api.syncs.lock().unwrap_or_else(PoisonError::into_inner).take(device, Instant::now());
+    if let Err(wait) = taken {
+        let mut response = http::error(StatusCode::TOO_MANY_REQUESTS);
+        response.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from(wait));
+        return Ok(response);
+    }
+    let (server_id, min_interval_s) = (api.server_id.clone(), api.min_interval_s);
+    // Written off the async threads too: it can be megabytes.
+    let written = api
+        .data
+        .run(move |store| {
+            let body = manifest(store, &actor)?.map(|listed| listed.write(&server_id, min_interval_s));
+            let body = body.filter(|body| body.len() <= MANIFEST_BYTES);
+            Ok(body.map(|body| (etag(FileHash::of(body.as_bytes())), body)))
+        })
+        .await?;
+    let Some((tag, body)) = written else { return Ok(too_large(actor.person)) };
+    if holds(&headers, &tag) {
+        return Ok((StatusCode::NOT_MODIFIED, [(header::ETAG, tag)]).into_response());
+    }
+    let mut response = json_answer(StatusCode::OK, body);
+    response.headers_mut().insert(header::ETAG, HeaderValue::from_str(&tag).map_err(|_error| Error::Corrupt("an etag"))?);
+    Ok(response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_device_is_let_through_once_a_minute_and_then_forgotten() {
+        let (mut syncs, start) = (Syncs::default(), Instant::now());
+        let device = Id::random().unwrap();
+        assert_eq!(syncs.take(device, start), Ok(()));
+        assert_eq!(syncs.take(device, start + Duration::from_secs(20)), Err(40));
+        // A refused request does not push the next one further.
+        assert_eq!(syncs.take(device, start + Duration::from_millis(59_999)), Err(1));
+        assert_eq!(syncs.take(device, start + SYNC_WINDOW), Ok(()));
+        for _ in 0..1100 {
+            syncs.take(Id::random().unwrap(), start + SYNC_WINDOW).unwrap();
+        }
+        syncs.take(Id::random().unwrap(), start + SYNC_WINDOW * 3).unwrap();
+        assert!(syncs.0.len() < 100, "{}", syncs.0.len());
+    }
 }

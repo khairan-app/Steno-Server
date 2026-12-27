@@ -10,8 +10,8 @@ use crate::{Actor, Error, FileHash, Id, Proof, Right, Role, Store, Time, Tx};
 
 /// The most entries of one project, and the most a person's manifest lists (the contract).
 const PROJECT_ENTRIES: i64 = 2_000;
-const MANIFEST_PROJECTS: i64 = 500;
-const MANIFEST_ENTRIES: i64 = 50_000;
+pub const MANIFEST_PROJECTS: i64 = 500;
+pub const MANIFEST_ENTRIES: i64 = 50_000;
 
 /// What the upload check read in a file it accepted.
 #[derive(Clone, Copy, Debug)]

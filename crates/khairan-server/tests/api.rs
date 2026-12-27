@@ -281,6 +281,27 @@ async fn subscribing_and_leaving_can_be_said_twice() {
     }
 }
 
+/// Guarantee G6, by every route that there is.
+#[tokio::test]
+async fn admin_non_member_cannot_read_api() {
+    let world = World::new().await;
+    let zoe = &world.zoe;
+    assert_eq!(world.call(zoe, "GET", "/api/v1/projects").await.json(), json!({ "projects": [] }));
+    assert_eq!(world.sync("zoe").await["projects"], json!([]));
+    for (method, path) in [
+        ("GET", world.file()),
+        ("HEAD", world.file()),
+        ("DELETE", format!("/api/v1/meetings/{}", world.entry)),
+        ("PUT", format!("/api/v1/subscriptions/{}", world.project)),
+        ("DELETE", format!("/api/v1/subscriptions/{}", world.project)),
+    ] {
+        assert_eq!(world.call(zoe, method, &path).await.status, 404, "{method} {path}");
+    }
+    let answer = world.send("GET", &world.file(), &format!("{}If-None-Match: {}\r\n", bearer(zoe.token()), world.etag), "").await;
+    assert_eq!(answer.refusal(), not_found());
+    assert_eq!(world.logged("file_fetched"), 0);
+}
+
 #[tokio::test]
 async fn a_project_one_may_not_read_answers_as_one_that_does_not_exist() {
     let world = World::new().await;
@@ -338,6 +359,47 @@ async fn every_read_is_audited_api() {
     assert_eq!(world.logged("file_fetched"), 2);
 }
 
+#[tokio::test]
+async fn the_manifest_lists_what_one_subscribed_to_and_has_the_same_bytes_when_nothing_changed() {
+    let world = World::new().await;
+    assert_eq!(world.sync("cleo").await["projects"], json!([]));
+    world.subscribe(&world.cleo).await;
+    world.subscribe(&world.cleo).await;
+
+    let first = world.call(&world.cleo, "GET", "/api/v1/sync").await;
+    let manifest = first.json();
+    let share_id = manifest["projects"][0]["meetings"][0]["share_id"].clone();
+    let server_id = world.data.run(|store| Ok(store.server_id().to_string())).await.unwrap();
+    assert_eq!(
+        manifest,
+        json!({ "server_id": server_id, "person_id": world.cleo.id(),
+                "projects": [{ "id": world.project.to_string(), "name": "Tamarin API", "role": "reader", "template_etag": null,
+                               "meetings": [{ "id": world.entry.to_string(), "share_id": share_id,
+                                              "etag": world.etag.trim_matches('"'), "exported_at": "2026-12-11T14:40:00Z",
+                                              "shared_by": "bob Orbis", "sharer_left": false, "transcript": false,
+                                              "same_as": [] }] }],
+                "team_settings_etag": null, "min_interval_s": 3600 })
+    );
+    let etag = first.header("etag").unwrap().to_owned();
+    assert!(etag.starts_with("\"sha256:") && etag.len() == 73, "{etag}");
+
+    // Another computer of the same person, so that the minute does not apply.
+    let second = world.data.run(|store| Ok(sign_in(store, "cleo"))).await.unwrap();
+    let headers = format!("{}If-None-Match: {etag}\r\n", bearer(second.token()));
+    let answer = world.send("GET", "/api/v1/sync", &headers, "").await;
+    assert_eq!((answer.status, answer.body.as_str()), (304, ""));
+    assert_eq!(answer.header("etag"), Some(etag.as_str()));
+    assert_eq!(world.logged("file_fetched"), 0);
+
+    // More than once a minute, the unchanged answer included.
+    for who in [&world.cleo, &second] {
+        let answer = world.send("GET", "/api/v1/sync", &headers.replace(second.token(), who.token()), "").await;
+        assert_eq!(answer.refusal(), (429, "rate_limited".to_owned()));
+        let wait: u64 = answer.header("retry-after").unwrap().parse().unwrap();
+        assert!((1..=60).contains(&wait));
+    }
+}
+
 /// Guarantee G8.
 #[tokio::test]
 async fn removed_member_refused_at_once() {
@@ -346,6 +408,38 @@ async fn removed_member_refused_at_once() {
     assert_eq!(world.call(&world.cleo, "GET", &world.file()).await.status, 200);
     world.remove(&world.cleo).await;
     assert_eq!(world.call(&world.cleo, "GET", &world.file()).await.refusal(), not_found());
+}
+
+/// Guarantee G8.
+#[tokio::test]
+async fn removed_member_sync_lists_nothing() {
+    let world = World::new().await;
+    world.subscribe(&world.cleo).await;
+    world.remove(&world.cleo).await;
+    assert_eq!(world.sync("cleo").await["projects"], json!([]));
+}
+
+#[tokio::test]
+async fn a_revoked_device_and_a_closed_account_are_unauthorized() {
+    let world = World::new().await;
+    let (cleo, bob, zoe) = (world.cleo.actor, world.bob.actor, world.zoe.actor);
+    world
+        .data
+        .run(move |store| {
+            store.transaction(Time::now(), |tx| {
+                tx.revoke_device(&cleo, cleo.device.ok_or(khairan_server_store::Error::NotFound)?)?;
+                tx.administrator(&zoe)?.close_account(bob.person)
+            })
+        })
+        .await
+        .unwrap();
+    for who in [&world.cleo, &world.bob] {
+        for path in ["/api/v1/me", "/api/v1/sync", &world.file()] {
+            assert_eq!(world.call(who, "GET", path).await.refusal(), (401, "unauthorized".to_owned()));
+        }
+    }
+    world.subscribe(&world.ada).await;
+    assert_eq!(world.sync("ada").await["projects"][0]["meetings"][0]["sharer_left"], true);
 }
 
 #[tokio::test]
@@ -361,6 +455,39 @@ async fn a_meeting_is_withdrawn_by_who_shared_it() {
     assert_eq!(std::fs::read_dir(world.folder.0.join("data").join("files")).unwrap().count(), 0);
     assert_eq!(world.call(&world.bob, "DELETE", &path).await.refusal(), not_found());
     assert_eq!(world.logged("meeting_withdrawn"), 1);
+}
+
+#[tokio::test]
+async fn there_are_no_team_settings_yet() {
+    let world = World::new().await;
+    assert_eq!(world.call(&world.ada, "GET", "/api/v1/team-settings?format=1").await.refusal(), not_found());
+}
+
+/// A project that grows after people subscribed can take a manifest past what the app accepts:
+/// then there is no manifest at all, since a partial one would make the app delete.
+#[tokio::test]
+async fn a_manifest_past_the_contract_limits_is_an_error_and_never_a_part() {
+    let world = World::new().await;
+    let db = rusqlite::Connection::open(world.folder.0.join("data").join("server.db")).unwrap();
+    let ada = world.ada.id();
+    db.execute_batch(&format!(
+        "BEGIN;
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 26)
+         INSERT INTO project SELECT printf('00000000-0000-4000-8000-%012d', i), 'Made-up', '{ada}', 0 FROM n;
+         INSERT INTO project_grant SELECT id, '{ada}', 'owner', '{ada}', 0 FROM project WHERE name = 'Made-up';
+         INSERT INTO subscription SELECT '{ada}', id FROM project WHERE name = 'Made-up';
+         WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 50000)
+         INSERT INTO shared_meeting SELECT printf('10000000-0000-4000-8000-%012d', i), printf('20000000-0000-4000-8000-%012d', i), '{ada}',
+                printf('00000000-0000-4000-8000-%012d', i % 26 + 1), '{zeroes}', 0, 0, 0, NULL, NULL FROM n;
+         COMMIT;",
+        zeroes = "0".repeat(64),
+    ))
+    .unwrap();
+    let answer = world.call(&world.ada, "GET", "/api/v1/sync").await;
+    assert_eq!(answer.refusal(), (409, "limit_reached".to_owned()));
+    let lines = world.lines.lock().unwrap().clone();
+    let said = format!("fault=\"the manifest of person {ada} is past the contract's limits\"");
+    assert!(lines.iter().any(|line| line.ends_with(&said)), "{lines:#?}");
 }
 
 #[tokio::test]

@@ -371,6 +371,21 @@ server (Q19): a meeting is never shared with named people only.
   subscription that would take a person past the manifest's limits is refused (`limit_reached`; open
   question Q27).
 - Each file fetched is an audit event (G7); the manifest, which holds no meeting content, is not.
+  Nor is a `304` or a `HEAD` on a file, which give none of it.
+- A manifest is written from one transaction, whole or not at all: the app deletes the copies that it
+  does not list. Until Q27 is answered, one that grew past the contract's limits is answered `409
+  limit_reached`, which deletes nothing, and the server's log names the person.
+- The minute between two manifests of a device is counted in memory: a restart forgets it, and
+  nothing is written for it.
+
+**Requests**
+
+- One layer over all the routes asks for the access token: nothing under `/api/v1` but `/server` is
+  answered without one, a path that does not exist included. Two `Authorization` headers name nobody.
+- A file is sent a piece at a time, so many slow downloads cannot fill the memory. Its audit event is
+  on disk before the first byte leaves.
+- Who may create a project is the company's choice (#9) and has no configuration key yet: everyone
+  signed in may.
 
 **Projects and meetings**
 
