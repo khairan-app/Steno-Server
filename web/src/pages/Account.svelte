@@ -1,4 +1,5 @@
 <script lang="ts">
+  import AccessList from '../components/AccessList.svelte';
   import DataNotice from '../components/DataNotice.svelte';
   import Dialog from '../components/Dialog.svelte';
   import Problem from '../components/Problem.svelte';
@@ -92,6 +93,11 @@
     {/if}
   </section>
 {/if}
+
+<section class="section" aria-labelledby="access">
+  <h2 id="access">{t('Les projets que vous lisez, et pourquoi')}</h2>
+  <AccessList path="/web/api/me/access" self />
+</section>
 
 <DataNotice />
 

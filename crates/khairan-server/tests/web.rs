@@ -1397,3 +1397,44 @@ async fn a_role_with_an_end_is_given_said_and_gone_from_every_page_once_it_passe
     let log = zoe.get("/web/api/admin/log?kind=projects").await.json();
     assert_eq!((log["events"][0]["action"].as_str(), ends_at(&log["events"][0])), (Some("role_ended"), Some(said)));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn why_somebody_reads_is_said_to_who_may_ask_and_holds_nothing_of_a_meeting() {
+    let world = world().await;
+    let (ada, bob, cleo, dan, zoe, project) = people(&world).await;
+    let why = format!("/web/api/projects/{project}/members/{}/why", cleo.id);
+    let theirs = format!("/web/api/admin/people/{}/access", cleo.id);
+
+    for asks in [&ada, &zoe] {
+        let answer = asks.get(&why).await;
+        assert_eq!(answer.status, 200);
+        let reasons = answer.json()["reasons"].clone();
+        assert_eq!(reasons.as_array().unwrap().len(), 1);
+        assert_eq!(
+            (reasons[0]["role"].as_str(), reasons[0]["by"]["name"].as_str(), reasons[0]["by_administrator"].as_bool()),
+            (Some("reader"), Some("Ada"), Some(false))
+        );
+        assert!(reasons[0]["group"].is_null() && reasons[0]["ends_at"].is_null() && reasons[0]["at"].is_string());
+    }
+    // A plain member sees roles, not the reasons of others, nor by this door their own.
+    for (asks, status, reason) in [(&bob, 403, "forbidden"), (&cleo, 403, "forbidden"), (&dan, 404, "not_found")] {
+        assert_eq!(code(&asks.get(&why).await), (status, reason.to_owned()));
+    }
+    let nobody = format!("/web/api/projects/{project}/members/{}/why", dan.id);
+    assert_eq!(code(&ada.get(&nobody).await), (404, "not_found".to_owned()));
+
+    for asks in [&ada, &cleo, &dan] {
+        assert_eq!(code(&asks.get(&theirs).await), (403, "forbidden".to_owned()));
+    }
+    let listed = zoe.get(&theirs).await.json();
+    let mine = cleo.get("/web/api/me/access").await.json();
+    assert_eq!(listed, mine);
+    assert_eq!((mine["closed"].as_bool(), mine["more"].as_bool()), (Some(false), Some(false)));
+    assert!(mine["groups_at"].is_string());
+    assert_eq!(mine["groups_chosen"], false);
+    // Names, roles, groups and dates: an administrator who is not a member learns nothing else.
+    let mut keys: Vec<&String> = mine["projects"][0].as_object().unwrap().keys().collect();
+    keys.sort();
+    assert_eq!(keys, ["archived", "id", "name", "reasons", "role"]);
+    assert_eq!(dan.get("/web/api/me/access").await.json()["projects"], json!([]));
+}

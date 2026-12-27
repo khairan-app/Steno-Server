@@ -25,6 +25,7 @@
   <p>
     {t('Ce que vous partagez est lu par les membres du projet, ceux d’aujourd’hui et ceux qui le deviendront, ajoutés par quelqu’un ou par un groupe de l’annuaire ; un administrateur ne le lit que s’il devient membre, et les membres le voient.')}
     {t('L’assistant IA que chaque membre a choisi peut le lire aussi, comme il lit ses propres réunions.')}
+    {t('Les administrateurs voient les projets que vous lisez, par quel rôle ou quel groupe, et quand l’annuaire a dit vos groupes pour la dernière fois.')}
     {t('Les personnes qui s’occupent de la machine du serveur peuvent accéder aux fichiers.')}
   </p>
   <p>

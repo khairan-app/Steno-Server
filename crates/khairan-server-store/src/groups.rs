@@ -68,6 +68,11 @@ impl Tx<'_> {
     /// Keeps which of the chosen groups the person is in, of all those the provider says, and logs
     /// each role that changes by it.
     pub(crate) fn follow_groups(&self, person: Id, said: &[String], interface: Interface, source: Source) -> Result<(), Error> {
+        // Kept even when nothing changes: what is shown of somebody's groups is as old as this.
+        self.change(|| {
+            self.db.execute("UPDATE person SET groups_at = ?2 WHERE id = ?1", params![person, self.now])?;
+            Ok(())
+        })?;
         let chosen: Vec<(Id, String)> = self
             .db
             .prepare("SELECT id, value FROM directory_group")?

@@ -14,7 +14,9 @@ use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{AppendHeaders, IntoResponse, Redirect, Response};
 use axum::routing::{delete, get, patch, post, put};
-use khairan_server_store::{Actor, Administration, Error, GroupRole, History, Id, Member, Named, Project, Proof, Right, Role, Time, Tx};
+use khairan_server_store::{
+    Actor, Administration, Error, GroupRole, History, Id, Member, Named, PersonAccess, Project, Proof, Reason, Right, Role, Time, Tx,
+};
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 
@@ -101,6 +103,7 @@ pub(super) fn routes(web: Arc<Web>) -> Router {
     Router::new()
         .route("/web/api/me", get(me))
         .route("/web/api/me/notice", post(read_notice))
+        .route("/web/api/me/access", get(my_access))
         .route("/web/api/sign-out", post(sign_out))
         .route("/web/api/sessions", get(sessions))
         .route("/web/api/sessions/{id}", delete(end_session))
@@ -110,6 +113,7 @@ pub(super) fn routes(web: Arc<Web>) -> Router {
         .route("/web/api/projects/{id}/archive", post(archive))
         .route("/web/api/projects/{id}/reopen", post(reopen))
         .route("/web/api/projects/{id}/members/{person}", put(give_role).delete(remove_member))
+        .route("/web/api/projects/{id}/members/{person}/why", get(why))
         .route("/web/api/projects/{id}/groups", get(project_groups))
         .route("/web/api/projects/{id}/groups/{group}", put(give_group_role).delete(remove_group_role))
         .route("/web/api/projects/{id}/history", get(history))
@@ -125,6 +129,7 @@ pub(super) fn routes(web: Arc<Web>) -> Router {
         .route("/web/api/admin/people", get(all_people))
         .route("/web/api/admin/projects", get(all_projects))
         .route("/web/api/admin/projects/{id}", delete(delete_unowned_project))
+        .route("/web/api/admin/people/{id}/access", get(person_access))
         .route("/web/api/admin/people/{id}/close", post(close_account))
         .route("/web/api/admin/people/{id}/reopen", post(reopen_account))
         .route("/web/api/admin/people/{id}/revoke-devices", post(revoke_devices))
@@ -442,6 +447,46 @@ fn member(m: &Member) -> Value {
             "granted_at": own.map(|own| own.granted_at.rfc3339()), "by_administrator": m.by_administrator,
             "ends_at": own.and_then(|own| own.ends_at).map(Time::rfc3339),
             "through": m.through.iter().map(ToString::to_string).collect::<Vec<_>>() })
+}
+
+/// Why a person reads a project: names, roles, groups and dates, nothing of a meeting.
+fn reason(r: &Reason) -> Value {
+    json!({ "role": role(r.role), "group": r.group.as_ref().map(named), "by": named(&r.granted_by), "at": r.granted_at.rfc3339(),
+            "by_administrator": r.by_administrator, "ends_at": r.ends_at.map(Time::rfc3339) })
+}
+
+fn access(of: &PersonAccess) -> Value {
+    let projects: Vec<Value> = of
+        .projects
+        .iter()
+        .map(|p| {
+            json!({ "id": p.project.to_string(), "name": p.name, "archived": p.archived, "role": role(p.role),
+                    "reasons": p.reasons.iter().map(reason).collect::<Vec<_>>() })
+        })
+        .collect();
+    json!({ "projects": projects, "more": of.more, "groups_at": of.groups_at.map(Time::rfc3339), "groups_chosen": of.groups_chosen, "closed": of.closed })
+}
+
+async fn why(State(web): State<Arc<Web>>, Extension(actor): Extension<Actor>, Path((project, person)): Path<(String, String)>) -> Answer {
+    let (project, person) = (path_id(&project)?, path_id(&person)?);
+    let reasons = web
+        .run(move |tx| match manager(tx, &actor, project, false)? {
+            Manager::Owner(proof) => proof.why(person),
+            Manager::Administrator(administration) => administration.why(project, person),
+        })
+        .await?;
+    Ok(ok(&json!({ "reasons": reasons.iter().map(reason).collect::<Vec<_>>() })))
+}
+
+async fn my_access(State(web): State<Arc<Web>>, Extension(actor): Extension<Actor>) -> Answer {
+    let found = web.run(move |tx| tx.my_access(&actor)).await?;
+    Ok(ok(&access(&found)))
+}
+
+async fn person_access(State(web): State<Arc<Web>>, Extension(actor): Extension<Actor>, Path(person): Path<String>) -> Answer {
+    let person = path_id(&person)?;
+    let found = web.run(move |tx| tx.administrator(&actor)?.access_of(person)).await?;
+    Ok(ok(&access(&found)))
 }
 
 fn group_role(g: &GroupRole) -> Value {

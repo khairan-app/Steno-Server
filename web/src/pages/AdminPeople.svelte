@@ -1,4 +1,5 @@
 <script lang="ts">
+  import AccessList from '../components/AccessList.svelte';
   import AdminHead from '../components/AdminHead.svelte';
   import Dialog from '../components/Dialog.svelte';
   import Problem from '../components/Problem.svelte';
@@ -24,6 +25,7 @@
   const list = new Remote<{ people: Person[] }>('/web/api/admin/people');
   let typed = $state('');
   let shown = $state(100);
+  let opened = $state<Record<string, boolean>>({});
   const found = $derived((list.data?.people ?? []).filter((p) => matches(typed, p.name, p.email)));
 
   type What = 'close' | 'reopen' | 'revoke-devices';
@@ -83,6 +85,7 @@
             <div class="meta">{person.email || t('Sans adresse')}</div>
           </div>
           <div class="does">
+            <button type="button" class="btn sm" aria-label={t('Projets lisibles par {name}', { name: person.name })} aria-expanded={!!opened[person.id]} onclick={() => (opened[person.id] = !opened[person.id])}>{t('Projets lisibles')}</button>
             <button type="button" class="btn sm" aria-label={t('Ses actions : {name}', { name: person.name })} onclick={() => actionsOf(person)}>{t('Ses actions')}</button>
             {#if person.closed}
               <button type="button" class="btn sm" aria-label={t('Rouvrir le compte de {name}', { name: person.name })} onclick={() => ask('reopen', person)}>{t('Rouvrir le compte')}</button>
@@ -91,6 +94,7 @@
               <button type="button" class="btn sm danger" aria-label={t('Fermer le compte de {name}', { name: person.name })} onclick={() => ask('close', person)}>{t('Fermer le compte')}</button>
             {/if}
           </div>
+          {#if opened[person.id]}<AccessList path="/web/api/admin/people/{person.id}/access" />{/if}
         </li>
       {/each}
     </ul>
