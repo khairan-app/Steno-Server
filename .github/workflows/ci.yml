@@ -147,22 +147,15 @@ jobs:
       - name: The image starts as the Compose example runs it, answers and backs up
         run: .github/image-test.sh
 
-  # The scripts that prepare and sign a release (RELEASING.md), with throwaway keys, on the two
-  # shells they run with: dash, and macOS's bash 3.2. On Linux, the push of the image is tried on a
-  # registry that lives for the job.
+  # The scripts that prepare and sign a release (RELEASING.md), with throwaway keys. The push of
+  # the image is tried on a registry that lives for the job.
   release-scripts:
-    name: Release scripts (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: ubuntu-24.04, registry: "registry:3@sha256:b16f50434f3fc0f545c4b340b166b0d80f229c027859729bff1407396d006586", at: "localhost:5000" }
-          - { os: macos-15, registry: "", at: "" }
-    runs-on: ${{ matrix.os }}
+    name: Release scripts (Linux)
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     services:
       registry:
-        image: ${{ matrix.registry }}
+        image: registry:3@sha256:b16f50434f3fc0f545c4b340b166b0d80f229c027859729bff1407396d006586
         ports: ["127.0.0.1:5000:5000"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -170,15 +163,52 @@ jobs:
       - run: sh scripts/tests/workflow.sh
       - run: sh scripts/tests/release.sh
         env:
-          KHAIRAN_TEST_REGISTRY: ${{ matrix.at }}
+          KHAIRAN_TEST_REGISTRY: localhost:5000
+
+  # Whether this change can make those scripts fail on a Mac alone.
+  changes:
+    name: Changed paths
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      mac: ${{ steps.diff.outputs.mac }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - id: diff
+        env:
+          # A pull request is checked out merged into main: its first parent is main as it is now.
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before }}
+        run: |
+          mac=true
+          # Started by hand, or nothing to compare with: the Mac runs.
+          if [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] && files=$(git diff --name-only "$BASE" HEAD); then
+            grep -qE '^(scripts/|\.github/workflows/|docs/khairan-server\.example\.toml$)' <<< "$files" || mac=false
+          fi
+          echo "mac=$mac" >> "$GITHUB_OUTPUT"
+
+  # The same with macOS's own shell (bash 3.2) and tools, where a release is signed. Macs are rare:
+  # one is asked for only when it can say something the Linux job does not.
+  release-scripts-mac:
+    name: Release scripts (macOS)
+    needs: changes
+    if: needs.changes.outputs.mac == 'true'
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: sh scripts/tests/version.sh
+      - run: sh scripts/tests/workflow.sh
+      - run: sh scripts/tests/release.sh
 
   # The one check that `main` requires: any job that failed, or was cancelled, fails it. `always()`
   # makes it report even then: a skipped required check would count as passed. List every new job
-  # in `needs`.
+  # in `needs`. Only the Mac may be skipped, and only when `changes` said that it was not needed.
   ci-ok:
     name: CI
     if: always()
-    needs: [test, lint, web, static, release-scripts]
+    needs: [test, lint, web, static, release-scripts, changes, release-scripts-mac]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -187,4 +217,5 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
         run: |
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
-          jq -e 'length > 0 and all(.[]; .result == "success")' <<< "$NEEDS" >/dev/null
+          jq -e '.changes.outputs.mac as $mac | length > 0 and all(to_entries[]; .value.result == "success"
+            or (.key == "release-scripts-mac" and .value.result == "skipped" and $mac == "false"))' <<< "$NEEDS" >/dev/null
