@@ -1,0 +1,77 @@
+// Projects, roles and people, as the API gives them and as the pages say them.
+
+import { t } from '../from-app/i18n.svelte';
+
+export type Role = 'reader' | 'contributor' | 'owner';
+export const ROLES: Role[] = ['reader', 'contributor', 'owner'];
+
+export interface Named {
+  id: string;
+  name: string;
+}
+
+export interface Member extends Named {
+  role: Role;
+  closed: boolean;
+  granted_by: Named;
+  granted_at: string;
+  by_administrator: boolean;
+}
+
+export interface Project {
+  id: string;
+  name: string;
+  role: Role | null;
+  archived: boolean;
+  may_manage: boolean;
+  members: Member[];
+}
+
+export interface HistoryEvent {
+  at: string;
+  action: string;
+  by: Named | null;
+  person: Named | null;
+  role: Role | null;
+  by_administrator: boolean;
+}
+
+export function roleName(role: Role): string {
+  return { reader: t('Lecteur'), contributor: t('Contributeur'), owner: t('Propriétaire') }[role];
+}
+
+export function roleCan(role: Role): string {
+  return {
+    reader: t('Lit les réunions du projet.'),
+    contributor: t('Lit les réunions et en partage depuis l’application.'),
+    owner: t('Partage, gère les membres et le nom du projet, et peut retirer une réunion.'),
+  }[role];
+}
+
+/** One event of a project's history, as a sentence. */
+export function sentence(event: HistoryEvent): string {
+  const by = event.by?.name ?? t('Le serveur');
+  const person = event.person?.name ?? '';
+  const role = event.role ? roleName(event.role) : '';
+  const vars = { by, person, role };
+  switch (event.action) {
+    case 'project_created':
+      return t('{by} a créé le projet.', vars);
+    case 'project_renamed':
+      return t('{by} a renommé le projet.', vars);
+    case 'project_archived':
+      return t('{by} a archivé le projet.', vars);
+    case 'project_reopened':
+      return t('{by} a rouvert le projet.', vars);
+    case 'role_granted':
+      return event.by?.id === event.person?.id ? t('{by} a rejoint le projet, rôle : {role}.', vars) : t('{by} a ajouté {person}, rôle : {role}.', vars);
+    case 'role_changed':
+      return t('{by} a changé le rôle de {person} : {role}.', vars);
+    case 'role_removed':
+      return event.by?.id === event.person?.id ? t('{by} a quitté le projet.', vars) : t('{by} a retiré {person} du projet.', vars);
+    case 'meeting_removed':
+      return t('{by} a retiré une réunion partagée par {person}.', vars);
+    default:
+      return t('Le projet a changé.');
+  }
+}

@@ -1,21 +1,9 @@
 <script lang="ts">
+  import { signInAddress } from '../lib/routes';
+  import { session } from '../lib/session.svelte';
   import Icon, { type IconName } from '../from-app/Icon.svelte';
   import { t, tk } from '../from-app/i18n.svelte';
   import Logo from '../from-app/Logo.svelte';
-
-  /** What the server calls itself: a name from outside, shown as text only. */
-  let name = $state('');
-  fetch('/api/v1/server', { credentials: 'same-origin' })
-    .then((answer) => (answer.ok ? answer.json() : null))
-    .then((server: { name?: unknown } | null) => {
-      if (typeof server?.name === 'string') name = server.name;
-    })
-    // Without its name the page still says what this is, and the button still works.
-    .catch(() => {});
-
-  $effect(() => {
-    document.title = `${t('Connexion')} · ${name || 'Khairan'}`;
-  });
 
   const facts: { icon: IconName; title: string; text: string }[] = [
     { icon: 'micoff', title: tk('Jamais de son'), text: tk('L’enregistrement et l’audio restent sur l’ordinateur de chacun.') },
@@ -28,13 +16,15 @@
   ];
 </script>
 
+<svelte:head><title>{t('Connexion')} · {session.server || 'Khairan'}</title></svelte:head>
+
 <div class="card">
   <section class="door">
     <p class="product"><Logo size={22} /> <span>Khairan</span></p>
     <p class="kind">{t('Serveur de réunions')}</p>
-    <h1><bdi title={name}>{name || 'Khairan'}</bdi></h1>
+    <h1><bdi title={session.server}>{session.server || 'Khairan'}</bdi></h1>
     <p class="lead">{t('Retrouvez les comptes rendus de réunion que vos collègues ont choisi de partager, projet par projet.')}</p>
-    <a class="btn primary lg" href="/sign-in?to=%2F">{t('Se connecter')}</a>
+    <a class="btn primary lg" href={signInAddress(location.pathname)}>{t('Se connecter')}</a>
     <p class="hint">{t('Avec le compte de votre entreprise : aucun nouveau mot de passe.')}</p>
   </section>
 

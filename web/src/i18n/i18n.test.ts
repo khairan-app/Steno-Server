@@ -10,7 +10,13 @@ const sources = readdirSync(src, { recursive: true, encoding: 'utf8' })
   .map((file) => readFileSync(join(src, file), 'utf8'));
 
 /** The French texts the code asks for, whole in the call. */
-const asked = new Set(sources.flatMap((code) => [...code.matchAll(/(?<![\w.])tk?\(\s*'((?:[^'\\\n]|\\.)*)'/g)].map((m) => m[1])));
+const asked = new Set(
+  sources.flatMap((code) => [
+    ...[...code.matchAll(/(?<![\w.])tk?\(\s*'((?:[^'\\\n]|\\.)*)'/g)].map((m) => m[1]),
+    // `tn(n, one, many)` asks for both.
+    ...[...code.matchAll(/(?<![\w.])tn\([^'\n]*?,\s*'((?:[^'\\\n]|\\.)*)',\s*'((?:[^'\\\n]|\\.)*)'/g)].flatMap((m) => [m[1], m[2]]),
+  ]),
+);
 const placeholders = (s: string) => [...s.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort();
 
 describe('the two languages', () => {

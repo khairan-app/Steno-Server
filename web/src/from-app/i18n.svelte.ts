@@ -52,3 +52,24 @@ export function t(fr: string, vars?: Record<string, string | number>): string {
 export function tk(fr: string): string {
   return fr;
 }
+
+/** Singular or plural, with `{n}`. */
+export function tn(n: number, one: string, many: string, vars?: Record<string, string | number>): string {
+  return t(n > 1 || (i18n.lang === 'en' && n === 0) ? many : one, { n, ...vars });
+}
+
+/**
+ * Locale for `Intl`: the first of the browser's languages that is the interface's and names a
+ * region, so that an American browser gets `en-US`; otherwise `en-GB` or `fr-FR`.
+ */
+export function locale(): string {
+  for (const tag of navigator.languages ?? []) {
+    try {
+      const l = new Intl.Locale(tag);
+      if (l.language === i18n.lang && l.region) return l.toString();
+    } catch {
+      // Not a language tag: ignored.
+    }
+  }
+  return i18n.lang === 'en' ? 'en-GB' : 'fr-FR';
+}

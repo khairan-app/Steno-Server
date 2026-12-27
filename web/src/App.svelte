@@ -1,21 +1,47 @@
 <script lang="ts">
+  import Problem from './components/Problem.svelte';
+  import Shell from './components/Shell.svelte';
+  import { t } from './from-app/i18n.svelte';
+  import { followLink, router } from './lib/router.svelte';
+  import { routeOf } from './lib/routes';
+  import { session, start } from './lib/session.svelte';
+  import Account from './pages/Account.svelte';
   import NotFound from './pages/NotFound.svelte';
-  import Preferences from './Preferences.svelte';
+  import Projects from './pages/Projects.svelte';
   import SignIn from './pages/SignIn.svelte';
+  import Preferences from './Preferences.svelte';
 
-  // Two pages so far: the address decides once, and every link loads the page anew.
-  const home = location.pathname === '/';
+  const route = $derived(routeOf(router.path));
+  void start();
 </script>
 
-<div class="page">
-  <main>
-    {#if home}<SignIn />{:else}<NotFound />{/if}
-  </main>
-  <footer><Preferences /></footer>
-</div>
+<svelte:window onclick={(e) => session.status === 'in' && followLink(e)} />
+
+{#if session.status === 'in'}
+  <Shell>
+    {#key router.path}
+      {#if route.page === 'projects'}<Projects />
+      {:else if route.page === 'account'}<Account />
+      {:else}<NotFound />{/if}
+    {/key}
+  </Shell>
+{:else}
+  <div class="outside">
+    <main>
+      {#if session.status === 'out'}
+        <SignIn />
+      {:else if session.status === 'unreachable'}
+        <div class="alone"><Problem page failure={{ kind: 'failed' }} retry={start} /></div>
+      {:else}
+        <p class="quiet" role="status">{t('Chargement…')}</p>
+      {/if}
+    </main>
+    <footer><Preferences /></footer>
+  </div>
+{/if}
 
 <style>
-  .page {
+  .outside {
     min-height: 100dvh;
     display: grid;
     grid-template-rows: 1fr auto;
@@ -28,5 +54,8 @@
     width: 100%;
     display: grid;
     justify-items: center;
+  }
+  .alone {
+    max-width: 480px;
   }
 </style>
