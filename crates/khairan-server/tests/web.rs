@@ -899,6 +899,37 @@ impl Browser<'_> {
 /// As a browser says it of a form of these pages, which send no referrer.
 const OUR_FORM: [(&str, &str); 2] = [("Origin", "null"), ("Sec-Fetch-Site", "same-origin")];
 
+/// The same form, as the browser that is about to show the answer in place of the pages.
+const NAVIGATING: [(&str, &str); 3] = [OUR_FORM[0], OUR_FORM[1], ("Sec-Fetch-Mode", "navigate")];
+
+/// Where a refused form sends its browser back, to read why.
+fn sent_back(answer: &Answer) -> &str {
+    assert_eq!(answer.status, 303, "{}", answer.body);
+    answer.header("location").unwrap()
+}
+
+#[tokio::test]
+async fn a_download_refused_to_a_browser_sends_it_back_to_the_pages() {
+    let world = world().await;
+    let (ada, _, _, _, zoe, _) = people(&world).await;
+
+    assert_eq!(zoe.download(&zoe.form(), &NAVIGATING).await.status, 200);
+    assert_eq!(sent_back(&zoe.download("csrf=", &NAVIGATING).await), "/admin/log?download=failed");
+    assert_eq!(sent_back(&zoe.download(&format!("{}x", zoe.form()), &NAVIGATING).await), "/admin/log?download=failed");
+    assert_eq!(sent_back(&ada.download(&ada.form(), &NAVIGATING).await), "/admin/log?download=failed");
+    // Only the download is sent back: another request keeps its answer.
+    let other = world.send("POST", "/web/api/projects", &[("Cookie", &zoe.cookie), NAVIGATING[1], NAVIGATING[2]], "{}").await;
+    assert_eq!(code(&other), (403, "csrf_refused".to_owned()));
+
+    let project = format!("/web/api/projects/{}", zoe.project("Tamarin API").await);
+    while zoe.send("PATCH", &project, json!({ "name": "Sifaka" })).await.status == 204 {}
+    assert_eq!(sent_back(&zoe.download(&zoe.form(), &NAVIGATING).await), "/admin/log?download=limit");
+    assert_eq!(told(&world, "changes").len(), 1);
+
+    assert_eq!(ada.post("/web/api/sign-out", json!({})).await.status, 204);
+    assert_eq!(sent_back(&ada.download(&ada.form(), &NAVIGATING).await), "/admin/log?download=signed-out");
+}
+
 /// What a chunked body holds, and whether it came to its end.
 fn unchunked(mut body: &str) -> (String, bool) {
     let mut whole = String::new();
@@ -1119,6 +1150,7 @@ async fn a_download_that_waits_holds_up_nobody_and_one_that_is_cut_shows_it() {
     assert_eq!(code(&ada.download(&ada.form(), &OUR_FORM).await), (403, "forbidden".to_owned()));
     // No third one, and it leaves no trace of a download.
     assert!(retry_after(&zoe.download(&zoe.form(), &OUR_FORM).await) <= 60);
+    assert_eq!(sent_back(&zoe.download(&zoe.form(), &NAVIGATING).await), "/admin/log?download=busy");
     assert_eq!(told(&world, "audit_download").len(), 1);
     assert_eq!(zoe.actions("/web/api/admin/log?kind=log").await, ["audit_exported", "audit_exported"]);
 

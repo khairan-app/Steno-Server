@@ -12,7 +12,7 @@ use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::{Extension, Path, RawQuery, Request, State};
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::middleware::Next;
-use axum::response::{AppendHeaders, IntoResponse, Response};
+use axum::response::{AppendHeaders, IntoResponse, Redirect, Response};
 use axum::routing::{delete, get, post, put};
 use khairan_server_store::{Actor, Administration, Error, History, Id, Member, Named, Project, Proof, Right, Role, Time, Tx};
 use serde_json::{Value, json};
@@ -22,7 +22,7 @@ use super::{Refusal, create, id, may_create_projects, ok, role};
 use crate::data::{Checked, Data};
 use crate::directory::{Directory, FOR_A_SESSION};
 use crate::http::{self, Info, Log};
-use crate::limits::Limited;
+use crate::limits::{Limited, Reached};
 use crate::metrics::Metrics;
 use crate::oauth::{Clock, Parameters, cookies};
 use crate::sign_in::same;
@@ -145,7 +145,31 @@ impl Csrf {
 
 /// The one layer of everything under `/web/api`, paths that do not exist included: it asks for a
 /// session, and for more before anything that changes something.
-pub(super) async fn session(State(web): State<Arc<Web>>, mut request: Request, next: Next) -> Response {
+pub(super) async fn session(State(web): State<Arc<Web>>, request: Request, next: Next) -> Response {
+    // A browser shows the answer to a form in place of the pages: what refuses the download there
+    // is said by them.
+    let form = request.method() == Method::POST
+        && request.uri().path() == EXPORT
+        && matches!(only(request.headers(), "sec-fetch-mode"), Ok(Some("navigate")));
+    let answer = admit(web, request, next).await;
+    if form && answer.status().is_client_error() { back_to_the_log(answer) } else { answer }
+}
+
+/// To the log page, with why among four words of ours: nothing of the request is in the
+/// address. The log and the metrics still learn which limit refused.
+fn back_to_the_log(mut refused: Response) -> Response {
+    let why = match (refused.status(), refused.extensions().get::<Reached>()) {
+        (StatusCode::UNAUTHORIZED, _) => "signed-out",
+        (StatusCode::TOO_MANY_REQUESTS, Some(Reached { limit: "audit_download", .. })) => "busy",
+        (StatusCode::TOO_MANY_REQUESTS, _) => "limit",
+        _ => "failed",
+    };
+    let mut back = Redirect::to(&format!("/admin/log?download={why}")).into_response();
+    *back.extensions_mut() = std::mem::take(refused.extensions_mut());
+    back
+}
+
+async fn admit(web: Arc<Web>, mut request: Request, next: Next) -> Response {
     let under = request.uri().path().strip_prefix("/web/api").is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
     if !under {
         return next.run(request).await;

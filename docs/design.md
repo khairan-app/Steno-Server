@@ -875,6 +875,9 @@ routes).
   **Its last line is always its own `audit_exported` event**, whatever the period, so that a file
   can be seen to be whole even behind a proxy that hides how the answer ended. A download already
   started is sent to its end, though the person stops being an administrator meanwhile.
+  A refusal would be shown by the browser in place of the pages, as raw text: a form's navigation
+  (`Sec-Fetch-Mode: navigate`) refused with a 4xx is answered `303` to `/admin/log?download=…`, with
+  one of four words of the server's own, and the pages say the sentence.
 - **Where the pages show it**: an administrator has a « Journal » tab (the events, the verification,
   the download). An owner has « Lectures » on the project's page, beside the history: who received
   which meeting, and, from a meeting, everything the log says about it. What one person did is asked
@@ -1215,8 +1218,9 @@ The server never calls the project (G9), so nothing can tell an administrator th
   its security advisories. The project sends nothing.
 - The server knows only itself: `version` on the command line, and `GET /web/api/admin/server` for
   administrators, give the version and the date of its sources. That route also says whether they are
-  older than `version.old_after_days`, unset by default, from the date alone. The administration page
-  does not show it yet.
+  older than `version.old_after_days`, unset by default, from the date alone. The administration pages
+  show the version and the date, and then say to look for a newer one, naming the two channels above.
+  They hold no address of the project (G9): the operating guide gives them.
 - The date is `SOURCE_DATE_EPOCH` when the builder sets it, else the commit's, never the clock: the
   same sources give the same binary. A build with neither says that it has no date, and is never
   called old.

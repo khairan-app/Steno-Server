@@ -307,4 +307,13 @@ export default {
   'À la synchronisation suivante, l’application de chacun supprime alors sa copie, mais pas sur un ordinateur qui ne se connecte plus au serveur, ni dans un fichier déjà exporté.': 'At its next sync, each person’s app then deletes its copy, though not on a computer that no longer reaches the server, nor in a file already exported.',
   'J’ai lu': 'I have read this',
   'Vous pourrez relire ceci dans « Mon compte ».': 'You can read this again under “My account”.',
+  'Version {version}, construite le {date}.': 'Version {version}, built on {date}.',
+  'Version {version}, date de construction inconnue.': 'Version {version}, build date unknown.',
+  'Cette version a été construite le {date}. Vérifiez s’il en existe une plus récente.': 'This version was built on {date}. Check whether there is a newer one.',
+  'Où regarder : les versions publiées de khairan-server et ses avis de sécurité, dont le guide d’exploitation donne les adresses (section 6).': 'Where to look: the published releases of khairan-server and its security advisories, whose addresses the operating guide gives (section 6).',
+  'Ce serveur n’a rien demandé à internet : il compare seulement cette date à la durée réglée par votre entreprise.': 'This server asked nothing of the internet: it only compares this date with the period your company set.',
+  'Le fichier n’a pas été téléchargé : deux téléchargements du journal sont déjà en cours. Réessayez dans une minute.': 'The file was not downloaded: two downloads of the log are already running. Try again in a minute.',
+  'Le fichier n’a pas été téléchargé : vous avez fait trop de demandes en une minute. Réessayez dans une minute.': 'The file was not downloaded: you made too many requests in a minute. Try again in a minute.',
+  'Le fichier n’a pas été téléchargé : votre connexion avait pris fin.': 'The file was not downloaded: your connection had ended.',
+  'Le fichier n’a pas été téléchargé. Réessayez.': 'The file was not downloaded. Try again.',
 } satisfies Record<string, string>;

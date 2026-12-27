@@ -33,6 +33,18 @@ const shots: Record<string, (page: Page) => Promise<unknown>> = {
     await page.getByRole('button', { name: 'Vérifier maintenant' }).click();
     await expect(page.getByText(/Journal intact/)).toBeVisible();
   },
+  'admin-old-version': async (page) => {
+    await page.route('**/web/api/admin/server', (route) =>
+      route.fulfill({ json: { version: '0.1.0', built_at: '2026-03-03T12:00:00Z', older_than_set: true } }),
+    );
+    await page.goto('/admin/people');
+    await expect(page.getByText(/Vérifiez s’il en existe/)).toBeVisible();
+  },
+  'admin-log-refused': async (page) => {
+    await page.goto('/admin/log?download=busy');
+    await expect(page.getByRole('alert')).toBeVisible();
+    await expect(page.getByRole('listitem').first()).toBeVisible();
+  },
   'admin-log-person': async (page) => {
     await page.goto('/admin/people');
     await page.getByRole('button', { name: 'Ses actions : Chloé Nguyen' }).click();
