@@ -43,7 +43,9 @@ if linux; then sudo chown 65532:65532 "$work/client-secret" "$work/backup"; fi
 # A folder that others can write to is refused (Q51), and accepted when its mount is read-only, as
 # Kubernetes mounts a ConfigMap: the server asks the mount, not the mode alone.
 mkdir "$work/open"
-cp "$work/config.toml" "$work/client-secret" "$work/open"
+cp "$work/config.toml" "$work/open"
+# Written again, not copied: on Linux the first one is the image's user's already.
+printf 'made-up-secret\n' >"$work/open/client-secret"
 chmod 400 "$work/open/client-secret"
 if linux; then sudo chown 65532:65532 "$work/open/client-secret"; fi
 chmod 777 "$work/open"
