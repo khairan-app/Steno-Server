@@ -64,6 +64,9 @@
 {/if}
 
 <style>
+  .section > button + p {
+    margin-top: 12px;
+  }
   .what p {
     margin: 0 0 2px;
     text-wrap: pretty;
