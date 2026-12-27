@@ -1072,7 +1072,8 @@ routes).
   person and four at once, apart from the administrator's two, so that no one person keeps the log from
   being downloaded. It is read like the administrator's, the most recent event first, cut if retention
   deletes events meanwhile or after an hour, and refused to a browser with a `303` to
-  `/account?download=…`. A file is whole when the HTTP answer came to its end.
+  `/account?download=…`. A file is whole when the HTTP answer came to its end. It is cut
+  once the session that asked ends or the account is closed.
 - **Nothing counts or ranks people** (#125): no total per person, no sorting by person, no list of
   people by what they did.
 - **Verification**: one at a time for the whole server, the daily one included. Who asks while one
@@ -1085,8 +1086,9 @@ routes).
   two pieces. It is cut, without the last chunk of its HTTP answer, if retention passes what was not
   sent, after an hour, or when the client takes nothing for thirty seconds; two run at once at most.
   **Its last line is always its own `audit_exported` event**, whatever the period, so that a file
-  can be seen to be whole even behind a proxy that hides how the answer ended. A download already
-  started is sent to its end, though the person stops being an administrator meanwhile.
+  can be seen to be whole even behind a proxy that hides how the answer ended. Each
+  piece (1,000 events) asks again whether the person is signed in and an administrator: otherwise the file is cut
+  there, and what was sent before stays theirs.
   A refusal would be shown by the browser in place of the pages, as raw text: a form's navigation
   (`Sec-Fetch-Mode: navigate`) refused with a 4xx is answered `303` to `/admin/log?download=…`, with
   one of four words of the server's own, and the pages say the sentence.
@@ -1507,7 +1509,7 @@ upload of meetings, search, the MCP endpoint or the company's AI, which are not.
 | A removed employee, or one whose role ended | Keeps reading | Rights checked per request, from a role of one's own or of a group; an end date is applied before the work; the sync lists nothing; devices revocable; accounts closed by an administrator. SCIM is not built. Residual: what they exported or copied before | `removed_member_refused_at_once`, `removed_member_sync_lists_nothing`, `out_of_a_group_is_refused_at_once_and_the_subscription_ends_with_the_last_role`, `a_role_whose_end_passed_is_gone_from_the_app_at_once`, `a_second_before_it_reads_and_a_second_after_it_is_as_after_a_removal`, `a_closed_account_a_revoked_device_and_an_unknown_person_have_no_right` |
 | An administrator | Reads content through the administrator role | The role is not an input of the authorization function; the administrator view shows no content; self-granted membership is logged and visible to owners (Q9) | `admin_non_member_cannot_read`, `admin_non_member_cannot_read_api`, `an_administrator_sees_people_and_projects_with_counts_and_no_title`, `what_an_administrator_reads_in_the_log_opens_nothing` |
 | An administrator or operator | Covers their tracks | A read or a change and its event are one transaction; append-only log with a hash chain, exportable to the company's own log system. Residual: someone with root on the host can rewrite everything; `backup` writes no event, and takes all there is | `a_change_whose_event_cannot_be_written_does_not_happen`, `what_cannot_be_logged_is_not_read_and_a_write_that_fails_leaves_nothing`, `every_read_is_audited`, `a_changed_event_is_named`, `a_missing_event_is_named_in_the_middle_and_at_the_end`, `retention_does_not_erase_a_tampered_log`, `a_last_event_that_is_not_the_one_the_head_names_is_said` |
-| An administrator whose role or account is taken away during a download of the log | Goes on receiving it | The download was authorized when it started, and holds only the events of before. Residual: it runs to its end, one hour at most, with ids only | — |
+| Somebody whose role, account or sign-in is taken away during a download of the log | Goes on receiving it | Asked again at each piece: the file is cut there. Residual: what was sent before | `a_download_stops_for_an_administrator_who_is_not_one_any_more`, `a_download_stops_when_the_session_that_asked_ends_or_the_account_is_closed` |
 | Whoever steals a backup | Reads all it holds, or signs in with what is in it | It holds no token nor the hash of one, so it signs nobody in; with its key, its devices can only be signed out. Private to who wrote it. Residual: the meetings are read. Protecting backups is the operator's | `a_backup_holds_nothing_that_signs_anyone_in`, `a_session_cookie_from_before_a_backup_opens_nothing_after_its_restore`, `a_restore_brings_the_server_back_with_everyone_signed_out`, `a_backup_is_private_complete_and_passes_the_check`, `each_table_is_either_kept_or_emptied`, `a_restore_signs_out_even_a_backup_that_still_holds_the_tokens` |
 | Whoever hands the operator a backup to check or restore | Holds the command for ever, has it read another file, or brings in what they wrote | Files read only when plain files; a damaged or altered backup refused, and nothing written. Residual: a backup made to pass is taken whole, roles and key included: restore only your own | `a_pipe_or_a_link_in_place_of_a_database_file_is_refused_at_once`, `what_is_not_a_whole_backup_is_refused_and_nothing_is_written`, `a_pipe_in_place_of_the_marker_the_key_or_a_meeting_does_not_hold_the_command` |
 | The operator (host, database, backups) | Reads all stored content | Out of scope: the company hosts its own data. `export-all` is one event of the log. Documented in `SECURITY.md`; disk encryption and backup protection are the operator's | `the_export_is_one_event_by_the_operator`, `without_its_event_nothing_is_exported`, `no_credential_leaves` |

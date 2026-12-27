@@ -232,6 +232,24 @@ fn a_download_that_retention_overtakes_fails_rather_than_leave_events_out() {
 }
 
 #[test]
+fn a_download_stops_for_an_administrator_who_is_not_one_any_more() {
+    let orbis = Orbis::new();
+    many_events(&orbis, DAY, 1100);
+    let admin = format!("UPDATE person SET server_role = 'admin' WHERE id = '{}'", orbis.dan.person);
+    raw(&orbis.tmp.data()).execute(&admin, []).unwrap();
+    for (taken, given_back) in [("server_role = 'member'", "server_role = 'admin'"), ("closed_at = 1", "closed_at = NULL")] {
+        let mut whole = orbis.store.transaction(at(30), |tx| tx.administrator(&orbis.dan)?.export(Period::default())).unwrap();
+        assert!(orbis.store.export_piece(&mut whole).unwrap().is_some());
+        let set = |what: &str| raw(&orbis.tmp.data()).execute(&format!("UPDATE person SET {what} WHERE id = '{}'", orbis.dan.person), []);
+        set(taken).unwrap();
+        assert!(matches!(orbis.store.export_piece(&mut whole), Err(Error::Forbidden | Error::Unauthorized)), "{taken}");
+        // What was not sent is still there to send: only the right was missing.
+        set(given_back).unwrap();
+        assert!(orbis.store.export_piece(&mut whole).unwrap().is_some());
+    }
+}
+
+#[test]
 fn verifying_and_downloading_take_no_turn_on_the_connection_that_writes() {
     let orbis = Orbis::new();
     let mut whole = export(&orbis, Period::default());

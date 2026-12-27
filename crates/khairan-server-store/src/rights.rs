@@ -113,18 +113,31 @@ pub(crate) fn project_name(name: &str) -> Result<String, Error> {
     Ok(name)
 }
 
+/// Whether the actor is still signed in, on any connection: what is sent in pieces asks again at
+/// each.
+pub(crate) fn signed_in(db: &Connection, actor: &Actor) -> Result<(), Error> {
+    let known: bool = db.query_row(
+        "SELECT EXISTS (SELECT 1 FROM person WHERE id = ?1 AND closed_at IS NULL)
+         AND (?2 IS NULL OR EXISTS (SELECT 1 FROM device WHERE id = ?2 AND person_id = ?1 AND revoked_at IS NULL))
+         AND (?3 IS NULL OR EXISTS (SELECT 1 FROM session WHERE id = ?3 AND person_id = ?1))",
+        params![actor.person, actor.device, actor.session],
+        |r| r.get(0),
+    )?;
+    if known { Ok(()) } else { Err(Error::Unauthorized) }
+}
+
+/// Whether the actor is still signed in and administers the server.
+pub(crate) fn administers(db: &Connection, actor: &Actor) -> Result<(), Error> {
+    signed_in(db, actor)?;
+    let admin: bool = db.query_row("SELECT server_role <> 'member' FROM person WHERE id = ?1", [actor.person], |r| r.get(0))?;
+    if admin { Ok(()) } else { Err(Error::Forbidden) }
+}
+
 impl<'t> Tx<'t> {
     /// Refuses a closed account, an unknown person, a device that is revoked or someone else's, and
     /// a session that was ended.
     pub(crate) fn check_actor(&self, actor: &Actor) -> Result<(), Error> {
-        let known: bool = self.db.query_row(
-            "SELECT EXISTS (SELECT 1 FROM person WHERE id = ?1 AND closed_at IS NULL)
-             AND (?2 IS NULL OR EXISTS (SELECT 1 FROM device WHERE id = ?2 AND person_id = ?1 AND revoked_at IS NULL))
-             AND (?3 IS NULL OR EXISTS (SELECT 1 FROM session WHERE id = ?3 AND person_id = ?1))",
-            params![actor.person, actor.device, actor.session],
-            |r| r.get(0),
-        )?;
-        if known { Ok(()) } else { Err(Error::Unauthorized) }
+        signed_in(&self.db, actor)
     }
 
     /// The person's role there: the highest of their own and of their groups'.
@@ -328,9 +341,8 @@ impl<'t> Tx<'t> {
 
     /// Checks the administrator role. It gives no right on any project.
     pub fn administrator(&'t self, actor: &Actor) -> Result<Administration<'t>, Error> {
-        self.check_actor(actor)?;
-        let admin: bool = self.db.query_row("SELECT server_role <> 'member' FROM person WHERE id = ?1", [actor.person], |r| r.get(0))?;
-        if admin { Ok(Administration { tx: self, actor: *actor }) } else { Err(Error::Forbidden) }
+        administers(&self.db, actor)?;
+        Ok(Administration { tx: self, actor: *actor })
     }
 
     /// Gives or takes the administrator role as the group at the identity provider says, and logs

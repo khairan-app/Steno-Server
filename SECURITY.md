@@ -186,8 +186,6 @@ The residual risks, in one place. Nothing in the server prevents these.
   day, within the bounds of `docs/design.md`, section 6.
 - An administrator can join a project (it shows to its owners), remove its owners, or close their
   accounts and then delete it. The log holds each step.
-- A download of the audit log that has started goes to its end, an hour at most, even when the
-  administrator's role or account is taken away meanwhile.
 - `backup` takes all there is and writes no event in the log; `export-all` writes one.
 - A backup holds every shared meeting.
 - Connections held from one machine are not bounded, and requests to the app's or the pages' routes with a credential that opens nothing

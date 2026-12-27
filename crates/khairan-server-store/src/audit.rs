@@ -14,6 +14,7 @@ use rusqlite::{Connection, OpenFlags, Row, Statement, params, params_from_iter};
 use sha2::{Digest, Sha256};
 
 use crate::policy::PolicyChange;
+use crate::rights::administers;
 use crate::value::{Time, hex};
 use crate::{Actor, Error, Id, Role, Store, Tx};
 
@@ -438,6 +439,8 @@ pub(crate) const PIECE: i64 = 1000;
 /// [`crate::Administration::export`] makes one.
 #[derive(Debug)]
 pub struct Export {
+    /// Who asked for it, and must administer the server at each piece.
+    pub(crate) actor: Actor,
     /// The last event sent.
     pub(crate) after: i64,
     /// The last one to send: the event of the download itself.
@@ -448,10 +451,12 @@ pub struct Export {
 
 /// The next piece of a download, `None` when it is whole. It holds no transaction between two
 /// pieces: a slow client keeps nothing of the database. Retention deleting what was not sent yet
-/// is an error, so that the download is cut rather than short.
+/// is an error, so that the download is cut rather than short; so is an administrator who signed out,
+/// or is not one any more.
 pub(crate) fn export_piece(database: &Path, export: &mut Export) -> Result<Option<String>, Error> {
     let db = reader(database)?;
     let snapshot = db.unchecked_transaction()?;
+    administers(&snapshot, &export.actor)?;
     let start: i64 = snapshot.query_row("SELECT start_seq FROM audit_head", [], |r| r.get(0))?;
     let mut piece = String::new();
     // A period may leave many pieces empty.
