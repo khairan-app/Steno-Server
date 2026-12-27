@@ -905,7 +905,7 @@ today.
 
 The settings are in the app's existing, stable team settings format (TOML, `steno_format = 1`): **one file, the same
 for the whole company** (**decided on 2026-12-27**, Q24), none for a project in the first version. The configuration
-names it; an editor for administrators comes later (#74). `GET /api/v1/team-settings` returns it (contract), and
+names it; the pages show it to administrators and do not change it (#74). `GET /api/v1/team-settings` returns it (contract), and
 the app applies it as a settings import. The server adds no key to that format until the contract defines the table
 it reserves, `[company_ai]`; its own policies (transcripts allowed, sync interval) come from `GET /api/v1/server`.
 Its excluded titles are also used by the upload check (G3).
@@ -1156,9 +1156,15 @@ is its design language and its building blocks, not its screens.
 - **An owner** archives and reopens a project, and deletes it by typing its name, told what goes and
   what stays. An administrator deletes, from the list, only a project that no owner is left to delete.
 - **My account**: the browsers and devices connected, ending each.
-- **Administration**, shown to administrators only: people (close an account, open it again, sign out its devices)
-  and projects (counts, never content). A project one is not a member of can be managed there, and
-  joining it is seen by its owners.
+- **Administration**, shown to administrators only: people (close an account, open it again, sign out its devices),
+  projects (counts, never content), groups, the rules and the log. A project one is not a member of can be
+  managed there, and joining it is seen by its owners.
+- **« Règles »** (#74) says, in sentences and with its key of the configuration, every rule the server runs
+  with, and shows the team settings as the apps receive them. It is **read only**: a rule is changed in the
+  configuration file, which whoever runs the server keeps, and the pages hold no editor of the team settings
+  (one file for the whole company, named by the operator, Q24). The names of the groups that the
+  configuration holds are not shown, as the log does not hold them, nor is any path, address or secret.
+  Reading it is no event. A test fails when a rule of `Rules` has no sentence.
 - A page is shown by its address (`/`, `/projects/{id}`, `/account`, `/admin/…`); the server answers
   them all with the same file, and `/web/api` decides what may be read or done. What the pages hide
   is a convenience, never the rule.

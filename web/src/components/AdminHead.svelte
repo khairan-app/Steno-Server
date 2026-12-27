@@ -4,7 +4,7 @@
   import { Remote } from '../lib/remote.svelte';
   import { arrival } from '../lib/router.svelte';
 
-  let { title, here }: { title: string; here: 'people' | 'projects' | 'groups' | 'log' } = $props();
+  let { title, here }: { title: string; here: 'people' | 'projects' | 'groups' | 'rules' | 'log' } = $props();
 
   // What the server says of itself. Without an answer the page does its work all the same.
   const server = new Remote<{ version: string; built_at: string | null; older_than_set: boolean }>('/web/api/admin/server');
@@ -32,6 +32,7 @@
   <a href="/admin/people" aria-current={here === 'people' ? 'page' : undefined}>{t('Personnes')}</a>
   <a href="/admin/projects" aria-current={here === 'projects' ? 'page' : undefined}>{t('Projets')}</a>
   <a href="/admin/groups" aria-current={here === 'groups' ? 'page' : undefined}>{t('Groupes')}</a>
+  <a href="/admin/rules" aria-current={here === 'rules' ? 'page' : undefined}>{t('Règles')}</a>
   <a href="/admin/log" aria-current={here === 'log' ? 'page' : undefined}>{t('Journal')}</a>
 </nav>
 
@@ -43,6 +44,7 @@
   }
   nav {
     display: flex;
+    flex-wrap: wrap;
     gap: 4px;
     margin-top: 20px;
     border-bottom: 1px solid var(--line-strong);
@@ -55,6 +57,12 @@
     color: var(--text-2);
     border-bottom: 2px solid transparent;
     margin-bottom: -1px;
+  }
+  /* The five tabs on one line of a phone. */
+  @media (max-width: 520px) {
+    a {
+      padding: 8px 6px;
+    }
   }
   a[aria-current='page'] {
     color: var(--accent-text);

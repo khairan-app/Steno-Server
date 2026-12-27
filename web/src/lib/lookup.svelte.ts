@@ -3,4 +3,5 @@
 
 import type { Named } from './projects';
 
-export const lookup = $state<{ person: Named | null }>({ person: null });
+/** `kind`: the events a link of another page asks the log for. */
+export const lookup = $state<{ person: Named | null; kind: string }>({ person: null, kind: '' });

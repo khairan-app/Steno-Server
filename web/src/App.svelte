@@ -10,6 +10,7 @@
   import AdminLog from './pages/AdminLog.svelte';
   import AdminPeople from './pages/AdminPeople.svelte';
   import AdminProjects from './pages/AdminProjects.svelte';
+  import AdminRules from './pages/AdminRules.svelte';
   import NotFound from './pages/NotFound.svelte';
   import Project from './pages/Project.svelte';
   import Projects from './pages/Projects.svelte';
@@ -31,6 +32,7 @@
       {:else if route.page === 'admin-people'}<AdminPeople />
       {:else if route.page === 'admin-projects'}<AdminProjects />
       {:else if route.page === 'admin-groups'}<AdminGroups />
+      {:else if route.page === 'admin-rules'}<AdminRules />
       {:else if route.page === 'admin-log'}<AdminLog />
       {:else}<NotFound />{/if}
     {/key}

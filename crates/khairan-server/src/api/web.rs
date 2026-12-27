@@ -15,7 +15,8 @@ use axum::middleware::Next;
 use axum::response::{AppendHeaders, IntoResponse, Redirect, Response};
 use axum::routing::{delete, get, patch, post, put};
 use khairan_server_store::{
-    Actor, Administration, Error, GroupRole, History, Id, Member, Named, PersonAccess, Project, Proof, Reason, Right, Role, Time, Tx,
+    Actor, Administration, Creators, Error, GroupRole, History, Id, Member, Named, PersonAccess, Project, Proof, Reason, Right, Role,
+    Rules, Time, Tx,
 };
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
@@ -55,6 +56,8 @@ pub(super) struct Web {
     log: Log,
     metrics: Arc<Metrics>,
     old_after_days: Option<u32>,
+    /// What `GET /web/api/admin/rules` answers: it is the configuration's, which a restart changes.
+    rules: Value,
 }
 
 impl Web {
@@ -79,6 +82,7 @@ impl Web {
             log,
             metrics,
             old_after_days: info.old_after_days,
+            rules: rules(info),
         })
     }
 
@@ -124,6 +128,7 @@ pub(super) fn routes(web: Arc<Web>) -> Router {
         .route(EXPORT, post(journal::export))
         .route("/web/api/people", get(people))
         .route("/web/api/admin/server", get(server))
+        .route("/web/api/admin/rules", get(read_rules))
         .route("/web/api/admin/groups", get(groups).post(add_group))
         .route("/web/api/admin/groups/{id}", patch(rename_group).delete(remove_group))
         .route("/web/api/admin/people", get(all_people))
@@ -776,6 +781,45 @@ async fn people(State(web): State<Arc<Web>>, Extension(actor): Extension<Actor>,
         .await?;
     let found: Vec<Value> = found.iter().map(|p| json!({ "id": p.id.to_string(), "name": p.name, "email": p.email })).collect();
     Ok(ok(&json!({ "people": found })))
+}
+
+/// The rules in the words the log uses: never the name of a group, a path or an address. Every field
+/// is named here, so that a rule added later does not compile until it is said or left out on purpose.
+fn rules(info: &Info) -> Value {
+    let Rules {
+        transcripts_allowed,
+        min_sync_interval_s,
+        project_creators,
+        audit_retention_days,
+        sign_in_days,
+        max_file_bytes,
+        allowed_groups,
+        admin_group,
+        // A digest, for the log. The text itself is below.
+        team_settings: _,
+    } = &info.rules;
+    let project_creators = match project_creators {
+        Creators::Everyone => "everyone",
+        Creators::Administrators => "administrators",
+        Creators::Groups(_) => "some_groups",
+    };
+    json!({
+        "transcripts_allowed": transcripts_allowed,
+        "min_sync_interval_s": min_sync_interval_s,
+        "project_creators": project_creators,
+        "audit_retention_days": audit_retention_days,
+        "sign_in_days": sign_in_days,
+        "max_file_bytes": max_file_bytes,
+        "allowed_groups": if allowed_groups.is_some() { "some_groups" } else { "everyone" },
+        "admin_group": if admin_group.is_some() { "one_group" } else { "none" },
+        "old_after_days": info.old_after_days,
+        "team_settings": info.team_settings.as_deref().map(|team| json!({ "text": team.text(), "left_out": team.kept_back() })),
+    })
+}
+
+async fn read_rules(State(web): State<Arc<Web>>, Extension(actor): Extension<Actor>) -> Answer {
+    web.run(move |tx| tx.administrator(&actor).map(drop)).await?;
+    Ok(ok(&web.rules))
 }
 
 /// The version, and whether it is older than the operator set: the server asks nobody (#97).

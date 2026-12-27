@@ -196,6 +196,17 @@ async fn upkeep_and_a_panic_write_no_content() {
     maintain(&world.data, 30, &log, &Default::default()).await;
 
     let info = Info {
+        rules: khairan_server_store::Rules {
+            transcripts_allowed: true,
+            min_sync_interval_s: 1800,
+            project_creators: khairan_server_store::Creators::Everyone,
+            audit_retention_days: 365,
+            sign_in_days: 7,
+            max_file_bytes: 33_554_432,
+            allowed_groups: None,
+            admin_group: None,
+            team_settings: None,
+        },
         server_id: "made-up".to_owned(),
         name: MARKER.to_owned(),
         public_url: ORIGIN.to_owned(),
