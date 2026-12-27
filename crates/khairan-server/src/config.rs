@@ -343,11 +343,15 @@ fn host_of(authority: &str) -> Option<&str> {
         }
         (host, port)
     };
-    let port_is_valid = |port: &str| port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok_and(|n| n > 0);
+    let port_is_valid = |port: &str| port.bytes().all(|b| b.is_ascii_digit()) && !port.starts_with('0') && port.parse::<u16>().is_ok();
     port.is_none_or(port_is_valid).then_some(host)
 }
 
 fn public_origin(url: &str, development: bool) -> Result<(), String> {
+    // The app compares origins, and an origin leaves out its scheme's own port.
+    if url.ends_with(if url.starts_with("https://") { ":443" } else { ":80" }) {
+        return Err("writes out the port its scheme already means: leave it out".to_owned());
+    }
     if url.strip_prefix("https://").and_then(host_of).is_some() {
         return Ok(());
     }

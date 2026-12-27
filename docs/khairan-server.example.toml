@@ -26,7 +26,8 @@ listen = "127.0.0.1:8080"
 # without them, forwarded addresses are ignored.
 addresses = ["127.0.0.1"]
 
-# TLS ended by the server itself (PEM files). The key must be readable by its owner only.
+# TLS ended by the server itself (PEM files). The key must be readable by its owner only. Both are
+# read once, at start: restart the server after renewing them.
 #[tls]
 #certificate_file = "/etc/khairan-server/certificate.pem"
 #key_file = "/etc/khairan-server/key.pem"

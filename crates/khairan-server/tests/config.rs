@@ -206,6 +206,9 @@ fn the_public_url_is_an_https_origin() {
         "https://khairan.orbis.example#x",
         "https://lea@khairan.orbis.example",
         "https://khairan.orbis.example:0",
+        "https://khairan.orbis.example:443",
+        "https://[2001:db8::1]:443",
+        "https://khairan.orbis.example:08443",
         "https://khairan.orbis.example:65536",
         "https://khairan.orbis.example:+443",
         "https://khairan orbis.example",
@@ -216,7 +219,7 @@ fn the_public_url_is_an_https_origin() {
     ] {
         Site::new().with("https://khairan.orbis.example", url).refused(&["public_url"]);
     }
-    for url in ["https://khairan.orbis.example:8443", "https://192.0.2.10", "https://[2001:db8::1]:443"] {
+    for url in ["https://khairan.orbis.example:8443", "https://192.0.2.10", "https://[2001:db8::1]:8443"] {
         assert_eq!(Site::new().with("https://khairan.orbis.example", url).load().unwrap().public_url, url);
     }
 }
@@ -230,7 +233,7 @@ fn plain_http_in_the_public_url_is_for_development_on_the_loopback_only() {
         assert!(with(url, "").is_err(), "{url} without the switch");
         with(url, "insecure_development = true\n").unwrap();
     }
-    for url in ["http://localhost", "http://127.0.0.2", "http://192.0.2.10", "http://127.0.0.1.orbis.example"] {
+    for url in ["http://127.0.0.1:80", "http://localhost", "http://127.0.0.2", "http://192.0.2.10", "http://127.0.0.1.orbis.example"] {
         assert!(with(url, "insecure_development = true\n").is_err(), "{url}");
     }
 }
