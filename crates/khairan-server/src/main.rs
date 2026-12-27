@@ -2,10 +2,11 @@
 
 use std::ffi::OsString;
 use std::io::{self, Write as _};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use khairan_server::api::app;
 use khairan_server::config::{self, Config, SECRET_VARIABLE};
@@ -13,6 +14,7 @@ use khairan_server::data::{Data, maintain_daily};
 use khairan_server::http::{Info, Limits, Log, panic_report, serve, stop_signal};
 use khairan_server::oauth;
 use khairan_server::sign_in::{Provider, outbound};
+use khairan_server_outbound::ask_own_health;
 use khairan_server_store::{Id, Operator, Person, Store, Time, Verification, check_backup, restore};
 use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
@@ -34,6 +36,7 @@ Commands:
                                 Fill an empty data directory from a backup, server stopped
   check [<backup folder>] --config <file>
                                 Look for damage in the data directory, or in a backup
+  health --config <file>        Ask the server running on this computer whether it answers
   version                       Print the version of this server
   help                          Print this help";
 
@@ -51,6 +54,7 @@ enum Command {
     Restore(PathBuf, PathBuf),
     /// Of a backup folder when there is one, of the data directory otherwise.
     Check(Option<PathBuf>, PathBuf),
+    Health(PathBuf),
     Version,
     Help,
 }
@@ -64,6 +68,7 @@ fn parse(args: &[OsString]) -> Result<Command, String> {
     // An argument that is not UTF-8 matches no command and no option: its lossy form is only shown.
     let (command, rest) = match first.to_str() {
         Some("serve") => with_config("serve", rest, Command::Serve)?,
+        Some("health") => with_config("health", rest, Command::Health)?,
         Some("check-config") => with_config("check-config", rest, Command::CheckConfig)?,
         Some("admin") => match rest.split_first().and_then(|(what, rest)| Some((what.to_str()?, rest))) {
             Some(("list", rest)) => with_config("admin list", rest, Command::ListPeople)?,
@@ -260,6 +265,20 @@ fn check(config: &Config, folder: Option<&Path>) -> Result<(), String> {
     }
 }
 
+/// What a container asks of its own server. Silent when it answers.
+fn health(config: &Config) -> Result<(), String> {
+    // A server that listens on every address is asked on the loopback one.
+    let address = match config.listen.ip() {
+        IpAddr::V4(ip) if ip.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
+        IpAddr::V6(ip) if ip.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
+        ip => ip,
+    };
+    let address = SocketAddr::new(address, config.listen.port());
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| format!("cannot start: {e}"))?;
+    let asked = ask_own_health(address, config.tls.is_some(), Duration::from_secs(3));
+    runtime.block_on(asked).map_err(|why| format!("not healthy at {address}: {why}"))
+}
+
 /// `println` panics when the reader has gone.
 fn print(line: std::fmt::Arguments<'_>) -> Result<(), String> {
     writeln!(io::stdout(), "{line}").map_err(|e| format!("cannot write the answer: {e}"))
@@ -297,6 +316,7 @@ fn main() -> ExitCode {
         Ok(Command::ExportAudit(file)) => return with(file, |config| export_audit(&config)),
         Ok(Command::Backup(folder, file)) => return with(file, |config| backup(&config, &folder)),
         Ok(Command::Restore(folder, file)) => return with(file, |config| restore_from(&config, &folder)),
+        Ok(Command::Health(file)) => return with(file, |config| health(&config)),
         Ok(Command::Check(folder, file)) => return with(file, |config| check(&config, folder.as_deref())),
         Err(reason) => {
             eprintln!("{reason}\n\n{USAGE}");

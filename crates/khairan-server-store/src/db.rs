@@ -46,11 +46,12 @@ pub(crate) fn configure(db: &Connection) -> Result<(), Error> {
     harden(db)
 }
 
-/// What every connection that writes is set to.
+/// What every connection that writes is set to. Temporary data stays in memory: a read-only
+/// container has no folder for it.
 pub(crate) fn harden(db: &Connection) -> Result<(), Error> {
     db.execute_batch(
         "PRAGMA synchronous = FULL; PRAGMA fullfsync = ON; PRAGMA checkpoint_fullfsync = ON;
-         PRAGMA foreign_keys = ON; PRAGMA trusted_schema = OFF;",
+         PRAGMA foreign_keys = ON; PRAGMA trusted_schema = OFF; PRAGMA temp_store = MEMORY;",
     )?;
     Ok(())
 }

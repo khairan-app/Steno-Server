@@ -15,6 +15,7 @@ use hyper::client::conn::http1;
 use hyper::http::header::{HOST, HeaderValue, USER_AGENT};
 use hyper::http::{Request, Response, Uri};
 use hyper_util::rt::TokioIo;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 use tokio_rustls::TlsConnector;
@@ -101,6 +102,30 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+/// Asks the server running on this computer whether it answers, for the health check of a
+/// container, which has no other program to ask with. It refuses any address but a loopback one, so
+/// it can be turned on nobody.
+///
+/// Where the server ends TLS itself, the certificate is made for its public name, not for this
+/// address: what is asked in clear is then refused with a TLS alert, which shows as well that the
+/// server is reading, and no certificate is accepted unchecked.
+pub async fn ask_own_health(server: SocketAddr, tls: bool, within: Duration) -> Result<(), &'static str> {
+    if !server.ip().is_loopback() {
+        return Err("only this computer is asked");
+    }
+    let answered = async {
+        let mut stream = TcpStream::connect(server).await.map_err(|_error| "nothing is listening")?;
+        let request = b"GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+        stream.write_all(request).await.map_err(|_error| "the server closed the connection")?;
+        // What tells them apart: the status of an HTTP answer, or the first byte of a TLS alert.
+        let expected: &[u8] = if tls { &[0x15] } else { b"HTTP/1.1 200" };
+        let mut start = vec![0; expected.len()];
+        stream.read_exact(&mut start).await.map_err(|_error| "the server did not answer")?;
+        if start == expected { Ok(()) } else { Err("the server does not answer as it should") }
+    };
+    timeout(within, answered).await.unwrap_or(Err("the server took too long to answer"))
+}
 
 /// The client. It reaches the hosts it was built with and no other.
 pub struct Outbound {

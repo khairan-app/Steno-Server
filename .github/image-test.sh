@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# Runs deploy/compose.yaml as an operator is told to, with a made-up certificate and secret, and asks
+# the server for what an operator asks. Publishes nothing. Needs the image tagged `khairan-server`
+# and sudo on Linux (the secret and the backup folder go to the image's user).
+set -euo pipefail
+
+work=$(mktemp -d)
+# Docker Desktop shows a mounted file as its user's own; Linux does not.
+linux() { [ "$(uname)" = Linux ]; }
+compose() { docker compose --project-directory "$work" --project-name khairan-image-test "$@"; }
+cleanup() {
+    status=$?
+    [ "$status" = 0 ] || compose logs --no-color | tail -50
+    compose down --volumes --timeout 15 >/dev/null 2>&1 || true
+    if linux; then sudo rm -rf "$work"; else rm -rf "$work"; fi
+}
+trap cleanup EXIT
+
+# The owner and mode of the two directories, as the image holds them: a volume takes them from there.
+files=$(docker create khairan-server)
+listing=$(docker export "$files" | tar -tv --numeric-owner -f -)
+docker rm "$files" >/dev/null
+grep -E ' (var/|var/lib/|var/lib/khairan-server/|backup/)$' <<<"$listing"
+grep -qE '^drwx------.*65532.+65532.* var/lib/khairan-server/$' <<<"$listing"
+grep -qE '^drwx------.*65532.+65532.* backup/$' <<<"$listing"
+grep -qE '^drwxr-xr-x.* var/lib/$' <<<"$listing"
+
+cp deploy/compose.yaml deploy/Caddyfile deploy/config.toml "$work"
+# The one change to the example: a free port of this computer, since a runner may hold 443.
+sed -i.bak 's/ports: \["443:443"\]/ports: ["127.0.0.1::443"]/' "$work/compose.yaml"
+grep -q '127.0.0.1::443' "$work/compose.yaml"
+mkdir "$work/tls"
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 \
+    -subj '/CN=meetings.orbis.example' -addext 'subjectAltName=DNS:meetings.orbis.example' \
+    -keyout "$work/tls/key.pem" -out "$work/tls/certificate.pem" 2>/dev/null
+printf 'made-up-secret\n' >"$work/client-secret"
+chmod 644 "$work/config.toml"
+# The server refuses a secret that another user can read.
+chmod 400 "$work/client-secret"
+mkdir -m 700 "$work/backup"
+if linux; then sudo chown 65532:65532 "$work/client-secret" "$work/backup"; fi
+
+compose up --detach
+id=$(compose ps --quiet server)
+
+for _ in $(seq 30); do
+    health=$(docker inspect --format '{{.State.Health.Status}}' "$id")
+    [ "$health" = healthy ] && break
+    sleep 1
+done
+echo "health: $health"
+[ "$health" = healthy ]
+
+# Read only, no capability, not root: as the engine runs it, not as the file says.
+docker inspect --format '{{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.Config.User}}' "$id" |
+    tee /dev/stderr | grep -qx 'true \[ALL\] 65532:65532'
+
+echo "GET /api/v1/server, through the proxy:"
+port=$(compose port proxy 443)
+curl --fail --silent --show-error --retry 5 --retry-all-errors --cacert "$work/tls/certificate.pem" \
+    --connect-to "meetings.orbis.example:443:127.0.0.1:${port##*:}" https://meetings.orbis.example/api/v1/server |
+    tee /dev/stderr | grep -q '"name":"Orbis meetings"'
+echo
+
+exec_server() { docker exec "$id" /khairan-server "$@" --config /etc/khairan-server/config.toml; }
+exec_server backup /backup/first
+exec_server check /backup/first
+
+compose stop --timeout 15 server
+[ "$(docker inspect --format '{{.State.ExitCode}}' "$id")" = 0 ]
+docker logs "$id" 2>&1 | tail -20

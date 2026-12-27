@@ -1,0 +1,43 @@
+# The server behind a reverse proxy that ends TLS (docs/operating.md). Orbis and its addresses are
+# made up: put your own, here and in the three files beside this one.
+name: khairan
+
+services:
+  proxy:
+    image: caddy:2.10-alpine
+    restart: unless-stopped
+    ports: ["443:443"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./tls:/etc/caddy/tls:ro
+      - caddy-data:/data
+    networks:
+      inside:
+        # The one address the server believes about who calls: [reverse_proxy] in config.toml.
+        ipv4_address: 172.30.57.250
+
+  server:
+    image: khairan-server
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - data:/var/lib/khairan-server
+      # A folder of the host, so that backups can be copied away and deleted.
+      - ./backup:/backup
+      - ./config.toml:/etc/khairan-server/config.toml:ro
+      - ./client-secret:/etc/khairan-server/client-secret:ro
+      # The image has no certificate authority: the server trusts those of this host.
+      - /etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro
+    networks: [inside]
+
+networks:
+  inside:
+    ipam:
+      config:
+        - subnet: 172.30.57.0/24
+
+volumes:
+  data:
+  caddy-data:
