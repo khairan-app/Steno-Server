@@ -14,10 +14,10 @@
 <text x="1826" y="85.1" font-family="Helvetica, Arial, sans-serif" font-size="16" fill="#1e1e1e" xml:space="preserve">G1 to G10: guarantees, listed at the bottom</text>
 <text x="0" y="170.7" font-family="Helvetica, Arial, sans-serif" font-size="22" fill="#343a40" xml:space="preserve">1 · People and their tools</text>
 <rect x="0" y="186" width="746.6666666666666" height="229.2" rx="10" fill="#d3f9d8" stroke="#2f9e44" stroke-width="1"/>
-<text x="14" y="215.9" font-family="Helvetica, Arial, sans-serif" font-size="19" fill="#2f9e44" xml:space="preserve">Sténo app, on each employee&#x27;s computer</text>
+<text x="14" y="215.9" font-family="Helvetica, Arial, sans-serif" font-size="19" fill="#2f9e44" xml:space="preserve">Khairan app, on each employee&#x27;s computer</text>
 <text x="14" y="237.1" font-family="Helvetica, Arial, sans-serif" font-size="14" fill="#495057" xml:space="preserve">App repository (MIT) · Tauri 2 desktop app, Rust core, local SQLite · macOS, Linux, Windows in preview</text>
 <text x="14" y="262.1" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">- Audio, transcription, kept audio, confidential meetings and asides stay here (G1, G3)</text>
-<text x="14" y="279.3" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">- Sends: the share button sends a meeting or a project as a `.steno` file (a zip of JSON entries, text</text>
+<text x="14" y="279.3" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">- Sends: the share button sends a meeting or a project as a `.khairan` file (a zip of JSON entries, text</text>
 <text x="14" y="296.6" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">  only), and only on the user&#x27;s action (G2)</text>
 <text x="14" y="313.8" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">- Summary, decisions and actions by default; the transcript only when ticked (G4)</text>
 <text x="14" y="331.1" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">- Receives: the meetings shared in the projects the person subscribed to; periodic fetch every 30</text>
@@ -40,7 +40,7 @@
 <text x="1547.3333333333333" y="262.1" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">- Streamable HTTP transport at /mcp</text>
 <text x="1547.3333333333333" y="279.3" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">- OAuth: the server is the authorization server; read-only scopes; same device and token model as the</text>
 <text x="1547.3333333333333" y="296.6" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">  app</text>
-<text x="1547.3333333333333" y="313.8" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">- Tools keep the names, parameters and result fields of the app&#x27;s `steno mcp`, stable in 1.x</text>
+<text x="1547.3333333333333" y="313.8" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">- Tools keep the names, parameters and result fields of the app&#x27;s `khairan mcp`, stable in 1.x</text>
 <text x="1547.3333333333333" y="331.1" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">- Sees only what the person may read now; meeting text arrives as data, never as instructions</text>
 <text x="1547.3333333333333" y="348.3" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">- Open: what a company may restrict here (#104)</text>
 <text x="0" y="497.9" font-family="Helvetica, Arial, sans-serif" font-size="22" fill="#343a40" xml:space="preserve">2 · Transport</text>
@@ -51,7 +51,7 @@
 <text x="14" y="601.7" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">- Company certificate authorities, for the app and for the server&#x27;s outbound calls: #98</text>
 <line x1="373.3333333333333" y1="421.2" x2="373.3333333333333" y2="505.2" stroke="#1e1e1e" stroke-width="2" marker-end="url(#head)" marker-start="url(#tail)"/>
 <text x="387.3333333333333" y="451.3" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#343a40" xml:space="preserve">HTTPS · /api/v1 · both ways; the app always calls, the server never calls the app</text>
-<text x="387.3333333333333" y="468.6" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#343a40" xml:space="preserve">up: meetings and projects (`.steno` files) · down: the sync manifest and the shared meetings</text>
+<text x="387.3333333333333" y="468.6" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#343a40" xml:space="preserve">up: meetings and projects (`.khairan` files) · down: the sync manifest and the shared meetings</text>
 <line x1="1140.0" y1="421.2" x2="1140.0" y2="505.2" stroke="#1e1e1e" stroke-width="2" marker-end="url(#head)"/>
 <text x="1154.0" y="459.3" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#343a40" xml:space="preserve">HTTPS · pages and their read API</text>
 <line x1="1906.6666666666665" y1="421.2" x2="1906.6666666666665" y2="505.2" stroke="#1e1e1e" stroke-width="2" marker-end="url(#head)"/>
@@ -150,8 +150,8 @@
 <text x="42" y="1446.4" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">  without asking</text>
 <rect x="476.8" y="1217.95" width="428.8" height="312.6" rx="10" fill="#dbeafe" stroke="#1971c2" stroke-width="1"/>
 <text x="490.8" y="1247.9" font-family="Helvetica, Arial, sans-serif" font-size="19" fill="#1971c2" xml:space="preserve">Upload checks (G1, G3, G4)</text>
-<text x="490.8" y="1273.9" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">- crate `format`: the app&#x27;s `.steno` reader, as a stable</text>
-<text x="490.8" y="1291.2" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">  `steno-format` crate or a vendored copy (MIT; open, #5):</text>
+<text x="490.8" y="1273.9" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">- crate `format`: the app&#x27;s `.khairan` reader, as a stable</text>
+<text x="490.8" y="1291.2" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">  `khairan-format` crate or a vendored copy (MIT; open, #5):</text>
 <text x="490.8" y="1308.4" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">  32 MB, 2,100 entries, 128 MB decompressed, field</text>
 <text x="490.8" y="1325.7" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">  limits, higher version refused</text>
 <text x="490.8" y="1342.9" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">- G1: only manifest.json, project.json and the listed</text>
@@ -213,7 +213,7 @@
 <text x="42" y="1679.2" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">- No extra process, port or credentials; numbered migrations</text>
 <text x="42" y="1696.5" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">- Tables: person, group, group_member, project, project_grant, shared_meeting, same_meeting, subscription, device, token, policy,</text>
 <text x="42" y="1713.7" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">  team_settings, audit_event</text>
-<text x="42" y="1731.0" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">- File store: each `.steno` file as received, addressed by its SHA-256, written atomically, mode 600, never named after anything in the file</text>
+<text x="42" y="1731.0" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">- File store: each `.khairan` file as received, addressed by its SHA-256, written atomically, mode 600, never named after anything in the file</text>
 <text x="42" y="1748.2" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">- Search index: FTS5, derived from the files and rebuildable, never the source of truth, filtered by rights before ranking</text>
 <text x="42" y="1765.5" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">- Deleting a meeting deletes its file and its index entries at once</text>
 <text x="42" y="1782.7" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">- Every content read is also a write (its audit event): to measure (#86)</text>
@@ -239,7 +239,7 @@
 <text x="0" y="1977.8" font-family="Helvetica, Arial, sans-serif" font-size="22" fill="#343a40" xml:space="preserve">4 · On the company&#x27;s infrastructure, outside the process</text>
 <rect x="28" y="1993.1000000000001" width="1000" height="160.2" rx="10" fill="#dbeafe" stroke="#1971c2" stroke-width="1"/>
 <text x="42" y="2023.0" font-family="Helvetica, Arial, sans-serif" font-size="19" fill="#1971c2" xml:space="preserve">Data directory, on the company&#x27;s host</text>
-<text x="42" y="2049.1" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">- One directory to back up: the SQLite database and the `.steno` files</text>
+<text x="42" y="2049.1" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">- One directory to back up: the SQLite database and the `.khairan` files</text>
 <text x="42" y="2066.3" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">- Encryption at rest is the operator&#x27;s (disk or volume): a key held by the server would sit on the same host</text>
 <text x="42" y="2083.6" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">- The operator of the host can read everything stored: said in SECURITY.md</text>
 <text x="42" y="2100.8" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">- Updates, schema migrations and restoring a backup: #95; quotas and a full disk: #108</text>
@@ -259,7 +259,7 @@
 <text x="1422" y="2120.9" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">- Never a confidential meeting: none is on</text>
 <text x="1422" y="2138.2" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">  the server (G5)</text>
 <rect x="1808" y="1993.1000000000001" width="472" height="160.2" rx="10" fill="#ffe3e3" stroke="#e03131" stroke-width="1"/>
-<text x="1822" y="2023.0" font-family="Helvetica, Arial, sans-serif" font-size="19" fill="#e03131" xml:space="preserve">The Sténo project</text>
+<text x="1822" y="2023.0" font-family="Helvetica, Arial, sans-serif" font-size="19" fill="#e03131" xml:space="preserve">The Khairan project</text>
 <text x="1822" y="2049.1" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">- No connection, ever, in either direction</text>
 <text x="1822" y="2066.3" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">- Operates no server, receives no data, collects no telemetry</text>
 <text x="1822" y="2083.6" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">- No font or script loaded from a project host</text>
@@ -298,5 +298,5 @@
 <text x="934" y="2296.5" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">- G3: no confidential meeting or project, and no aside · G4: the transcript only when ticked, and never when an administrator forbids it</text>
 <text x="934" y="2313.8" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">- G5: the company&#x27;s AI never gets a confidential meeting · G6: an administrator reads a project only as one of its members</text>
 <text x="934" y="2331.0" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">- G7: who read or shared what is logged · G8: removal is enforced: the server stops serving at once, and the app deletes its copies at the next sync</text>
-<text x="934" y="2348.3" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">- G9: no outbound call to the Sténo project · G10: Sténo works without a server</text>
+<text x="934" y="2348.3" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">- G9: no outbound call to the Khairan project · G10: Khairan works without a server</text>
 <text x="934" y="2365.5" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">- Every guarantee has its test, in the same pull request as the code that implements it</text></svg>

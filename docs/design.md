@@ -627,8 +627,8 @@ For the maintainer. Each answer will be recorded here before the part it touches
 
 **Repository**
 
-21. **Private vulnerability reporting** is off on this repository: turn it on (Settings → Code
-    security), and confirm `contact@getsteno.app` as the second channel in `SECURITY.md`.
+21. **Private vulnerability reporting**: **done**. It is on for this repository, and the second
+    channel in `SECURITY.md` is the address of the app repository, `contact@khairan.app`.
 22. **`CLAUDE.md`**: **done** (#20): it imports `AGENTS.md`, as in the app repository.
 
 **Later phases**
