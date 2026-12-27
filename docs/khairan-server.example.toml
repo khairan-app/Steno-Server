@@ -71,6 +71,12 @@ admin_group = "khairan-admins"
 # Largest shared file, in bytes, 33554432 (32 MB) at most.
 #max_file_bytes = 33554432
 
+# The server calls nobody, so it cannot know that a fix exists: watch the releases and the security
+# advisories of its repository. It can tell the administrators, in `/web/api/admin/server`, that the
+# build is older than this. Unset: never.
+#[version]
+#old_after_days = 180
+
 [audit_log]
 # How long events are kept.
 #retention_days = 365

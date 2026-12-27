@@ -1204,3 +1204,34 @@ async fn a_download_of_the_log_counts_as_a_change_of_the_person() {
     retry_after(&zoe.send("PATCH", &project, json!({ "name": "Sifaka" })).await);
     retry_after(&zoe.download(&zoe.form(), &OUR_FORM).await);
 }
+
+/// The build date comes with the binary, never from the clock: how old it is needs no outbound
+/// call (#97).
+#[tokio::test]
+async fn an_administrator_sees_the_version_and_whether_it_is_older_than_was_set() {
+    let server = |days| async move {
+        let access = match days {
+            Some(days) => format!("admin_group = \"khairan-admins\"\n[version]\nold_after_days = {days}").leak(),
+            None => "admin_group = \"khairan-admins\"",
+        };
+        world_with(Setup { access, ..USUAL }).await
+    };
+    for (days, years_later, old) in [(Some(180), 0, false), (Some(180), 10, true), (None, 10, false)] {
+        let world = server(days).await;
+        // The provider of the tests lives at `NOW`, after every build.
+        world.pass(years_later * 365 * 24 * 3600);
+        let zoe = world.browser("s-zoe", "Zoe", &["khairan-admins"]).await;
+        let shown = zoe.get("/web/api/admin/server").await;
+        assert_eq!(shown.status, 200, "{}", shown.body);
+        let shown = shown.json();
+        assert_eq!(shown["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(shown["built_at"], khairan_server::version::built_at().unwrap().rfc3339());
+        assert_eq!(shown["old_after_days"], serde_json::json!(days));
+        if years_later > 0 {
+            assert_eq!(shown["older_than_set"], old, "{days:?}");
+        }
+    }
+    let world = world().await;
+    let ada = world.browser("s-ada", "Ada", &["staff"]).await;
+    assert_ne!(ada.get("/web/api/admin/server").await.status, 200);
+}

@@ -14,7 +14,7 @@ fn run(args: &[&str]) -> Output {
 fn version_prints_the_version_and_nothing_else() {
     let out = run(&["version"]);
     assert!(out.status.success());
-    assert_eq!(String::from_utf8(out.stdout).unwrap(), format!("khairan-server {}\n", env!("CARGO_PKG_VERSION")));
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), format!("{}\n", khairan_server::version::line()));
     assert!(out.stderr.is_empty());
 }
 

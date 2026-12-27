@@ -61,6 +61,8 @@ pub struct Info {
     pub policy: Policy,
     /// `false` when `access.project_creators` names who may create a project.
     pub everyone_creates_projects: bool,
+    /// `version.old_after_days`.
+    pub old_after_days: Option<u32>,
 }
 
 /// The bounds on what a client may send and on how long it may take.

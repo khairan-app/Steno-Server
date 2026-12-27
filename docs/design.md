@@ -1170,16 +1170,20 @@ ready-made clients.
   and `SSL_CERT_DIR` change that place). A container image made from nothing has none: it needs
   them mounted, or `ca_file`.
 
-### Knowing that a fix exists (Proposal)
+### Knowing that a fix exists
 
 The server never calls the project (G9), so nothing can tell an administrator that it is out of date
 (#97).
 
 - The operator watches two public channels, named in `SECURITY.md`: the releases of this repository and
   its security advisories. The project sends nothing.
-- The server knows only itself: `version` on the command line and the administration tab give the
-  version and its build date. Past an age the operator sets, the tab says "this version was built on
-  <date>: check whether there is a newer one", from the build date alone.
+- The server knows only itself: `version` on the command line, and `GET /web/api/admin/server` for
+  administrators, give the version and the date of its sources. That route also says whether they are
+  older than `version.old_after_days`, unset by default, from the date alone. The administration page
+  does not show it yet.
+- The date is `SOURCE_DATE_EPOCH` when the builder sets it, else the commit's, never the clock: the
+  same sources give the same binary. A build with neither says that it has no date, and is never
+  called old.
 - The release notes say plainly when a version fixes a vulnerability.
 
 ### Reusing the app's file reader

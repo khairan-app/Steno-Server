@@ -250,6 +250,21 @@ docker tag khairan-server:previous khairan-server
 # Then section 7.
 ```
 
+### Knowing that there is one
+
+The server calls nobody, so it cannot tell you, and the project cannot either. Watch this
+repository's releases and security advisories (`SECURITY.md` says how). `khairan-server version`
+gives the date of the sources it was built from. To have the administrators told when that is far
+back (`GET /web/api/admin/server`), add:
+
+```toml
+[version]
+old_after_days = 180
+```
+
+When you build from an archive without its Git history, set `SOURCE_DATE_EPOCH` to the date of the
+sources, in seconds: without it the build has no date.
+
 ## 7. Restore
 
 A restore fills an **empty** data directory: it never writes over one. It brings the server back as it

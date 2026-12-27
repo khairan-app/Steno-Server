@@ -25,6 +25,7 @@ use crate::limits::Limited;
 use crate::metrics::Metrics;
 use crate::oauth::{Clock, Parameters, cookies};
 use crate::sign_in::same;
+use crate::version;
 
 mod journal;
 
@@ -48,6 +49,7 @@ pub(super) struct Web {
     downloads_full: AtomicBool,
     log: Log,
     metrics: Arc<Metrics>,
+    old_after_days: Option<u32>,
 }
 
 impl Web {
@@ -62,6 +64,7 @@ impl Web {
             downloads_full: AtomicBool::new(false),
             log,
             metrics,
+            old_after_days: info.old_after_days,
         })
     }
 
@@ -101,6 +104,7 @@ pub(super) fn routes(web: Arc<Web>) -> Router {
         .route("/web/api/admin/log/verification", get(journal::last_verification).post(journal::verify))
         .route(EXPORT, post(journal::export))
         .route("/web/api/people", get(people))
+        .route("/web/api/admin/server", get(server))
         .route("/web/api/admin/people", get(all_people))
         .route("/web/api/admin/projects", get(all_projects))
         .route("/web/api/admin/projects/{id}", delete(delete_unowned_project))
@@ -562,6 +566,15 @@ async fn people(State(web): State<Arc<Web>>, Extension(actor): Extension<Actor>,
         .await?;
     let found: Vec<Value> = found.iter().map(|p| json!({ "id": p.id.to_string(), "name": p.name, "email": p.email })).collect();
     Ok(ok(&json!({ "people": found })))
+}
+
+/// The version, and whether it is older than the operator set: the server asks nobody (#97).
+async fn server(State(web): State<Arc<Web>>, Extension(actor): Extension<Actor>) -> Answer {
+    web.run(move |tx| tx.administrator(&actor).map(drop)).await?;
+    let built = version::built_at();
+    Ok(ok(&json!({ "version": env!("CARGO_PKG_VERSION"), "built_at": built.map(Time::rfc3339),
+                   "old_after_days": web.old_after_days,
+                   "older_than_set": version::older_than(built, (web.clock)(), web.old_after_days) })))
 }
 
 async fn all_people(State(web): State<Arc<Web>>, Extension(actor): Extension<Actor>) -> Answer {

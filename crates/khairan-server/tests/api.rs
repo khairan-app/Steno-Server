@@ -97,6 +97,7 @@ impl World {
 
         let info = Info {
             everyone_creates_projects: true,
+            old_after_days: None,
             server_id: store.server_id().to_string(),
             name: "Orbis".to_owned(),
             public_url: "https://khairan.orbis.example".to_owned(),

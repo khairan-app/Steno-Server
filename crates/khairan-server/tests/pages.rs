@@ -47,6 +47,7 @@ async fn start(files: &'static [File]) -> SocketAddr {
         public_url: "https://khairan.orbis.example".to_owned(),
         policy: Policy { transcripts_allowed: true, min_sync_interval_s: 1800, max_file_bytes: 33_554_432 },
         everyone_creates_projects: true,
+        old_after_days: None,
     };
     let log: Log = Arc::new(|_| {});
     let limits = Limits { shutdown_grace: Duration::from_millis(100), ..Limits::default() };

@@ -39,6 +39,10 @@ cannot tell you either**. Watching for fixes is the operator's job, once there a
   (`https://github.com/khairan-app/khairan-server/releases.atom`) and its
   [security advisories](https://github.com/khairan-app/khairan-server/security/advisories).
 
+The project sends no notification of any kind. `khairan-server version` gives the date of the sources
+a server was built from, and `version.old_after_days` has its administrators told when that date is
+far back: it says nothing of whether a fix exists.
+
 ## Security model
 
 The full threat model is in [`docs/design.md`](docs/design.md#threat-model). It must be reviewed,

@@ -97,6 +97,16 @@ fn a_minimal_configuration_loads_with_the_contract_defaults() {
 }
 
 #[test]
+fn a_build_is_called_old_only_when_the_operator_says_after_how_long() {
+    assert_eq!(Site::new().load().unwrap().old_after_days, None);
+    let after = |days: &str| Site::new().with("[access]", &format!("[version]\nold_after_days = {days}\n\n[access]"));
+    assert_eq!(after("180").load().unwrap().old_after_days, Some(180));
+    for days in ["0", "-1", "36501", "\"180\""] {
+        after(days).refused(&["version.old_after_days"]);
+    }
+}
+
+#[test]
 fn a_configuration_file_that_anybody_can_write_is_refused() {
     // Whoever writes it chooses the identity provider, so who is signed in as whom.
     let site = Site::new();

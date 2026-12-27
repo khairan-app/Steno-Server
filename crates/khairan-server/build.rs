@@ -1,4 +1,4 @@
-//! Puts the built web application (`web/dist`) in the binary: writes the list that
+//! Dates the build, and puts the built web application (`web/dist`) in the binary: writes the list that
 //! `src/pages.rs` includes.
 //!
 //! A developer without Node.js builds and tests the server all the same: without `web/dist` the
@@ -7,9 +7,11 @@
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::{env, fs, io};
 
 fn main() -> io::Result<()> {
+    date()?;
     let web = PathBuf::from(env::var("CARGO_MANIFEST_DIR").map_err(io::Error::other)?).join("../../web");
     let dist = web.join("dist");
     let mut list = String::from("&[\n");
@@ -33,6 +35,28 @@ fn main() -> io::Result<()> {
     list.push_str("]\n");
     let out = PathBuf::from(env::var("OUT_DIR").map_err(io::Error::other)?);
     fs::write(out.join("pages.rs"), list)
+}
+
+/// The date of the sources, in seconds: `SOURCE_DATE_EPOCH` when the builder sets it, else the
+/// commit's. Never the clock, so that the same sources give the same binary. Empty without either.
+fn date() -> io::Result<()> {
+    println!("cargo::rerun-if-env-changed=SOURCE_DATE_EPOCH");
+    let root = PathBuf::from(env::var("CARGO_MANIFEST_DIR").map_err(io::Error::other)?).join("../..");
+    // Only this repository's own: sources unpacked inside another one must not take its date.
+    let git = |args: &[&str]| {
+        let run = Command::new("git").arg("-C").arg(&root).args(args).output().ok()?;
+        (root.join(".git").exists() && run.status.success()).then(|| String::from_utf8_lossy(&run.stdout).trim().to_owned())
+    };
+    if let Some(head) = git(&["rev-parse", "--git-path", "logs/HEAD"]).map(|path| root.join(path)).filter(|head| head.is_file()) {
+        println!("cargo::rerun-if-changed={}", head.display());
+    }
+    let epoch = match env::var("SOURCE_DATE_EPOCH") {
+        Ok(set) if set.parse::<u64>().is_err() => return Err(io::Error::other("SOURCE_DATE_EPOCH is not a number of seconds")),
+        Ok(set) => Some(set),
+        Err(_) => git(&["log", "-1", "--format=%ct"]),
+    };
+    println!("cargo::rustc-env=KHAIRAN_BUILD_EPOCH={}", epoch.unwrap_or_default());
+    Ok(())
 }
 
 /// One entry of the list: the file, and its `.gz` copy when the web build made one.

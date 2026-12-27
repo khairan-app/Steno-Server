@@ -15,6 +15,7 @@ use khairan_server::http::{Info, Limits, Line, Log, panic_report, serve, stop_si
 use khairan_server::metrics::{self, Metrics};
 use khairan_server::oauth;
 use khairan_server::sign_in::{Provider, outbound};
+use khairan_server::version;
 use khairan_server_outbound::ask_own_health;
 use khairan_server_store::{Id, Operator, Person, Store, Time, Verification, check_backup, restore};
 use tokio::net::TcpListener;
@@ -177,6 +178,7 @@ fn start(config: Config) -> Result<(), String> {
         public_url: config.public_url.clone(),
         policy: config.policy,
         everyone_creates_projects: config.project_creators.is_none(),
+        old_after_days: config.old_after_days,
     };
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|e| format!("cannot start: {e}"))?;
     let updated = store.updated_from_copy().is_some();
@@ -339,7 +341,7 @@ fn main() -> ExitCode {
     std::panic::set_hook(Box::new(|panic| write_line(panic_report(panic))));
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     match parse(&args) {
-        Ok(Command::Version) => println!("khairan-server {}", env!("CARGO_PKG_VERSION")),
+        Ok(Command::Version) => println!("{}", version::line()),
         Ok(Command::Help) => println!("{USAGE}"),
         Ok(Command::CheckConfig(file)) => match load(file) {
             Some(_) => println!("the configuration is valid"),
