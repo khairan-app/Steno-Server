@@ -45,6 +45,8 @@ test('the order is chosen with the keyboard', async ({ page, browserName }) => {
   await line(page, 'Bruno Petit').getByRole('button', { name: /Déconnecter les appareils/ }).click();
   await page.getByRole('dialog').getByRole('button', { name: 'Déconnecter', exact: true }).click();
   await expect(line(page, 'Bruno Petit')).toContainText('Rien de connecté');
+  // The line gets the focus a frame later: a key pressed before would go there.
+  await expect(line(page, 'Bruno Petit')).toBeFocused();
   const byName = await names(page).allTextContents();
 
   await page.getByRole('searchbox', { name: 'Filtrer les personnes' }).focus();

@@ -1951,7 +1951,7 @@ async fn what_is_held_of_a_limit_is_said_to_those_it_concerns_and_only_of_a_limi
             project_creator: false,
             groups: &[],
         };
-        let (_, tokens) = store.sign_in(Time::now(), &who, std::time::Duration::from_secs(3600))?;
+        let (_, tokens) = store.sign_in(Time::now(), &who, Duration::from_secs(3600))?;
         let actor = store.authenticate(Time::now(), &tokens.access_token)?;
         assert_eq!(actor.person.to_string(), author);
         let facts = MeetingFacts { share_id: Id::random()?, exported_at: at, transcript: false, started_at: None, ended_at: None };
