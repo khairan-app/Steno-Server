@@ -55,7 +55,8 @@ Examples use a made-up company, Orbis (`orbis.example`), and made-up people.
 - A meeting recorded by several colleagues is recognised and linked, not duplicated.
 - The server hands out team settings, which can only narrow, as a settings import does today.
 - A read-only MCP server on the server, filtered by each person's rights.
-- At first, only the person who shared a meeting changes what they shared.
+- At first, only the person who shared a meeting changes what they shared; an owner of the project may
+  remove it (Q12).
 - The company's AI in two places: on the computer, to write summaries without an agent CLI (done
   in the app repository), and on the server, to answer questions about shared meetings within the
   asker's rights.
@@ -291,7 +292,7 @@ for several events, each read still answered after its commit; the log itself wo
 | `person` | id, OIDC issuer + subject (unique), display name, email, closed at, server role (`member` or `admin`), source (`oidc`, `scim`, `manual`) |
 | `group` | id, external id (from the identity provider) or manual, display name |
 | `group_member` | group, person, source |
-| `project` | id, name, project share id (from a project file, nullable), created by, created at, policy overrides |
+| `project` | id, name, project share id (from a project file, nullable), created by, created at, archived at, policy overrides |
 | `project_grant` | project, principal (person or group), role (`reader`, `contributor`, `owner`), granted by, at |
 | `shared_meeting` | id (the entry of the contract), share id, shared by (person), project, file hash, `exported_at`, uploaded at, transcript included, started at, ended at, title (for the index only). Unique: (shared by, share id) |
 | `same_meeting` | link between two shared meetings recognised as the same meeting, how (automatic or by a person), by whom |
@@ -339,9 +340,11 @@ directory (OIDC first, then automatic provisioning).
   operator named. So leaving the group takes effect at the person's next sign-in. Without
   `access.admin_group`, a sign-in changes no role. The command is refused while anybody
   administers, by either way.
-- **Small teams**: "adding people by hand" means granting project roles to people who signed in at
-  least once, or inviting an email that is matched at first sign-in (its limits are #133). There are
-  **no local password accounts** (**decided**, Q8).
+- **Small teams**: "adding people by hand" means granting project roles to people who **already signed in
+  at least once** (**decided on 2026-12-27**, #133). There is no invitation by e-mail: an address is never
+  used to give a right, so nobody gains one by signing in with an address that is not theirs, or that was
+  somebody else's before. An owner who does not find a colleague asks them to sign in first, and the page
+  says so. There are **no local password accounts** (**decided**, Q8).
 
 ### The browser's session
 
@@ -397,7 +400,8 @@ What the server asks of the provider, and what it accepts from it (`sign_in.rs`)
 
 **Decided**: three roles per project (reader, contributor, owner), mapped from groups; managing
 rights gives no access to content; an administrator reads a project only as one of its members;
-at first only the person who shared a meeting changes it; removal stops serving at once.
+at first only the person who shared a meeting changes it, and a project owner may remove it (Q12); removal
+stops serving at once.
 
 **Proposal**:
 
@@ -425,8 +429,11 @@ Project roles (a person's role is the highest of their own grant and their group
 | update or move a meeting they shared | | ✓ | ✓ | ✗ |
 | withdraw a meeting they shared | ✓ | ✓ | ✓ | ✗ |
 | update, withdraw or move what a person who left had shared | ✗ | ✗ | ✓ | ✗ |
-| update, withdraw or move someone else's meeting otherwise | ✗ | ✗ | ✗ (Q12) | ✗ |
+| remove someone else's meeting otherwise (Q12) | ✗ | ✗ | ✓ | ✗ |
+| update or move someone else's meeting otherwise | ✗ | ✗ | ✗ | ✗ |
 | grant and remove roles, rename the project | | | ✓ | ✓ |
+| archive and reopen the project | | | ✓ | ✗ |
+| delete the project | | | ✓ | only when no owner with an open account is left |
 | change the project's team settings | | | ✓ | ✓ |
 
 - **One authorization function** answers "may this person read, contribute to or manage this
@@ -438,6 +445,17 @@ Project roles (a person's role is the highest of their own grant and their group
   writes the audit event and returns them once the event is on disk.
 - **The administrator role has its own proof**, which manages memberships, accounts and devices and
   gives no content.
+- **An owner removes, and does not change, what someone else shared** (**decided on 2026-12-27**, Q12). The
+  audit event names who removed it and whose entry it was, since the entry itself is gone. Who shared it
+  keeps their own meeting, and an update of it does not put it back unseen: the app asks to replace only
+  (`If-Match: *`), and the server answers `not_shared` (contract, Sharing).
+- **Archiving and deleting a project** (**decided on 2026-12-27**, #112). Its owners archive it: read,
+  searched and synced as before, with no new share, no update and nothing moved into it, until they reopen
+  it. Withdrawing, removing and managing the members go on. Its owners delete it, at once: files, index,
+  grants and subscriptions go, the audit log keeps the ids, and the fetched copies go at the next sync.
+  Authors keep their originals, and the page says all of this before asking for a confirmation. An
+  administrator deletes a project only when no owner with an open account is left, on an explicit action
+  written to the audit log, without seeing any content.
 - **A project keeps an owner whose account is open**, unless an administrator says explicitly that
   it may be left without one. Closing an account is never held back by this.
 - **Anybody may leave** a project, whatever their role, the last owner excepted.
@@ -456,8 +474,9 @@ Project roles (a person's role is the highest of their own grant and their group
   (**decided**, Q9).
 - **To each their own entry** (**decided on 2026-12-26**, Q25): the share id is written in the file, so
   it proves nothing about who holds it. A shared meeting is an entry of the person who shared it, one
-  per person and share id, updated, withdrawn and moved by them alone, or by a project owner once they
-  have left (`not_yours` to anyone else). Someone else who shares the same file makes an entry of their
+  per person and share id, updated and moved by them alone, or by a project owner once they have left
+  (`not_yours` to anyone else); withdrawn by them, or removed by a project owner (above). Someone else
+  who shares the same file makes an entry of their
   own: they block nobody, and the server says « shared by », never « author », since it knows who
   shared and not who recorded.
 - **Removal**: a person removed from a project (directly, or by leaving a group) is refused on their
@@ -647,7 +666,8 @@ the table it reserves, `[company_ai]`; its own policies (transcripts allowed, sy
 
 - Events: sign-in and sign-out, device created or revoked; meeting shared, updated, moved, withdrawn, taken over by an owner; account closed; data restored from a backup;
   file fetched by the app; meeting opened in the web view; MCP tool call returning content; AI
-  question and the meetings it used; role granted or removed; role gained or lost through a group;
+  question and the meetings it used; project archived, reopened or deleted; role granted or removed;
+  role gained or lost through a group;
   policy and team settings changed;
   link between meetings made or undone; administrator actions.
 - A project renamed is an event too. A browser's sign-in and sign-out name the session, not a device.
@@ -717,9 +737,10 @@ is its design language and its building blocks, not its screens.
   changes what the person may read elsewhere in the application. One design system, one build.
 - **Reused from the app** (MIT, with its notice): the theme tokens and styles, the icons, the
   Markdown renderer and its sanitizer, the way of handling both languages (French source, English
-  translation), and the accessibility checks (contrast, keyboard, announcements). How they are
-  shared, a small package published from the app repository (proposed) or a copy kept in sync here, is
-  settled before the web application (#58).
+  translation), and the accessibility checks (contrast, keyboard, announcements). They are **a copy
+  kept in this repository** (**decided on 2026-12-27**, #58), in one folder with the MIT notice and the
+  commit of the app that it was taken from. Only what the pages use is copied, and nothing makes the two
+  follow each other: a later change of the app's style is brought here by hand, when it is worth it.
 - **Never reused**: the app's HTTP backend (`khairan serve`) and its API, which are internal to the
   app. The web application talks to the server's own API (section 7, plus read endpoints for
   search and questions), under a session cookie.
@@ -999,9 +1020,8 @@ For the maintainer. Each answer will be recorded here before the part it touches
 1. **Packaging**: **answered on 2026-12-27**: one static binary for Linux (x86-64 and arm64), and a container
    image made from it. Where images are published is still to say, before the first release.
 2. **Reusing the interface**: **answered on 2026-12-27**: the server has **its own screens**, in its own web
-   application, with the app's style (section 11, D-031 of the app repository). How the building blocks
-   are shared is still to say, before the web application: a small package published from the app
-   repository (proposed), or a copy kept in sync here?
+   application, with the app's style (section 11, D-031 of the app repository). The building blocks are a
+   copy kept in this repository, not a published package.
 
 **Licence and contributions**
 
@@ -1032,8 +1052,9 @@ For the maintainer. Each answer will be recorded here before the part it touches
     the members of some groups and administrators only. The default is every member.
 11. **Same meeting**: link automatically above an overlap of half the shorter meeting, suggest
     below (proposed)? Or always ask those who shared them?
-12. **Owners and others' meetings**: may a project owner remove (not change) a meeting someone else
-    shared into their project? Proposed: yes, remove only, logged.
+12. **Owners and others' meetings**: **answered on 2026-12-27**: a project owner may remove a meeting someone
+    else shared into their project, never change it, and it is logged (section 6, D-033 of the app
+    repository).
 13. **People who leave**: **answered on 2026-12-12**: their shared meetings stay in the projects, whose
     owners take over their management (D-028 of the app repository, section 6).
 14. **Transcripts forbidden after the fact**: when an administrator forbids transcripts, does the
@@ -1078,3 +1099,8 @@ For the maintainer. Each answer will be recorded here before the part it touches
     devices. How long are they kept, and what does a request to erase the person's data remove?
 27. **A manifest that grows past its limits**: refusing a subscription does not stop subscribed
     projects from growing beyond 50,000 meetings in all. What does the server do then?
+28. **Deleting and archiving a project** (#112): **answered on 2026-12-27**: its owners do both, deletion is at
+    once, and an administrator deletes a project only when no owner with an open account is left (section
+    6).
+29. **Invitations by e-mail** (#133): **answered on 2026-12-27**: none. People are added once they signed in
+    (section 5).
