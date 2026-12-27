@@ -1,12 +1,19 @@
 <script lang="ts">
   // What the person's shared meetings take, of the limit the operator set. Told to them alone, and
   // not shown when no limit is set.
+  import { untrack } from 'svelte';
   import { t } from '../from-app/i18n.svelte';
+  import { notice } from '../lib/notice.svelte';
   import { Remote } from '../lib/remote.svelte';
   import { size } from '../lib/size';
   import Problem from './Problem.svelte';
 
   const mine = new Remote<{ storage: { bytes: number; limit: number } | null }>('/web/api/me/storage');
+
+  // Something was done on this page, a meeting withdrawn perhaps: the figure is read again.
+  $effect(() => {
+    if (notice.times) untrack(() => void mine.load());
+  });
 </script>
 
 {#if mine.failure}<Problem failure={mine.failure} retry={() => mine.load()} />{/if}

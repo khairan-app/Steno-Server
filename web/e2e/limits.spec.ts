@@ -67,6 +67,22 @@ test.describe('with the three limits set', () => {
     });
   }
 
+  test('withdrawing on « Mon compte » is counted there at once', async ({ page }) => {
+    await signIn(page, 'lea', '/account');
+    const space = page.getByRole('region', { name: 'Place occupée' });
+    await expect(space).toContainText(/5\sMo\ssur\s1\sGo/);
+    const shared = page.getByRole('region', { name: 'Ce que vous avez partagé' });
+    await shared.getByRole('button', { name: 'Afficher mes réunions partagées' }).click();
+    const buttons = shared.getByRole('button', { name: /^Retirer la réunion / });
+    await expect(buttons.first()).toBeVisible();
+    for (let left = await buttons.count(); left > 0; left -= 1) {
+      await buttons.first().click();
+      await page.getByRole('dialog').getByRole('button', { name: 'Retirer la réunion' }).click();
+      await expect(buttons).toHaveCount(left - 1);
+    }
+    await expect(space).toContainText(/occupent\s0\soctet\ssur\s1\sGo/);
+  });
+
   test('a reader is told nothing of what a project holds', async ({ page }) => {
     await signIn(page, 'chloe');
     await open(page, 'Refonte du site');
