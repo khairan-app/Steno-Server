@@ -1,0 +1,18 @@
+{
+  "about": "The app holds these settings already.",
+  "answer": {
+    "body": null,
+    "headers": {
+      "etag": "\"sha256:8434cac429578213a46800b94704ec01737cec956fca70febbe60c901e0c094a\""
+    },
+    "status": 304
+  },
+  "request": {
+    "headers": {
+      "authorization": "Bearer {access_token}",
+      "if-none-match": "\"sha256:8434cac429578213a46800b94704ec01737cec956fca70febbe60c901e0c094a\""
+    },
+    "method": "GET",
+    "path": "/api/v1/team-settings?format=1"
+  }
+}

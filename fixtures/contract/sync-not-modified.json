@@ -1,0 +1,18 @@
+{
+  "about": "Nothing changed: nothing to do.",
+  "answer": {
+    "body": null,
+    "headers": {
+      "etag": "{manifest_etag}"
+    },
+    "status": 304
+  },
+  "request": {
+    "headers": {
+      "authorization": "Bearer {access_token}",
+      "if-none-match": "{manifest_etag}"
+    },
+    "method": "GET",
+    "path": "/api/v1/sync"
+  }
+}

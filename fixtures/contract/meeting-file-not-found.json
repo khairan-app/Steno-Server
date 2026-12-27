@@ -1,0 +1,22 @@
+{
+  "about": "A meeting the person may not read is as one that does not exist.",
+  "answer": {
+    "body": {
+      "error": {
+        "code": "not_found",
+        "message": "not found"
+      }
+    },
+    "headers": {
+      "content-type": "application/json"
+    },
+    "status": 404
+  },
+  "request": {
+    "headers": {
+      "authorization": "Bearer {access_token}"
+    },
+    "method": "GET",
+    "path": "/api/v1/meetings/{entry_id}/file"
+  }
+}

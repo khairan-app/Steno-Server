@@ -1,0 +1,789 @@
+//! The files of `fixtures/contract/` are the contract between the app and the server, case by case
+//! (section 13 of the app's `docs/contracts.md`): each is played against the real service and the
+//! whole exchange compared. The app repository replays the same files against its client.
+//!
+//! `KHAIRAN_WRITE_FIXTURES=1 cargo test -p khairan-server --test contract` writes them again. A
+//! change of a file is a change of the contract: read the diff, and see that the contract says it.
+#![cfg(test)]
+
+mod common;
+#[path = "common/provider.rs"]
+#[allow(dead_code, reason = "each test binary uses a part of the fake provider")]
+mod provider;
+#[path = "common/world.rs"]
+mod world;
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use khairan_server_store::{Actor, CheckedMeeting, Id, MeetingFacts, Operator, Refresh, Right, Role, SignIn, Store, Time};
+use serde_json::{Map, Value, json};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::TcpStream;
+use world::*;
+
+/// The error table of the contract.
+const CODES: &[(&str, u16)] = &[
+    ("invalid_request", 400),
+    ("unauthorized", 401),
+    ("forbidden", 403),
+    ("not_yours", 403),
+    ("not_found", 404),
+    ("conflict", 409),
+    ("outdated", 409),
+    ("limit_reached", 409),
+    ("archived", 409),
+    ("not_shared", 412),
+    ("too_large", 413),
+    ("invalid_file", 422),
+    ("unsupported_format", 422),
+    ("protected_file", 422),
+    ("confidential", 422),
+    ("excluded_title", 422),
+    ("transcript_forbidden", 422),
+    ("clock_ahead", 422),
+    ("rate_limited", 429),
+    ("server_error", 500),
+    ("unavailable", 503),
+];
+
+/// Codes that no route of the app's door answers yet. They come with the upload and the move, but
+/// `unavailable`, which nothing under `/api/v1` answers; `unsupported_format` could also come with
+/// a second format of the team settings. One that gets a fixture leaves this list.
+const NOT_YET: &[&str] = &[
+    "conflict",
+    "outdated",
+    "archived",
+    "not_shared",
+    "invalid_file",
+    "unsupported_format",
+    "protected_file",
+    "confidential",
+    "excluded_title",
+    "transcript_forbidden",
+    "clock_ahead",
+    "unavailable",
+];
+
+/// Codes that `api.rs` maps for the pages only.
+const PAGES_ONLY: &[&str] = &["account_open", "erased", "has_owner"];
+
+const MINUTES: &[u8] = b"made-up minutes of the made-up company";
+const TEAM_SETTINGS: &str = include_str!("team-settings.toml");
+
+fn folder() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/contract")
+}
+
+/// A request as a fixture holds it.
+struct Request {
+    method: &'static str,
+    target: String,
+    headers: Vec<(&'static str, String)>,
+    body: Body,
+}
+
+enum Body {
+    None,
+    Json(Value),
+    /// As the token and revocation endpoints take it.
+    Form(Vec<(String, String)>),
+}
+
+fn request(method: &'static str, target: impl Into<String>) -> Request {
+    Request { method, target: target.into(), headers: Vec::new(), body: Body::None }
+}
+
+impl Request {
+    fn header(mut self, name: &'static str, value: impl Into<String>) -> Self {
+        self.headers.push((name, value.into()));
+        self
+    }
+
+    fn token(self, token: &str) -> Self {
+        self.header("authorization", format!("Bearer {token}"))
+    }
+
+    fn json(mut self, body: Value) -> Self {
+        self.body = Body::Json(body);
+        self.header("content-type", "application/json")
+    }
+
+    fn form(mut self, fields: &[(&str, &str)]) -> Self {
+        self.body = Body::Form(fields.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())).collect());
+        self.header("content-type", "application/x-www-form-urlencoded")
+    }
+}
+
+async fn send(world: &World, request: &Request) -> Answer {
+    let body = match &request.body {
+        Body::None => String::new(),
+        Body::Json(body) => body.to_string(),
+        Body::Form(fields) => form(&fields.iter().map(|(name, value)| (name.as_str(), value.as_str())).collect::<Vec<_>>()),
+    };
+    let mut text = format!("{} {} HTTP/1.1\r\nHost: khairan.orbis.example\r\nConnection: close\r\n", request.method, request.target);
+    for (name, value) in &request.headers {
+        text.push_str(&format!("{name}: {value}\r\n"));
+    }
+    if !body.is_empty() {
+        text.push_str(&format!("content-length: {}\r\n", body.len()));
+    }
+    text.push_str("\r\n");
+    text.push_str(&body);
+    let mut stream = TcpStream::connect(world.address).await.unwrap();
+    // A server that refuses early may close before everything is written.
+    let _ = stream.write_all(text.as_bytes()).await;
+    let mut all = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut all)).await.unwrap();
+    let all = String::from_utf8(all).unwrap();
+    let (head, body) = all.split_once("\r\n\r\n").expect("no answer");
+    let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+    Answer { status, head: head.to_owned(), body: body.to_owned() }
+}
+
+/// The headers of an answer that the app may read. The others are the same on every answer and
+/// tested elsewhere.
+fn headers_of(request: &Request, answer: &Answer) -> Value {
+    let mut names = vec!["content-type", "etag", "location", "retry-after", "www-authenticate"];
+    if request.target.starts_with("/oauth/token") {
+        names.push("cache-control");
+    }
+    if answer.header("content-type") == Some("application/x-khairan") {
+        names.push("content-length");
+    }
+    let held = names.into_iter().filter_map(|name| Some((name.to_owned(), json!(answer.header(name)?))));
+    Value::Object(held.collect())
+}
+
+/// Whether `value` looks as what `name` promises to whoever reads the file.
+fn shaped(name: &str, value: &str) -> bool {
+    let hex = |text: &str| text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    let visible = !value.is_empty() && value.len() <= 4096 && value.bytes().all(|b| b.is_ascii_graphic());
+    if name.ends_with("_id") {
+        let parts: Vec<&str> = value.split('-').collect();
+        parts.iter().map(|part| part.len()).eq([8, 4, 4, 4, 12]) && parts.iter().all(|part| hex(part))
+    } else if name.ends_with("_at") {
+        // RFC 3339 in UTC, with milliseconds or without.
+        let digits: String = value.chars().map(|c| if c.is_ascii_digit() { '0' } else { c }).collect();
+        ["0000-00-00T00:00:00Z", "0000-00-00T00:00:00.000Z"].contains(&digits.as_str())
+    } else if name.ends_with("_etag") {
+        let digest = value.strip_prefix("\"sha256:").and_then(|rest| rest.strip_suffix('"'));
+        digest.is_some_and(|digest| digest.len() == 64 && hex(digest))
+    } else {
+        visible
+    }
+}
+
+/// Every string of `value` with the known values replaced by their names.
+fn named(value: &Value, names: &[(String, &'static str)]) -> Value {
+    match value {
+        Value::String(text) => {
+            let replaced = names.iter().fold(text.clone(), |text, (value, name)| text.replace(value, &format!("{{{name}}}")));
+            Value::String(replaced)
+        }
+        Value::Array(all) => Value::Array(all.iter().map(|one| named(one, names)).collect()),
+        Value::Object(all) => Value::Object(all.iter().map(|(key, one)| (key.clone(), named(one, names))).collect()),
+        other => other.clone(),
+    }
+}
+
+/// The fixtures played so far, compared with their files or written over them.
+struct Fixtures {
+    write: bool,
+    played: BTreeSet<String>,
+    wrong: Vec<String>,
+}
+
+impl Fixtures {
+    /// Plays `request` and holds the exchange to the file `name`. `values` are what changes at each
+    /// run, under the names the file gives them; `learn` says where the answer holds new ones.
+    async fn case(
+        &mut self,
+        world: &World,
+        name: &str,
+        about: &str,
+        request: Request,
+        values: &[(&'static str, &str)],
+        learn: &[(&'static str, &str)],
+    ) -> Answer {
+        let answer = send(world, &request).await;
+        let body = match answer.header("content-type") {
+            _ if answer.body.is_empty() => Value::Null,
+            Some("application/json") => serde_json::from_str(&answer.body).unwrap(),
+            _ => Value::String(answer.body.clone()),
+        };
+        let mut names: Vec<(String, &'static str)> = values.iter().map(|(name, value)| ((*value).to_owned(), *name)).collect();
+        for (learnt, at) in learn {
+            let found = match at.strip_prefix("header:") {
+                Some(header) => answer.header(header).map(str::to_owned),
+                None => match at.strip_prefix("sent:") {
+                    Some(parameter) => answer.sent(parameter),
+                    None => body.pointer(at).and_then(Value::as_str).map(str::to_owned),
+                },
+            };
+            // A member that is gone shows in the comparison.
+            names.extend(found.map(|value| (value, *learnt)));
+        }
+        for (value, placeholder) in &names {
+            assert!(shaped(placeholder, value), "{name}: {{{placeholder}}} is not shaped as its name says: {value}");
+        }
+        // The longest first: one value may hold another.
+        names.sort_by_key(|(value, _)| std::cmp::Reverse(value.len()));
+
+        let mut asked = Map::new();
+        asked.insert("method".into(), json!(request.method));
+        asked.insert("path".into(), json!(request.target));
+        asked.insert("headers".into(), request.headers.iter().map(|(name, value)| ((*name).to_owned(), json!(value))).collect());
+        match &request.body {
+            Body::None => {}
+            Body::Json(body) => drop(asked.insert("body".into(), body.clone())),
+            Body::Form(fields) => drop(asked.insert("body".into(), fields.iter().map(|(n, v)| (n.clone(), json!(v))).collect())),
+        }
+        let exchange = named(
+            &json!({ "about": about, "request": asked,
+                     "answer": { "status": answer.status, "headers": headers_of(&request, &answer), "body": body } }),
+            &names,
+        );
+
+        assert!(self.played.insert(format!("{name}.json")), "two cases are named {name}");
+        let file = folder().join(format!("{name}.json"));
+        let written = serde_json::to_string_pretty(&exchange).unwrap() + "\n";
+        if self.write {
+            fs::write(&file, written).unwrap();
+        } else {
+            let held = fs::read_to_string(&file).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok());
+            if held.as_ref() != Some(&exchange) {
+                let held = held.map_or_else(|| "no readable file".to_owned(), |held| serde_json::to_string_pretty(&held).unwrap());
+                self.wrong.push(format!("{name}.json differs.\n--- the file\n{held}\n--- the server\n{written}"));
+            }
+        }
+        answer
+    }
+}
+
+// The made-up world: Ada owns a project, Bob contributes to it and shared one meeting, Cleo reads
+// it, Dan is nobody to it, and Zoe administers the server.
+
+struct Person {
+    actor: Actor,
+    token: String,
+}
+
+impl Person {
+    fn id(&self) -> String {
+        self.actor.person.to_string()
+    }
+}
+
+fn who<'a>(subject: &'a str, name: &'a str) -> SignIn<'a> {
+    SignIn {
+        issuer: "https://login.orbis.example",
+        subject,
+        name,
+        email: None,
+        device_name: "Khairan (Linux)",
+        administrator_by_group: None,
+        project_creator: false,
+        groups: &[],
+    }
+}
+
+/// The app's door reads the machine's clock, not the test's.
+fn sign_in(store: &Store, subject: &str) -> Person {
+    let name = format!("{subject} Orbis");
+    let (_, tokens) = store.sign_in(Time::now(), &who(subject, &name), Duration::from_secs(3600)).unwrap();
+    let actor = store.authenticate(Time::now(), &tokens.access_token).unwrap();
+    Person { actor, token: tokens.access_token }
+}
+
+struct Shared {
+    world: World,
+    server: String,
+    project: String,
+    entry: String,
+    share: String,
+    ada: Person,
+    bob: Person,
+    cleo: Person,
+    dan: Person,
+}
+
+async fn shared_with(setup: Setup) -> Shared {
+    let world = world_with(setup).await;
+    let server = world.server_id.clone();
+    let (ada, bob, cleo, dan, project, entry, share) = world
+        .data
+        .run(|store| {
+            let [ada, bob, cleo, dan] = ["Ada", "Bob", "Cleo", "Dan"].map(|name| sign_in(store, name));
+            store.transaction(Time::now(), |tx| {
+                let project = tx.create_project(&ada.actor, "Tamarin API")?.project();
+                tx.authorize(&ada.actor, project, Right::Manage)?.grant(bob.actor.person, Role::Contributor)?;
+                tx.authorize(&ada.actor, project, Right::Manage)?.grant(cleo.actor.person, Role::Reader)?;
+                let share_id = Id::random()?;
+                let facts = MeetingFacts {
+                    share_id,
+                    exported_at: Time::from_millis(1_797_000_000_000),
+                    transcript: false,
+                    started_at: None,
+                    ended_at: None,
+                };
+                let meeting = CheckedMeeting::for_tests(facts, MINUTES.to_vec());
+                let entry = tx.authorize(&bob.actor, project, Right::Contribute)?.share(&meeting)?.id;
+                Ok((ada, bob, cleo, dan, project.to_string(), entry.to_string(), share_id.to_string()))
+            })
+        })
+        .await
+        .unwrap();
+    Shared { world, server, project, entry, share, ada, bob, cleo, dan }
+}
+
+async fn shared() -> Shared {
+    shared_with(USUAL).await
+}
+
+/// Zoe, who administers the server without being in any project.
+async fn administrator(world: &World) -> Actor {
+    let zoe = world.data.run(|store| Ok(sign_in(store, "Zoe"))).await.unwrap();
+    Operator::open(&world.folder().join("data")).unwrap().bootstrap_administrator(Time::now(), zoe.actor.person).unwrap();
+    zoe.actor
+}
+
+const UNKNOWN_CODE: &str = "a-code-this-server-never-made";
+
+async fn finding_the_server(fixtures: &mut Fixtures) {
+    let world = world().await;
+    let version = env!("CARGO_PKG_VERSION");
+    let values = [("server_id", world.server_id.as_str()), ("server_version", version)];
+    let ask = request("GET", "/api/v1/server");
+    fixtures.case(&world, "server", "What the app asks before it signs in.", ask, &values, &[]).await;
+}
+
+async fn the_sign_in(fixtures: &mut Fixtures) {
+    let authorize = |fields: &[(&str, &str)]| request("GET", format!("/oauth/authorize?{}", form(fields)));
+    let world = world().await;
+    let about = "The browser the app opened is sent to the company's identity provider.";
+    let learn = [("provider_authorization_url", "header:location")];
+    fixtures.case(&world, "authorize", about, authorize(&asked()), &[], &learn).await;
+    let about = "A mistake in the request goes back to the app, on its loopback address.";
+    let plain = changed(asked(), "code_challenge_method", "plain");
+    fixtures.case(&world, "authorize-invalid-request", about, authorize(&plain), &[], &[]).await;
+
+    for (name, about, refused) in [
+        ("callback", "The provider sends the browser back: the app gets its code.", false),
+        ("callback-access-denied", "The provider refused the person: the app is told, and gets no code.", true),
+    ] {
+        let started = world.authorize(&[]).await;
+        let mut target = world.through_provider(&started).await;
+        let parameter = |target: &str, name: &str| {
+            let after = target.split_once(&format!("{name}=")).unwrap().1;
+            after.split('&').next().unwrap().to_owned()
+        };
+        let (code, state) = (parameter(&target, "code"), parameter(&target, "state"));
+        if refused {
+            target = format!("/oauth/callback?state={state}&error=access_denied");
+        }
+        let cookie = started.cookie().unwrap();
+        let value = cookie.split_once('=').unwrap().1;
+        let mut values = vec![("provider_state", state.as_str()), ("browser_cookie", value)];
+        if !refused {
+            values.push(("provider_code", &code));
+        }
+        let ask = request("GET", target.clone()).header("cookie", cookie);
+        fixtures.case(&world, name, about, ask, &values, &[("code", "sent:code")]).await;
+    }
+}
+
+fn token(fields: &[(&str, &str)]) -> Request {
+    request("POST", "/oauth/token").form(fields)
+}
+
+async fn the_tokens(fixtures: &mut Fixtures) {
+    const TOKENS: [(&str, &str); 3] =
+        [("new_access_token", "/access_token"), ("new_refresh_token", "/refresh_token"), ("device_id", "/device_id")];
+    let refreshing = |refresh: &str| token(&[("grant_type", "refresh_token"), ("refresh_token", refresh)]);
+
+    // Nobody who signs in here administers the server: Zoe does, to close an account.
+    let world = world_with(Setup { access: "admin_group = \"a-group-nobody-is-in\"", ..USUAL }).await;
+    let code = world.code().await;
+    let values = [("code", code.as_str())];
+    let exchange = || token(&exchange_of(&code));
+    fixtures.case(&world, "token-code", "The app exchanges its code for its tokens.", exchange(), &values, &TOKENS).await;
+    let about = "A code serves once: presented again, it is refused and what it gave is revoked.";
+    fixtures.case(&world, "token-code-invalid-grant", about, exchange(), &values, &[]).await;
+
+    let about = "A field is missing: here the device's name.";
+    let mut incomplete = exchange_of(UNKNOWN_CODE);
+    incomplete.retain(|(name, _)| *name != "device_name");
+    fixtures.case(&world, "token-invalid-request", about, token(&incomplete), &[], &[]).await;
+    let other = changed(exchange_of(UNKNOWN_CODE), "client_id", "another-client");
+    fixtures.case(&world, "token-invalid-client", "Only khairan-app is a client.", token(&other), &[], &[]).await;
+    let about = "Only a code or a refresh token gives tokens.";
+    let grant = token(&[("grant_type", "password")]);
+    fixtures.case(&world, "token-unsupported-grant-type", about, grant, &[], &[]).await;
+
+    let (_, refresh) = world.sign_in().await;
+    let values = [("refresh_token", refresh.as_str())];
+    let about = "The refresh token rotates: the answer holds the next one.";
+    fixtures.case(&world, "token-refresh", about, refreshing(&refresh), &values, &TOKENS).await;
+    let about = "A refresh refused, here a token used twice: the app forgets its tokens and deletes nothing.";
+    fixtures.case(&world, "token-refresh-invalid-grant", about, refreshing(&refresh), &values, &[]).await;
+
+    let forged = "a-token-this-server-never-made";
+    for _ in 0..20 {
+        world.refresh(forged, &[]).await;
+    }
+    let about = "Too many tokens that this server never made: the app keeps its own and tries later.";
+    fixtures.case(&world, "token-rate-limited", about, refreshing(forged), &[], &[]).await;
+
+    let (_, refresh) = world.sign_in().await;
+    let values = [("refresh_token", refresh.as_str())];
+    let revoking = request("POST", "/oauth/revoke").form(&[("token", &refresh)]);
+    fixtures.case(&world, "revoke", "Sign-out.", revoking, &values, &[]).await;
+    let nothing = request("POST", "/oauth/revoke").form(&[]);
+    fixtures.case(&world, "revoke-invalid-request", "A sign-out that names no token.", nothing, &[], &[]).await;
+
+    // Last: the account it closes cannot sign in again.
+    let (access, refresh) = world.sign_in().await;
+    let person = world.actor(&access).await.unwrap().person;
+    let zoe = administrator(&world).await;
+    world.data.run(move |store| store.transaction(Time::now(), |tx| tx.administrator(&zoe)?.close_account(person))).await.unwrap();
+    let person = person.to_string();
+    let values = [("refresh_token", refresh.as_str()), ("server_id", &world.server_id), ("person_id", &person)];
+    let about = "The account is closed: the one refusal on which the app deletes its copies.";
+    fixtures.case(&world, "token-refresh-account-closed", about, refreshing(&refresh), &values, &[]).await;
+}
+
+async fn the_person(fixtures: &mut Fixtures) {
+    let shared = shared().await;
+    let world = &shared.world;
+    let zoe = administrator(world).await;
+    let (group, eve) = world
+        .data
+        .run(move |store| {
+            let group = store.transaction(Time::now(), |tx| tx.administrator(&zoe)?.add_group("orbis-engineers", "Engineers"))?;
+            let groups = ["orbis-engineers".to_owned()];
+            let who = SignIn { groups: &groups, ..who("Eve", "Eve Orbis") };
+            let (_, first) = store.sign_in(Time::now(), &who, Duration::from_secs(3600))?;
+            // A computer is seen at each refresh: the two dates of the answer then differ.
+            std::thread::sleep(Duration::from_millis(5));
+            let Refresh::Rotated(tokens) = store.refresh(Time::now(), &first.refresh_token)? else { panic!("not refreshed") };
+            let actor = store.authenticate(Time::now(), &tokens.access_token)?;
+            Ok((group.to_string(), Person { actor, token: tokens.access_token }))
+        })
+        .await
+        .unwrap();
+    let (person, device) = (eve.id(), eve.actor.device.unwrap().to_string());
+    let values = [("access_token", eve.token.as_str()), ("person_id", &person), ("device_id", &device), ("group_id", &group)];
+    let learn = [("created_at", "/devices/0/created_at"), ("last_seen_at", "/devices/0/last_seen_at")];
+    let ask = request("GET", "/api/v1/me").token(&eve.token);
+    fixtures.case(world, "me", "Who the app is signed in as.", ask, &values, &learn).await;
+
+    let about = "Without a valid token, every path under /api/v1 but /server answers this.";
+    fixtures.case(world, "unauthorized", about, request("GET", "/api/v1/me"), &[], &[]).await;
+    let about = "An endpoint this server does not have, as an older server answers a newer app.";
+    let ask = request("GET", "/api/v1/not-yet").token(&eve.token);
+    fixtures.case(world, "unknown-endpoint", about, ask, &[("access_token", &eve.token)], &[]).await;
+}
+
+async fn the_projects(fixtures: &mut Fixtures) {
+    let shared = shared().await;
+    let world = &shared.world;
+    let cleo = &shared.cleo.token;
+    let values = [("access_token", cleo.as_str()), ("project_id", &shared.project)];
+    let ask = request("GET", "/api/v1/projects").token(cleo);
+    fixtures.case(world, "projects", "The projects the person is a member of.", ask, &values, &[]).await;
+
+    let dan = &shared.dan.token;
+    let values = [("access_token", dan.as_str())];
+    let create = |name: &str| request("POST", "/api/v1/projects").token(dan).json(json!({ "name": name }));
+    let learn = [("project_id", "/id")];
+    fixtures.case(world, "project-create", "Whoever creates a project owns it.", create("Ocelot"), &values, &learn).await;
+    fixtures.case(world, "project-create-invalid-request", "A name is not empty.", create(""), &values, &[]).await;
+    let ask = request("POST", "/api/v1/projects").token(dan).header("content-length", "10000000");
+    let about = "A request past the server's size, refused before it is read.";
+    fixtures.case(world, "too-large", about, ask, &values, &[]).await;
+
+    let closed = Setup { access: "admin_group = \"khairan-admins\"\nproject_creators = []", ..USUAL };
+    let restricted = shared_with(closed).await;
+    let dan = &restricted.dan.token;
+    let ask = request("POST", "/api/v1/projects").token(dan).json(json!({ "name": "Ocelot" }));
+    let about = "The company lets administrators only create projects.";
+    fixtures.case(&restricted.world, "project-create-forbidden", about, ask, &[("access_token", dan)], &[]).await;
+}
+
+async fn the_subscriptions(fixtures: &mut Fixtures) {
+    let shared = shared().await;
+    let world = &shared.world;
+    for (method, verb, about) in [
+        ("PUT", "subscribe", "Subscribing, or being subscribed already."),
+        ("DELETE", "unsubscribe", "Unsubscribing, or not being subscribed."),
+    ] {
+        for (name, person, about) in [
+            (verb.to_owned(), &shared.cleo, about),
+            (format!("{verb}-not-found"), &shared.dan, "A project the person may not read is as one that does not exist."),
+        ] {
+            let values = [("access_token", person.token.as_str()), ("project_id", &shared.project)];
+            let ask = request(method, format!("/api/v1/subscriptions/{}", shared.project)).token(&person.token);
+            fixtures.case(world, &name, about, ask, &values, &[]).await;
+        }
+    }
+
+    // As many subscriptions as a manifest can list, and one more.
+    let ada = shared.ada.actor;
+    let last = world
+        .data
+        .run(move |store| {
+            store.transaction(Time::now(), |tx| {
+                for n in 0..500 {
+                    tx.create_project(&ada, &format!("Projet {n}"))?.subscribe()?;
+                }
+                Ok(tx.create_project(&ada, "Ocelot")?.project().to_string())
+            })
+        })
+        .await
+        .unwrap();
+    let values = [("access_token", shared.ada.token.as_str()), ("project_id", &last)];
+    let ask = request("PUT", format!("/api/v1/subscriptions/{last}")).token(&shared.ada.token);
+    let about = "One subscription more than a manifest can list.";
+    fixtures.case(world, "subscribe-limit-reached", about, ask, &values, &[]).await;
+}
+
+async fn the_files(fixtures: &mut Fixtures) {
+    let shared = shared().await;
+    let world = &shared.world;
+    let file = format!("/api/v1/meetings/{}/file", shared.entry);
+    let (cleo, dan) = (&shared.cleo.token, &shared.dan.token);
+    let values = [("access_token", cleo.as_str()), ("entry_id", &shared.entry)];
+    let about = "The stored file, as it was shared. Its content here stands for a .khairan file.";
+    let answer = fixtures.case(world, "meeting-file", about, request("GET", &file).token(cleo), &values, &[]).await;
+    let etag = answer.header("etag").unwrap().to_owned();
+    let ask = request("GET", &file).token(cleo).header("if-none-match", &etag);
+    let about = "The app holds this version already.";
+    fixtures.case(world, "meeting-file-not-modified", about, ask, &values, &[]).await;
+    let values_of_dan = [("access_token", dan.as_str()), ("entry_id", &shared.entry)];
+    let about = "A meeting the person may not read is as one that does not exist.";
+    fixtures.case(world, "meeting-file-not-found", about, request("GET", &file).token(dan), &values_of_dan, &[]).await;
+    for stored in fs::read_dir(world.folder().join("data").join("files")).unwrap() {
+        fs::remove_file(stored.unwrap().path()).unwrap();
+    }
+    let about = "The server failed: the app keeps the copy it has and asks again later.";
+    fixtures.case(world, "server-error", about, request("GET", &file).token(cleo), &values, &[]).await;
+
+    let entry = format!("/api/v1/meetings/{}", shared.entry);
+    for (name, about, person) in [
+        ("withdraw-not-yours", "A reader of the project did not share this meeting.", &shared.cleo),
+        ("withdraw-not-found", "A meeting the person may not read is as one that does not exist.", &shared.dan),
+        ("withdraw", "Who shared a meeting withdraws it.", &shared.bob),
+    ] {
+        let values = [("access_token", person.token.as_str()), ("entry_id", &shared.entry)];
+        fixtures.case(world, name, about, request("DELETE", &entry).token(&person.token), &values, &[]).await;
+    }
+}
+
+async fn the_sync(fixtures: &mut Fixtures) {
+    let shared = shared_with(Setup { team_settings: Some(TEAM_SETTINGS), ..USUAL }).await;
+    let world = &shared.world;
+    let (cleo, actor, project) = (&shared.cleo, shared.cleo.actor, shared.project.clone());
+    let subscribed = move |store: &Store| {
+        let project = Id::parse(&project).unwrap();
+        store.transaction(Time::now(), |tx| tx.authorize(&actor, project, Right::Read)?.subscribe())?;
+        // Two other computers of hers: a device asks once a minute.
+        Ok([sign_in(store, "Cleo"), sign_in(store, "Cleo")])
+    };
+    let [second, third] = world.data.run(subscribed).await.unwrap();
+    let person = cleo.id();
+    let values = [
+        ("access_token", cleo.token.as_str()),
+        ("server_id", &shared.server),
+        ("person_id", &person),
+        ("project_id", &shared.project),
+        ("entry_id", &shared.entry),
+        ("share_id", &shared.share),
+    ];
+    let learn = [("manifest_etag", "header:etag")];
+    let about = "Everything the person subscribed to and may read now.";
+    let answer = fixtures.case(world, "sync", about, request("GET", "/api/v1/sync").token(&cleo.token), &values, &learn).await;
+    let etag = answer.header("etag").unwrap().to_owned();
+
+    let about = "A device asks once a minute at most.";
+    fixtures.case(world, "sync-rate-limited", about, request("GET", "/api/v1/sync").token(&cleo.token), &values, &[]).await;
+    let ask = request("GET", "/api/v1/sync").token(&second.token).header("if-none-match", &etag);
+    let values = [("access_token", second.token.as_str()), ("manifest_etag", &etag)];
+    fixtures.case(world, "sync-not-modified", "Nothing changed: nothing to do.", ask, &values, &[]).await;
+
+    let (zoe, bob) = (administrator(world).await, shared.bob.actor.person);
+    let erased = move |store: &Store| {
+        store.transaction(Time::now(), |tx| tx.administrator(&zoe)?.close_account(bob))?;
+        store.erase_person(Time::now(), &zoe, bob)
+    };
+    world.data.run(erased).await.unwrap();
+    let values = [
+        ("access_token", third.token.as_str()),
+        ("server_id", &shared.server),
+        ("person_id", &person),
+        ("project_id", &shared.project),
+        ("entry_id", &shared.entry),
+        ("share_id", &shared.share),
+    ];
+    let about = "Who shared the meeting left, and the company had their name erased.";
+    let ask = request("GET", "/api/v1/sync").token(&third.token);
+    fixtures.case(world, "sync-former-member", about, ask, &values, &learn).await;
+}
+
+async fn the_team_settings(fixtures: &mut Fixtures) {
+    let settings = shared_with(Setup { team_settings: Some(TEAM_SETTINGS), ..USUAL }).await;
+    let dan = &settings.dan.token;
+    let values = [("access_token", dan.as_str())];
+    let ask = || request("GET", "/api/v1/team-settings?format=1").token(dan);
+    let about = "The company's settings, for anybody signed in.";
+    let answer = fixtures.case(&settings.world, "team-settings", about, ask(), &values, &[]).await;
+    let held = ask().header("if-none-match", answer.header("etag").unwrap());
+    let about = "The app holds these settings already.";
+    fixtures.case(&settings.world, "team-settings-not-modified", about, held, &values, &[]).await;
+
+    let none = shared().await;
+    let dan = &none.dan.token;
+    let ask = request("GET", "/api/v1/team-settings?format=1").token(dan);
+    let about = "The company set no team settings.";
+    fixtures.case(&none.world, "team-settings-not-found", about, ask, &[("access_token", dan)], &[]).await;
+}
+
+/// The files of the server's sources, one after the other.
+fn sources() -> String {
+    let mut folders = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+    let mut code = String::new();
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            match path.is_dir() {
+                true => folders.push(path),
+                false => code.push_str(&fs::read_to_string(path).unwrap()),
+            }
+        }
+    }
+    code
+}
+
+/// The method and pattern of every route of the app's door that the sources declare.
+fn app_routes() -> Vec<(&'static str, String)> {
+    let code = sources();
+    let constant = |name: &str| {
+        let declared = code.split(&format!("const {name}: &str = \"")).nth(1);
+        declared.unwrap_or_else(|| panic!("a route is named by {name}, which is not a constant of text")).split('"').next().unwrap()
+    };
+    let mut routes = Vec::new();
+    for after in code.split(".route(").skip(1) {
+        // To the parenthesis that closes `.route(`.
+        let mut open = 1;
+        let call: String = after
+            .chars()
+            .take_while(|c| {
+                open += i32::from(*c == '(') - i32::from(*c == ')');
+                open > 0
+            })
+            .collect();
+        let (path, methods) = call.trim_start().split_once(',').unwrap();
+        let path = match path.strip_prefix('"') {
+            Some(text) => text.trim_end_matches('"'),
+            None => constant(path),
+        };
+        // `/sign-in` and `/web` are the pages' door.
+        if !path.starts_with("/api/v1") && !path.starts_with("/oauth") {
+            continue;
+        }
+        let methods = format!(" {}", methods.trim_start());
+        let before = routes.len();
+        for (method, declared) in [("GET", "get"), ("POST", "post"), ("PUT", "put"), ("DELETE", "delete"), ("PATCH", "patch")] {
+            if methods.starts_with(&format!(" {declared}(")) || methods.contains(&format!(".{declared}(")) {
+                routes.push((method, path.to_owned()));
+            }
+        }
+        assert!(routes.len() > before, "no method read for {path}: {methods}");
+    }
+    assert!(routes.len() >= 14, "{routes:?}");
+    routes
+}
+
+fn is_of(path: &str, pattern: &str) -> bool {
+    let path = path.split('?').next().unwrap();
+    let (path, pattern): (Vec<_>, Vec<_>) = (path.split('/').collect(), pattern.split('/').collect());
+    path.len() == pattern.len() && path.iter().zip(&pattern).all(|(part, wanted)| wanted.starts_with('{') || part == wanted)
+}
+
+/// What the files as a whole lack.
+fn missing(files: &[Value]) -> Vec<String> {
+    let mut wrong = Vec::new();
+    for (method, pattern) in app_routes() {
+        let played =
+            |file: &&Value| file["request"]["method"] == method && is_of(file["request"]["path"].as_str().unwrap_or_default(), &pattern);
+        if !files.iter().any(|file| played(&file)) {
+            wrong.push(format!("no fixture for the route {method} {pattern}"));
+        }
+    }
+
+    let mut answered = BTreeSet::new();
+    for file in files {
+        let (error, status) = (&file["answer"]["body"]["error"], file["answer"]["status"].as_u64());
+        if let Some(code) = error["code"].as_str() {
+            answered.insert(code.to_owned());
+            if !CODES.iter().any(|(known, expected)| *known == code && status == Some(u64::from(*expected))) {
+                wrong.push(format!("the contract has no `{code}` with status {status:?}"));
+            }
+        } else if let Some(code) = error.as_str() {
+            answered.insert(format!("oauth {code}"));
+        }
+    }
+    for (code, _) in CODES {
+        match (answered.contains(*code), NOT_YET.contains(code)) {
+            (false, false) => wrong.push(format!("no fixture for the code `{code}`")),
+            (true, true) => wrong.push(format!("`{code}` has a fixture: take it out of NOT_YET")),
+            _ => {}
+        }
+    }
+    if !answered.contains("oauth invalid_grant") {
+        wrong.push("no fixture for `invalid_grant`".to_owned());
+    }
+
+    // A code that `api.rs` starts to answer is one of the contract's.
+    let api = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/api.rs")).unwrap();
+    for after in api.split("StatusCode::").skip(1) {
+        let name = after.trim_start_matches(|c: char| c.is_ascii_uppercase() || c == '_');
+        let Some(code) = name.strip_prefix(", \"").and_then(|rest| rest.split('"').next()) else { continue };
+        if !CODES.iter().any(|(known, _)| *known == code) && !PAGES_ONLY.contains(&code) {
+            wrong.push(format!("`api.rs` answers `{code}`, which the contract does not name"));
+        }
+    }
+    wrong
+}
+
+#[tokio::test]
+async fn the_server_answers_as_the_contract_fixtures_say() {
+    let write = std::env::var_os("KHAIRAN_WRITE_FIXTURES").is_some();
+    assert!(!(write && std::env::var_os("CI").is_some()), "the fixtures are never written in CI");
+    let mut fixtures = Fixtures { write, played: BTreeSet::new(), wrong: Vec::new() };
+    finding_the_server(&mut fixtures).await;
+    the_sign_in(&mut fixtures).await;
+    the_tokens(&mut fixtures).await;
+    the_person(&mut fixtures).await;
+    the_projects(&mut fixtures).await;
+    the_subscriptions(&mut fixtures).await;
+    the_files(&mut fixtures).await;
+    the_sync(&mut fixtures).await;
+    the_team_settings(&mut fixtures).await;
+
+    let mut files = Vec::new();
+    for entry in fs::read_dir(folder()).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|kind| kind == "json") {
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            if !fixtures.played.contains(&name) {
+                fixtures.wrong.push(format!("{name} is played by no case"));
+            }
+            files.push(serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap());
+        }
+    }
+    fixtures.wrong.extend(missing(&files));
+    assert!(fixtures.wrong.is_empty(), "{}", fixtures.wrong.join("\n\n"));
+}

@@ -1,0 +1,26 @@
+{
+  "about": "A name is not empty.",
+  "answer": {
+    "body": {
+      "error": {
+        "code": "invalid_request",
+        "message": "the request cannot be read"
+      }
+    },
+    "headers": {
+      "content-type": "application/json"
+    },
+    "status": 400
+  },
+  "request": {
+    "body": {
+      "name": ""
+    },
+    "headers": {
+      "authorization": "Bearer {access_token}",
+      "content-type": "application/json"
+    },
+    "method": "POST",
+    "path": "/api/v1/projects"
+  }
+}

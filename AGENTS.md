@@ -31,6 +31,9 @@ Where things are:
 - `crates/khairan-server-store`: everything the server keeps (database, shared files, audit log,
   tokens, who may read a project). It knows nothing of HTTP;
 - `crates/khairan-server-outbound`: the only crate that opens a connection (guarantee G9);
+- `fixtures/contract/`: the app's requests and the server's whole answers, one file per case, played by
+  `crates/khairan-server/tests/contract.rs`. A change of these files is a change of the contract and goes
+  with a pull request in the app repository;
 - `web/`: the web application (Svelte), built into the server's binary. `web/src/from-app/` is a copy
   from the app, under MIT, and says what was changed.
 

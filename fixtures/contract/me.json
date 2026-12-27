@@ -1,0 +1,37 @@
+{
+  "about": "Who the app is signed in as.",
+  "answer": {
+    "body": {
+      "can_create_projects": true,
+      "devices": [
+        {
+          "created_at": "{created_at}",
+          "current": true,
+          "id": "{device_id}",
+          "last_seen_at": "{last_seen_at}",
+          "name": "Khairan (Linux)"
+        }
+      ],
+      "groups": [
+        {
+          "id": "{group_id}",
+          "name": "Engineers"
+        }
+      ],
+      "id": "{person_id}",
+      "name": "Eve Orbis",
+      "server_role": "member"
+    },
+    "headers": {
+      "content-type": "application/json"
+    },
+    "status": 200
+  },
+  "request": {
+    "headers": {
+      "authorization": "Bearer {access_token}"
+    },
+    "method": "GET",
+    "path": "/api/v1/me"
+  }
+}

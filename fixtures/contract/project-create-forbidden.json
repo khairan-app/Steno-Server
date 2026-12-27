@@ -1,0 +1,26 @@
+{
+  "about": "The company lets administrators only create projects.",
+  "answer": {
+    "body": {
+      "error": {
+        "code": "forbidden",
+        "message": "not allowed"
+      }
+    },
+    "headers": {
+      "content-type": "application/json"
+    },
+    "status": 403
+  },
+  "request": {
+    "body": {
+      "name": "Ocelot"
+    },
+    "headers": {
+      "authorization": "Bearer {access_token}",
+      "content-type": "application/json"
+    },
+    "method": "POST",
+    "path": "/api/v1/projects"
+  }
+}

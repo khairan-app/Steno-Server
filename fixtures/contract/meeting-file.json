@@ -1,0 +1,19 @@
+{
+  "about": "The stored file, as it was shared. Its content here stands for a .khairan file.",
+  "answer": {
+    "body": "made-up minutes of the made-up company",
+    "headers": {
+      "content-length": "38",
+      "content-type": "application/x-khairan",
+      "etag": "\"sha256:9a9377e53af43e51331bbc777a391ec69ff3b3a96f3604141e9eef1abff127fd\""
+    },
+    "status": 200
+  },
+  "request": {
+    "headers": {
+      "authorization": "Bearer {access_token}"
+    },
+    "method": "GET",
+    "path": "/api/v1/meetings/{entry_id}/file"
+  }
+}

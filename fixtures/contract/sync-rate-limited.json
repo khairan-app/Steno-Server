@@ -1,0 +1,23 @@
+{
+  "about": "A device asks once a minute at most.",
+  "answer": {
+    "body": {
+      "error": {
+        "code": "rate_limited",
+        "message": "too many requests"
+      }
+    },
+    "headers": {
+      "content-type": "application/json",
+      "retry-after": "60"
+    },
+    "status": 429
+  },
+  "request": {
+    "headers": {
+      "authorization": "Bearer {access_token}"
+    },
+    "method": "GET",
+    "path": "/api/v1/sync"
+  }
+}

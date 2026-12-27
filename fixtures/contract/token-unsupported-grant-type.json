@@ -1,0 +1,23 @@
+{
+  "about": "Only a code or a refresh token gives tokens.",
+  "answer": {
+    "body": {
+      "error": "unsupported_grant_type"
+    },
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json"
+    },
+    "status": 400
+  },
+  "request": {
+    "body": {
+      "grant_type": "password"
+    },
+    "headers": {
+      "content-type": "application/x-www-form-urlencoded"
+    },
+    "method": "POST",
+    "path": "/oauth/token"
+  }
+}

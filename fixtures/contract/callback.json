@@ -1,0 +1,17 @@
+{
+  "about": "The provider sends the browser back: the app gets its code.",
+  "answer": {
+    "body": null,
+    "headers": {
+      "location": "http://127.0.0.1:49152/callback?code={code}&state=made-up-state-of-the-app"
+    },
+    "status": 303
+  },
+  "request": {
+    "headers": {
+      "cookie": "__Host-khairan-sign-in={browser_cookie}"
+    },
+    "method": "GET",
+    "path": "/oauth/callback?code={provider_code}&state={provider_state}"
+  }
+}

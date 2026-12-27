@@ -1,0 +1,22 @@
+{
+  "about": "One subscription more than a manifest can list.",
+  "answer": {
+    "body": {
+      "error": {
+        "code": "limit_reached",
+        "message": "a limit is reached"
+      }
+    },
+    "headers": {
+      "content-type": "application/json"
+    },
+    "status": 409
+  },
+  "request": {
+    "headers": {
+      "authorization": "Bearer {access_token}"
+    },
+    "method": "PUT",
+    "path": "/api/v1/subscriptions/{project_id}"
+  }
+}

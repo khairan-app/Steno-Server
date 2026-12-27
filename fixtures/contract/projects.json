@@ -1,0 +1,27 @@
+{
+  "about": "The projects the person is a member of.",
+  "answer": {
+    "body": {
+      "projects": [
+        {
+          "archived": false,
+          "id": "{project_id}",
+          "name": "Tamarin API",
+          "role": "reader",
+          "subscribed": false
+        }
+      ]
+    },
+    "headers": {
+      "content-type": "application/json"
+    },
+    "status": 200
+  },
+  "request": {
+    "headers": {
+      "authorization": "Bearer {access_token}"
+    },
+    "method": "GET",
+    "path": "/api/v1/projects"
+  }
+}

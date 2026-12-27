@@ -1,0 +1,15 @@
+{
+  "about": "Who shared a meeting withdraws it.",
+  "answer": {
+    "body": null,
+    "headers": {},
+    "status": 204
+  },
+  "request": {
+    "headers": {
+      "authorization": "Bearer {access_token}"
+    },
+    "method": "DELETE",
+    "path": "/api/v1/meetings/{entry_id}"
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "about": "Only khairan-app is a client.",
+  "answer": {
+    "body": {
+      "error": "invalid_client"
+    },
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json"
+    },
+    "status": 400
+  },
+  "request": {
+    "body": {
+      "client_id": "another-client",
+      "code": "a-code-this-server-never-made",
+      "code_verifier": "made-up-verifier-of-the-app-000000000000000",
+      "device_name": "Khairan (Linux)",
+      "grant_type": "authorization_code",
+      "redirect_uri": "http://127.0.0.1:49152/callback"
+    },
+    "headers": {
+      "content-type": "application/x-www-form-urlencoded"
+    },
+    "method": "POST",
+    "path": "/oauth/token"
+  }
+}
