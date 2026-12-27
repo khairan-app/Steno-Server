@@ -593,3 +593,76 @@ fn how_long_an_export_of_a_hundred_thousand_meetings_takes() {
     let done = Operator::open(&data).unwrap().export_all(Time::now(), &server, &world.root.0.join("export")).unwrap();
     println!("{} meetings of {} projects exported in {:?}", done.meetings, done.projects, start.elapsed());
 }
+
+/// Somebody who shared 10,000 meetings, in five projects, has them withdrawn while others receive
+/// files: what one of them waits for.
+#[test]
+#[ignore = "a measure, run by hand in a release build"]
+fn how_long_the_others_wait_while_ten_thousand_meetings_are_withdrawn() {
+    let world = world(1_000);
+    let data = world.root.0.join("data");
+    let leaver = world.people[0].person;
+    world
+        .store
+        .transaction(Time::now(), |tx| {
+            let mut project = world.project;
+            for n in 0..10_000 {
+                if n % MEETINGS == 0 {
+                    project = tx.create_project(&world.owner, "Made-up")?.project();
+                }
+                let bytes = format!("made-up minutes, withdrawn {n}").into_bytes();
+                let hash = FileHash::of(&bytes);
+                fs::write(data.join("files").join(hash.to_string()), bytes)?;
+                let id = Id::random()?;
+                tx.db.execute(
+                    "INSERT INTO shared_meeting (id, share_id, shared_by, project_id, file_hash, exported_at, uploaded_at, transcript)
+                     VALUES (?1, ?1, ?2, ?3, ?4, 0, 0, 0)",
+                    rusqlite::params![id, leaver, project, hash],
+                )?;
+            }
+            tx.db.execute("UPDATE person SET server_role = 'admin' WHERE id = ?1", [world.owner.person])?;
+            tx.db.execute("UPDATE person SET closed_at = 0 WHERE id = ?1", [leaver])?;
+            Ok(())
+        })
+        .unwrap();
+    let stop = AtomicBool::new(false);
+    let (alone, beside, took, withdrawn) = thread::scope(|scope| {
+        let readers: Vec<_> = world.people[1..6]
+            .iter()
+            .map(|who| {
+                let (world, stop) = (&world, &stop);
+                scope.spawn(move || {
+                    let mut waits = Vec::new();
+                    while !stop.load(Ordering::Relaxed) {
+                        let asked = Instant::now();
+                        waits.push((asked, read(world, who, world.entries[waits.len() % MEETINGS]).1));
+                    }
+                    waits
+                })
+            })
+            .collect();
+        // Alone first, for what the machine makes anybody wait without a withdrawal.
+        thread::sleep(Duration::from_secs(10));
+        let start = Instant::now();
+        let withdrawn = world.store.withdraw_shared(Time::now(), &world.owner, leaver).unwrap();
+        let took = start.elapsed();
+        stop.store(true, Ordering::Relaxed);
+        let (mut alone, mut beside) = (Vec::new(), Vec::new());
+        for (asked, waited) in readers.into_iter().flat_map(|r| r.join().unwrap()) {
+            if asked < start { alone.push(waited) } else { beside.push(waited) }
+        }
+        alone.sort_unstable();
+        beside.sort_unstable();
+        (alone, beside, took, withdrawn)
+    });
+    println!("{withdrawn} meetings withdrawn in {took:?}");
+    for (when, waits) in [("alone", alone), ("beside the withdrawal", beside)] {
+        println!(
+            "{} reads {when}, waiting: median {:?}, 99th {:?}, longest {:?}",
+            waits.len(),
+            at(&waits, 50),
+            at(&waits, 99),
+            at(&waits, 100)
+        );
+    }
+}

@@ -413,8 +413,8 @@ sources, in seconds: without it the build has no date.
 ## 7. Restore
 
 A restore fills an **empty** data directory: it never writes over one. It brings the server back as it
-was at the backup, so people removed since can read again, accounts closed since are open again and
-meetings withdrawn since are back. **Ask the owners of the projects to look at their members and
+was at the backup, so people removed since can read again, accounts closed since are open again, names
+erased since are back and meetings withdrawn since are back. **Ask the owners of the projects to look at their members and
 meetings.** Meetings shared since are gone, from the computers that fetched them too. Every computer
 is signed out.
 

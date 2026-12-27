@@ -122,6 +122,7 @@ actions! {
     PolicyChanged "policy_changed" Administration,
     AccountClosed "account_closed" Administration,
     AccountReopened "account_reopened" Administration,
+    PersonErased "person_erased" Administration,
     AdministratorBootstrapped "administrator_bootstrapped" Administration,
     AdministratorGrantedByGroup "administrator_granted_by_group" Administration,
     AdministratorRemovedByGroup "administrator_removed_by_group" Administration,

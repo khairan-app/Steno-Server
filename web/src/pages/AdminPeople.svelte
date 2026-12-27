@@ -2,20 +2,23 @@
   import AccessList from '../components/AccessList.svelte';
   import AdminHead from '../components/AdminHead.svelte';
   import Dialog from '../components/Dialog.svelte';
+  import FormerMember from '../components/FormerMember.svelte';
   import Problem from '../components/Problem.svelte';
+  import { tick } from 'svelte';
   import { t, tn } from '../from-app/i18n.svelte';
   import { change } from '../lib/api';
   import type { Failure } from '../lib/failure';
   import { matches } from '../lib/filter';
   import { lookup } from '../lib/lookup.svelte';
   import { announce } from '../lib/notice.svelte';
+  import { nameOf } from '../lib/projects';
   import { Remote } from '../lib/remote.svelte';
   import { navigate } from '../lib/router.svelte';
   import { session } from '../lib/session.svelte';
 
   interface Person {
     id: string;
-    name: string;
+    name: string | null;
     email: string | null;
     role: 'member' | 'admin';
     closed: boolean;
@@ -26,7 +29,7 @@
   let typed = $state('');
   let shown = $state(100);
   let opened = $state<Record<string, boolean>>({});
-  const found = $derived((list.data?.people ?? []).filter((p) => matches(typed, p.name, p.email)));
+  const found = $derived((list.data?.people ?? []).filter((p) => matches(typed, nameOf(p), p.email)));
 
   type What = 'close' | 'reopen' | 'revoke-devices';
   let asked = $state<{ what: What; person: Person } | null>(null);
@@ -44,6 +47,19 @@
     announce(done[asked.what]);
     await list.load();
     asked = null;
+  }
+
+  let leaver = $state<{ what: 'erase' | 'withdraw'; person: Person } | null>(null);
+
+  /** The button that asked to erase is gone with the name: back on the line. */
+  async function done() {
+    if (!leaver) return;
+    const { what, person } = leaver;
+    await list.load();
+    leaver = null;
+    if (what !== 'erase') return;
+    await tick();
+    setTimeout(() => document.getElementById(`person-${person.id}`)?.focus());
   }
 
   /** The log's page asks before it shows them. */
@@ -74,24 +90,31 @@
   {:else}
     <ul class="rows">
       {#each found.slice(0, shown) as person (person.id)}
-        <li>
+        {const name = $derived(nameOf(person))}
+        <li id="person-{person.id}" tabindex="-1">
           <div class="what">
             <span class="title-line">
-              <bdi class="name" title={person.name}>{person.name}</bdi>
+              <bdi class="name" title={name}>{name}</bdi>
               {#if person.id === session.me?.id}<span class="badge">{t('Vous')}</span>{/if}
               {#if person.role === 'admin'}<span class="badge">{t('Administrateur')}</span>{/if}
               {#if person.closed}<span class="badge warn">{t('Compte fermé')}</span>{/if}
             </span>
-            <div class="meta">{person.email || t('Sans adresse')}</div>
+            <div class="meta">{person.name === null ? person.id : person.email || t('Sans adresse')}</div>
           </div>
           <div class="does">
-            <button type="button" class="btn sm" aria-label={t('Projets lisibles par {name}', { name: person.name })} aria-expanded={!!opened[person.id]} onclick={() => (opened[person.id] = !opened[person.id])}>{t('Projets lisibles')}</button>
-            <button type="button" class="btn sm" aria-label={t('Ses actions : {name}', { name: person.name })} onclick={() => actionsOf(person)}>{t('Ses actions')}</button>
+            {#if person.name !== null}
+              <button type="button" class="btn sm" aria-label={t('Projets lisibles par {name}', { name })} aria-expanded={!!opened[person.id]} onclick={() => (opened[person.id] = !opened[person.id])}>{t('Projets lisibles')}</button>
+              <button type="button" class="btn sm" aria-label={t('Ses actions : {name}', { name })} onclick={() => actionsOf(person)}>{t('Ses actions')}</button>
+              {#if person.closed}
+                <button type="button" class="btn sm" aria-label={t('Rouvrir le compte de {name}', { name })} onclick={() => ask('reopen', person)}>{t('Rouvrir le compte')}</button>
+                <button type="button" class="btn sm danger" aria-label={t('Effacer son nom : {name}', { name })} onclick={() => (leaver = { what: 'erase', person })}>{t('Effacer son nom…')}</button>
+              {:else if person.id !== session.me?.id}
+                <button type="button" class="btn sm" aria-label={t('Déconnecter les appareils de {name}', { name })} onclick={() => ask('revoke-devices', person)}>{t('Déconnecter les appareils')}</button>
+                <button type="button" class="btn sm danger" aria-label={t('Fermer le compte de {name}', { name })} onclick={() => ask('close', person)}>{t('Fermer le compte')}</button>
+              {/if}
+            {/if}
             {#if person.closed}
-              <button type="button" class="btn sm" aria-label={t('Rouvrir le compte de {name}', { name: person.name })} onclick={() => ask('reopen', person)}>{t('Rouvrir le compte')}</button>
-            {:else if person.id !== session.me?.id}
-              <button type="button" class="btn sm" aria-label={t('Déconnecter les appareils de {name}', { name: person.name })} onclick={() => ask('revoke-devices', person)}>{t('Déconnecter les appareils')}</button>
-              <button type="button" class="btn sm danger" aria-label={t('Fermer le compte de {name}', { name: person.name })} onclick={() => ask('close', person)}>{t('Fermer le compte')}</button>
+              <button type="button" class="btn sm danger" aria-label={t('Retirer tout ce que cette personne a partagé : {name}', { name })} onclick={() => (leaver = { what: 'withdraw', person })}>{t('Retirer tout ce que cette personne a partagé…')}</button>
             {/if}
           </div>
           {#if opened[person.id]}<AccessList path="/web/api/admin/people/{person.id}/access" />{/if}
@@ -106,7 +129,7 @@
 
 {#if asked}
   {const { what, person } = $derived(asked)}
-  {const name = $derived(person.name)}
+  {const name = $derived(nameOf(person))}
   <Dialog
     title={what === 'close'
       ? t('Fermer le compte de {name} ?', { name })
@@ -135,4 +158,8 @@
       <p>{t('Ses applications et ses navigateurs devront se connecter à nouveau. Rien n’est supprimé sur ses ordinateurs.')}</p>
     {/if}
   </Dialog>
+{/if}
+
+{#if leaver}
+  <FormerMember what={leaver.what} id={leaver.person.id} name={leaver.person.name} {done} onclose={() => (leaver = null)} />
 {/if}

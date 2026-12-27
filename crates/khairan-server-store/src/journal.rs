@@ -161,7 +161,7 @@ pub(crate) fn newest(db: &Connection, ways: &[Through], wanted: &Wanted, page: u
             let mut statement = db.prepare(&sql)?;
             let mut rows = statement.query(params_from_iter(values))?;
             while let Some(row) = rows.next()? {
-                let named = |id: Option<Id>| id.map(|id| Named { id, name: String::new() });
+                let named = |id: Option<Id>| id.map(|id| Named { id, name: Some(String::new()) });
                 events.push(LogEvent {
                     seq: row.get(0)?,
                     at: row.get(1)?,
@@ -195,8 +195,8 @@ pub(crate) fn newest(db: &Connection, ways: &[Through], wanted: &Wanted, page: u
     Ok(Log { events, next })
 }
 
-/// A person's name. The one place that says it for the log.
-const PERSON_NAME: &str = "SELECT name FROM person WHERE id = ?1";
+/// A person's name, none once erased. The one place that says it for the log.
+const PERSON_NAME: &str = "SELECT iif(erased_at IS NULL, name, NULL) FROM person WHERE id = ?1";
 
 /// A project's name, for a `reader` only while they are one of its members.
 pub(crate) fn project_name(db: &Connection, project: Id, reader: Option<Id>) -> Result<String, Error> {
@@ -216,11 +216,13 @@ fn group_name(db: &Connection, group: Id, reader: Option<Id>) -> Result<String, 
 /// Puts the names of today in place of the ids, each looked up once. With a `reader`, only those
 /// they may read now: a project or a group they lost says nothing of what it is called since.
 pub(crate) fn name(db: &Connection, events: &mut [LogEvent], reader: Option<Id>) -> Result<(), Error> {
-    let mut people: HashMap<Id, String> = HashMap::new();
-    let mut projects: HashMap<Id, String> = HashMap::new();
-    let mut groups: HashMap<Id, String> = HashMap::new();
+    let mut people: HashMap<Id, Option<String>> = HashMap::new();
+    let mut projects: HashMap<Id, Option<String>> = HashMap::new();
+    let mut groups: HashMap<Id, Option<String>> = HashMap::new();
     let mut sharers: HashMap<Id, Option<Id>> = HashMap::new();
-    let found = |cache: &mut HashMap<Id, String>, id: Id, read: &dyn Fn() -> Result<String, Error>| -> Result<String, Error> {
+    // Empty once gone from the list, or not for this reader; `None` for an erased person.
+    type Read<'a> = &'a dyn Fn() -> Result<Option<String>, Error>;
+    let found = |cache: &mut HashMap<Id, Option<String>>, id: Id, read: Read<'_>| -> Result<Option<String>, Error> {
         if let Some(name) = cache.get(&id) {
             return Ok(name.clone());
         }
@@ -228,17 +230,18 @@ pub(crate) fn name(db: &Connection, events: &mut [LogEvent], reader: Option<Id>)
         cache.insert(id, name.clone());
         Ok(name)
     };
-    let person =
-        |id: Id| -> Result<String, Error> { Ok(db.prepare(PERSON_NAME)?.query_row([id], |r| r.get(0)).optional()?.unwrap_or_default()) };
+    let person = |id: Id| -> Result<Option<String>, Error> {
+        Ok(db.prepare(PERSON_NAME)?.query_row([id], |r| r.get(0)).optional()?.unwrap_or_else(|| Some(String::new())))
+    };
     for event in events {
         for named in [&mut event.by, &mut event.person].into_iter().flatten() {
             named.name = found(&mut people, named.id, &|| person(named.id))?;
         }
         if let Some(project) = &mut event.project {
-            project.name = found(&mut projects, project.id, &|| project_name(db, project.id, reader))?;
+            project.name = found(&mut projects, project.id, &|| project_name(db, project.id, reader).map(Some))?;
         }
         if let Some(group) = &mut event.group {
-            group.name = found(&mut groups, group.id, &|| group_name(db, group.id, reader))?;
+            group.name = found(&mut groups, group.id, &|| group_name(db, group.id, reader).map(Some))?;
         }
         if let Some(meeting) = &mut event.meeting {
             let sharer = match sharers.get(&meeting.id) {

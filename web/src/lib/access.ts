@@ -2,13 +2,13 @@
 
 import { t } from '../from-app/i18n.svelte';
 import { day, until } from './dates';
-import { roleName, type Named, type Role } from './projects';
+import { nameOf, roleName, type Named, type Role, type Who } from './projects';
 
 export interface Reason {
   role: Role;
   /** The group of the directory that holds the role; none when it was given by name. */
   group: Named | null;
-  by: Named;
+  by: Who;
   at: string;
   by_administrator: boolean;
   ends_at: string | null;
@@ -32,7 +32,7 @@ export interface PersonAccess {
 
 /** `self`: the person reading is the one it is about. */
 export function reasonText(reason: Reason, self: boolean): string {
-  const vars = { role: roleName(reason.role), by: reason.by.name, date: day(reason.at), group: reason.group?.name ?? '' };
+  const vars = { role: roleName(reason.role), by: nameOf(reason.by), date: day(reason.at), group: reason.group?.name ?? '' };
   const given = reason.group
     ? t('Par le groupe {group} : {role}, donné par {by} le {date}.', vars)
     : self

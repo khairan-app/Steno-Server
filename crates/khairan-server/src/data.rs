@@ -101,6 +101,10 @@ pub async fn maintain(data: &Data, retention_days: u32, log: &Log, metrics: &Met
         Ok(false) => {}
         Err(e) => log(Line::error("update_copy_not_removed").said("fault", &kind_of(&e).0)),
     }
+    // What an erasure could not take out of the log beside the database, a reader being on it.
+    if let Err(e) = data.run(Store::truncate_log).await {
+        log(Line::error("database_log_not_emptied").said("fault", &kind_of(&e).0));
+    }
     let checked = data.verify_audit().await;
     let pruned = data.run(move |store| store.prune_audit(Time::now(), keep)).await;
     let fault = match checked {

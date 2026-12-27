@@ -18,16 +18,16 @@ host, or with a backup, can read all of it**, meetings included: encrypting the 
 
 | Data | What exactly | Who sees it through the server | How long | How it goes |
 |---|---|---|---|---|
-| People | For each person who signed in once: the name and e-mail address the identity provider gave, updated at each sign-in; the provider's address and the person's id there; whether they administer or may create projects; when the directory last said which groups they are in; when their account was closed | Administrators see the name, address, role and projects of everybody. Members of a project see each other's names. An owner or administrator adding somebody to a project finds them by name or address | **For ever**: nothing deletes a person | Not built |
+| People | For each person who signed in once: the name and e-mail address the identity provider gave, updated at each sign-in; the provider's address and the person's id there; whether they administer or may create projects; when the directory last said which groups they are in; when their account was closed | Administrators see the name, address, role and projects of everybody. Members of a project see each other's names. An owner or administrator adding somebody to a project finds them by name or address | **For ever**: nothing deletes a person. An administrator can erase the name and address of a closed account | « Effacer son nom… » on the « Personnes » page: see [below](#a-request-for-erasure) |
 | Devices and browser sign-ins | Per computer: « Khairan (macOS) » or « Khairan (Linux) », never the computer's name, when it first and last connected, when it was signed out. Per browser: when it signed in and was last used. For both, when the identity provider was last asked about the person and last answered. Only hashes of the keys that open them | The person, in « Mon compte ». Administrators can sign somebody's devices out, without a list of them | A browser's sign-in ends after 2 hours unused and 12 hours at most, and is removed at a later sign-in. A computer's record is kept as long as its person | Signing out, or closing the account. A computer's record stays |
 | The identity provider's refresh tokens | One for each computer and each browser signed in, when the provider gives one, encrypted with the key `directory.key` kept beside the database | Nobody through the server, which only sends it back to the provider. Whoever has the host has the key too | As long as its sign-in | Deleted with the device or the session. In no backup |
 | Projects and roles | A project's name, who created it and when; who has which role, given by whom and when, and until when if it was given an end; who subscribed to it | Its members; administrators | Until removed, or until the end it was given | Removing the person from the project; its end; deleting the project |
 | Groups of the directory | Only those an administrator chose: the value the provider sends and a name; who of those who signed in is in each; their roles on projects. **Nothing of a person's other groups** | Administrators see the groups; a project's owners and members see a group that has a role there, and who of it is known | A membership until the provider says otherwise at a sign-in or when asked again | Leaving the group at the provider; an administrator taking the group off the list |
-| Shared meetings | The file the app sent: summary, decisions, actions, and the transcript only when its sender ticked it. So the names and words of the people in the meeting, **members or not, of Orbis or not**. Beside it: who shared it, into which project, when the meeting started and ended | The members of the project. **An administrator who is not a member does not** | Until removed: nothing deletes one by itself | The person who shared it, or an owner of the project, removes it in the app; or the project is deleted |
+| Shared meetings | The file the app sent: summary, decisions, actions, and the transcript only when its sender ticked it. So the names and words of the people in the meeting, **members or not, of Orbis or not**. Beside it: who shared it, into which project, when the meeting started and ended | The members of the project. **An administrator who is not a member does not** | Until removed: nothing deletes one by itself | The person who shared it, or an owner of the project, removes it in the app; the project is deleted; or an administrator withdraws everything a closed account shared |
 | Audit log | See [below](#the-audit-log) | Administrators; a project's owners for their project; each person for what they did and what is about them; who shared a meeting for that meeting | One year unless Orbis sets otherwise | With age only |
 | The server's own log lines | Route names, counts, durations, statuses; the id of a person or of a computer when they go past a limit (one line a window). No name, address of a person, title or token. A visitor's IP address is held in memory to limit sign-in attempts and is not written | Whoever reads the host's logs | As the host keeps them: the server keeps no file | By the host's log rotation |
 | Backups | A copy of the database and the shared files at a date, without sign-ins | Whoever can read the backup | Until Orbis deletes it | Delete the folder |
-| Exports | What `khairan-server export-all` wrote: every shared meeting, and `export.json` with the projects, the names and addresses of their members and of who shared each meeting, their roles and whether their account is closed. The audit log says that an export was made, not where it went | Whoever can read the folder: no sign-in protects it | Until Orbis deletes it | Delete the folder |
+| Exports | What `khairan-server export-all` wrote: every shared meeting, and `export.json` with the projects, the names and addresses of their members and of who shared each meeting (« former member » and no address once erased), their roles and whether their account is closed. The audit log says that an export was made, not where it went | Whoever can read the folder: no sign-in protects it | Until Orbis deletes it | Delete the folder |
 | Copy made before an update | The database as it was, without sign-ins | Whoever can read the data directory | 30 days | By itself |
 
 What a reverse proxy in front of the server logs, IP addresses often included, is the proxy's and
@@ -51,7 +51,7 @@ the identity provider no longer vouched for the person (`sign_in_ended`), projec
 a role, its change and its passing),
 groups chosen, renamed or removed, roles given to a group and gained or lost through one,
 meetings shared, updated or removed, **each meeting received by somebody's app**, accounts closed
-and reopened, the administrator role given or taken, restores, exports of everything by the operator,
+and reopened, names erased, the administrator role given or taken, restores, exports of everything by the operator,
 downloads of the log, and an administrator's request for everything one person did. It holds ids only: the names are looked up
 when a page is read.
 
@@ -97,15 +97,33 @@ project reading it.
 | Stop all access | Close the account, on the « Personnes » page. It also ends their sign-ins |
 | Take them out of a project | The project's page; a role that comes from a group ends at the identity provider, or with the group's role |
 | Remove a meeting they shared, or that names them | The person who shared it or an owner of its project, from the app. **No page does it, and an administrator cannot remove one meeting** |
+| Withdraw everything they shared | Once the account is closed: « Retirer tout ce que cette personne a partagé… » on the « Personnes » page. Every project, archived ones included; the files go at once, the copies at each app's next sync; each meeting is an event its project's owners see. The administrator is told how many meetings in how many projects, never a title |
+| Erase their name and address | Once the account is closed: « Effacer son nom… » on the same line. See below |
 | Remove a whole project | An owner; an administrator only once no owner is left |
 | Correct a name or address | At the identity provider: the server takes it at the next sign-in |
 
+### Erasing a name
+
+An administrator, on a **closed** account only. It cannot be undone, and the account can never be
+opened again.
+
+- **Goes**: the name, the address, the identity provider's address and the person's id there, the names
+  of their computers, their roles, groups and subscriptions. A project they alone owned is left without
+  an owner. The server writes « ancien membre » (« former member ») wherever it wrote the name: pages,
+  log, project histories, `admin list`, exports; the app is told no name.
+- **Stays**: the server's own id of the person and of their devices, what the audit log says by id, and
+  a keyed digest of the provider's address and id, made with `token.key`. It is what keeps the account
+  closed: a sign-in of the same person at the provider is refused, and does not make a new person.
+  Whoever holds `token.key` and guesses an id at the provider can tell that it is theirs.
+- **Not reached**: a name written inside a meeting (withdraw it, or have its sender correct it);
+  backups and exports made before; the copy made before an update, for 30 days.
+
 **What cannot be done**:
 
-- **Erase or anonymise a person's record.** There is no command and no page. The name and address
-  stay, on a closed account too.
-- **Erase somebody from the audit log.** Events leave with age. Lowering `retention_days` removes
-  old events of everybody, at the next daily pass.
+- **Delete a person's record**, or erase the name of an open account. A wrong name or address is
+  corrected at the identity provider.
+- **Erase somebody from the audit log.** It holds ids, never a name. Events leave with age. Lowering
+  `retention_days` removes old events of everybody, at the next daily pass.
 - **Keep a meeting that somebody removes**, during a dispute for instance: there is no legal hold. Only a
   backup made before holds it: keep one, under Orbis's own responsibility.
 - **Change a shared meeting on the server**, to take one sentence or name out. Its sender shares a
@@ -128,7 +146,8 @@ project. Closing the account stops it like any other.
 
 A closed account keeps its name, address, roles, the chosen groups they were in and devices' records, so that it can be
 reopened and the log still says who it was. The meetings they shared stay in their projects, for the
-members, with their name, until an owner removes them.
+members, with their name, until an owner removes them or an administrator withdraws them all. The name
+and what they shared can then go: see [a request for erasure](#a-request-for-erasure).
 
 ## What removing does not reach
 
@@ -140,6 +159,7 @@ members, with their name, until an owner removes them.
 - **Backups and exports**, made before: they still hold what was removed. The server deletes none.
   Decide how long Orbis keeps them.
 - **A restore** brings back what the backup held: meetings and projects removed since, roles taken
-  away, accounts closed since. Close and remove them again.
+  away, accounts closed since, names erased since. Close, remove and erase them again.
 - **The copy made before an update**, for 30 days.
-- **The disk**: a removed file is unlinked and a removed row no longer read, neither is overwritten.
+- **The disk**: a removed file is unlinked, not overwritten. What is removed from the database is
+  overwritten with zeros, but the disk may keep old blocks (an SSD, a snapshot of the volume).

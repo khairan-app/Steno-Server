@@ -40,7 +40,8 @@ pub struct Operator {
 /// Someone who signed in.
 pub struct Person {
     pub id: Id,
-    pub name: String,
+    /// `None` once erased.
+    pub name: Option<String>,
     pub email: Option<String>,
     pub administrator: bool,
     /// An administrator because of their group at the identity provider, and only while it says so.
@@ -62,7 +63,7 @@ impl std::fmt::Debug for Person {
 
 fn people(db: &Connection, filter: &str, params: impl rusqlite::Params) -> Result<Vec<Person>, Error> {
     let sql = format!(
-        "SELECT id, name, email, server_role <> 'member', server_role = 'group_admin', closed_at IS NOT NULL
+        "SELECT id, iif(erased_at IS NULL, name, NULL), email, server_role <> 'member', server_role = 'group_admin', closed_at IS NOT NULL
          FROM person {filter} ORDER BY name, id"
     );
     let people = db

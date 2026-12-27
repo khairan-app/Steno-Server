@@ -13,7 +13,7 @@ const MOST: usize = 500;
 macro_rules! reasons {
     ($rest:literal) => {
         concat!(
-            "SELECT r.project_id, p.name, p.archived_at IS NOT NULL, r.rank, d.id, d.name, b.id, b.name,
+            "SELECT r.project_id, p.name, p.archived_at IS NOT NULL, r.rank, d.id, d.name, b.id, iif(b.erased_at IS NULL, b.name, NULL),
                     r.granted_at, r.by_administrator, r.ends_at
              FROM project_role r JOIN project p ON p.id = r.project_id JOIN person b ON b.id = r.granted_by
              LEFT JOIN directory_group d ON d.id = r.group_id

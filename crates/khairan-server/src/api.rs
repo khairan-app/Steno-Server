@@ -191,6 +191,8 @@ impl IntoResponse for Refusal {
             }
             Error::Outdated => (StatusCode::CONFLICT, "outdated", "not later than the stored version"),
             Error::LimitReached => (StatusCode::CONFLICT, "limit_reached", "a limit is reached"),
+            Error::AccountOpen => (StatusCode::CONFLICT, "account_open", "the account is open"),
+            Error::Erased => (StatusCode::CONFLICT, "erased", "the person's name was erased"),
             Error::Archived => (StatusCode::CONFLICT, "archived", "the project is archived"),
             Error::HasOwner => (StatusCode::CONFLICT, "has_owner", "the project has an owner"),
             Error::NotShared => (StatusCode::PRECONDITION_FAILED, "not_shared", "no entry to replace"),

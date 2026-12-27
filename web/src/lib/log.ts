@@ -2,7 +2,7 @@
 
 import { t } from '../from-app/i18n.svelte';
 import { moment } from './dates';
-import { groupSentence, roleSentence, roleName, type Named, type Role, type Source } from './projects';
+import { groupSentence, nameOf, opening, roleSentence, roleName, type Named, type Role, type Source, type Who } from './projects';
 
 /** The server's kinds of event, in its order. */
 export const KINDS = ['sign_ins', 'projects', 'sharing', 'reading', 'administration', 'log'] as const;
@@ -24,11 +24,11 @@ export interface LogEvent {
   action: string;
   interface: string;
   by_administrator: boolean;
-  by: Named | null;
-  person: Named | null;
+  by: Who | null;
+  person: Who | null;
   role: Role | null;
   project: Named | null;
-  meeting: { id: string; shared_by: Named | null } | null;
+  meeting: { id: string; shared_by: Who | null } | null;
   deleted_up_to: number | null;
   backup_at: string | null;
   group: Named | null;
@@ -46,7 +46,7 @@ export interface LogPage {
 
 /** The start of an id: how a meeting is named, and whatever is gone. */
 export const short = (id: string) => id.slice(0, 8);
-export const called = (named: Named) => named.name || short(named.id);
+export const called = (named: Who) => nameOf(named) || short(named.id);
 
 export const UNKNOWN = () => t('Un événement que cette page ne connaît pas encore.');
 
@@ -109,7 +109,9 @@ export function through(via: string): string {
 }
 
 /** One event, as a sentence. */
-export function sentence(event: LogEvent): string {
+export const sentence = (event: LogEvent): string => opening(said(event));
+
+function said(event: LogEvent): string {
   const by = event.by ? called(event.by) : event.interface === 'admin' ? t('L’opérateur') : t('Le serveur');
   const person = event.person ? called(event.person) : '';
   const role = event.role ? roleName(event.role) : '';
@@ -133,6 +135,8 @@ export function sentence(event: LogEvent): string {
       return t('{by} a fermé le compte de {person}.', vars);
     case 'account_reopened':
       return t('{by} a rouvert le compte de {person}.', vars);
+    case 'person_erased':
+      return t('{by} a effacé le nom et l’adresse d’une personne : {person}.', vars);
     case 'administrator_bootstrapped':
       return t('{by} a donné le rôle d’administrateur à {person}.', vars);
     case 'administrator_granted_by_group':

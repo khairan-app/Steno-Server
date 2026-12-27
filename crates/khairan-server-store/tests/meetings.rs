@@ -141,7 +141,7 @@ fn an_owner_takes_over_what_a_person_who_left_had_shared() {
         assert!(matches!(replace(new_id()), Err(Error::InvalidInput(_))));
         assert_eq!(replace(share_id).unwrap().status, Status::Updated);
         let meeting = o.store.transaction(at(7), |tx| tx.authorize(&o.cleo, o.project, Right::Read)?.meeting(entry)).unwrap();
-        assert_eq!((meeting.shared_by.as_str(), meeting.sharer_left), ("bob", true));
+        assert_eq!((meeting.shared_by.as_deref().unwrap(), meeting.sharer_left), ("bob", true));
         o.withdraw(&o.ada, entry).unwrap();
         assert!(o.files().is_empty());
     }
@@ -231,7 +231,7 @@ fn a_project_is_listed_with_what_the_sync_needs() {
     assert_eq!((project.name.as_str(), project.role, project.subscribed), ("Tamarin API", Role::Reader, true));
     let meeting = &meetings[0];
     assert_eq!((meeting.id, meeting.share_id, meeting.file), (shared.id, share_id, shared.file));
-    assert_eq!((meeting.shared_by.as_str(), meeting.sharer_left, meeting.transcript), ("bob", false, false));
+    assert_eq!((meeting.shared_by.as_deref().unwrap(), meeting.sharer_left, meeting.transcript), ("bob", false, false));
     o.store.transaction(at(5), |tx| tx.authorize(&o.cleo, o.project, Right::Read)?.unsubscribe()).unwrap();
     assert!(subscribed().unwrap().is_empty());
 }

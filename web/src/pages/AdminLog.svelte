@@ -10,7 +10,7 @@
   import type { Failure } from '../lib/failure';
   import { called, dayBounds, KINDS, kindName, refusedDownload, short, type LogPage } from '../lib/log';
   import { lookup } from '../lib/lookup.svelte';
-  import type { Named } from '../lib/projects';
+  import type { Named, Who } from '../lib/projects';
   import { Remote } from '../lib/remote.svelte';
   import { recheck, session } from '../lib/session.svelte';
 
@@ -25,8 +25,8 @@
   let chosen = $state.raw<Named | null>(null);
   let shown = $state.raw({ from: '', until: '', kind: '', project: '', meeting: '', asked: 0 });
   /** The person whose actions are shown instead of the log. */
-  let person = $state.raw<Named | null>(null);
-  let asked = $state.raw<Named | null>(null);
+  let person = $state.raw<Who | null>(null);
+  let asked = $state.raw<Who | null>(null);
   let heading = $state<HTMLHeadingElement>();
 
   const options = $derived.by(() => {

@@ -31,6 +31,7 @@ use crate::oauth::{Clock, Parameters, cookies};
 use crate::sign_in::same;
 use crate::version;
 
+mod former;
 mod journal;
 mod trace;
 
@@ -146,6 +147,9 @@ pub(super) fn routes(web: Arc<Web>) -> Router {
         .route("/web/api/admin/people/{id}/access", get(person_access))
         .route("/web/api/admin/people/{id}/close", post(close_account))
         .route("/web/api/admin/people/{id}/reopen", post(reopen_account))
+        .route("/web/api/admin/people/{id}/erase", post(former::erase))
+        .route("/web/api/admin/people/{id}/shared", get(former::shared))
+        .route("/web/api/admin/people/{id}/withdraw", post(former::withdraw))
         .route("/web/api/admin/people/{id}/revoke-devices", post(revoke_devices))
         .with_state(web)
 }
@@ -639,7 +643,7 @@ async fn project_groups(State(web): State<Arc<Web>>, Extension(actor): Extension
             Manager::Owner(proof) => proof.chosen_groups(),
             Manager::Administrator(administration) => {
                 administration.project_summary(project)?;
-                Ok(administration.groups()?.into_iter().map(|g| Named { id: g.id, name: g.name }).collect())
+                Ok(administration.groups()?.into_iter().map(|g| Named { id: g.id, name: Some(g.name) }).collect())
             }
         })
         .await?;

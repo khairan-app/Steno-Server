@@ -91,8 +91,8 @@ pub struct Meeting {
     pub file: FileHash,
     pub exported_at: Time,
     pub transcript: bool,
-    /// The name of who shared it, from their sign-in and never from the file.
-    pub shared_by: String,
+    /// The name of who shared it, from their sign-in and never from the file. `None` once erased.
+    pub shared_by: Option<String>,
     pub sharer_left: bool,
 }
 
@@ -108,7 +108,8 @@ impl std::fmt::Debug for Meeting {
     }
 }
 
-const MEETING: &str = "SELECT m.id, m.share_id, m.file_hash, m.exported_at, m.transcript, p.name, p.closed_at IS NOT NULL
+const MEETING: &str =
+    "SELECT m.id, m.share_id, m.file_hash, m.exported_at, m.transcript, iif(p.erased_at IS NULL, p.name, NULL), p.closed_at IS NOT NULL
     FROM shared_meeting m JOIN person p ON p.id = m.shared_by WHERE m.project_id = ?1";
 
 fn meeting(row: &Row<'_>) -> rusqlite::Result<Meeting> {

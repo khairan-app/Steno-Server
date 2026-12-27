@@ -11,12 +11,24 @@ export interface Named {
   name: string;
 }
 
+/** A person: no name once an administrator had it erased. */
+export interface Who {
+  id: string;
+  name: string | null;
+}
+
+export const nameOf = ({ name }: Who) => name ?? t('ancien membre');
+
+/** A sentence that begins with the words for no name takes its capital. */
+export const opening = (sentence: string) =>
+  sentence.startsWith(t('ancien membre')) ? sentence.charAt(0).toUpperCase() + sentence.slice(1) : sentence;
+
 export interface Member extends Named {
   role: Role;
   closed: boolean;
   /** The role given by name, when one was: the rest comes through `through`. */
   own_role: Role | null;
-  granted_by: Named | null;
+  granted_by: Who | null;
   granted_at: string | null;
   by_administrator: boolean;
   through: string[];
@@ -27,7 +39,7 @@ export interface Member extends Named {
 /** The role a group of the directory has in a project. */
 export interface GroupRole extends Named {
   role: Role;
-  granted_by: Named;
+  granted_by: Who;
   granted_at: string;
   by_administrator: boolean;
 }
@@ -45,8 +57,8 @@ export interface Project {
 export interface HistoryEvent {
   at: string;
   action: string;
-  by: Named | null;
-  person: Named | null;
+  by: Who | null;
+  person: Who | null;
   role: Role | null;
   by_administrator: boolean;
   group: Named | null;
@@ -124,9 +136,11 @@ export function sameName(typed: string, name: string): boolean {
 }
 
 /** One event of a project's history, as a sentence. */
-export function sentence(event: HistoryEvent): string {
-  const by = event.by?.name ?? t('Le serveur');
-  const person = event.person?.name ?? '';
+export const sentence = (event: HistoryEvent): string => opening(said(event));
+
+function said(event: HistoryEvent): string {
+  const by = event.by ? nameOf(event.by) : t('Le serveur');
+  const person = event.person ? nameOf(event.person) : '';
   const role = event.role ? roleName(event.role) : '';
   const vars = { by, person, role };
   const group = event.group ? event.group.name || event.group.id.slice(0, 8) : '';

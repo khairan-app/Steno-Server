@@ -7,7 +7,7 @@
   import { moment } from '../lib/dates';
   import type { Failure } from '../lib/failure';
   import { called, sentence, short, through, type LogEvent, type LogPage } from '../lib/log';
-  import type { Named } from '../lib/projects';
+  import type { Named, Who } from '../lib/projects';
   import Problem from './Problem.svelte';
 
   let {
@@ -31,7 +31,7 @@
     /** Given where events are of several projects: they are then named. */
     onproject?: (project: Named) => void;
     /** Given to an administrator only. */
-    onperson?: (person: Named) => void;
+    onperson?: (person: Who) => void;
   } = $props();
 
   let events = $state.raw<LogEvent[] | null>(null);

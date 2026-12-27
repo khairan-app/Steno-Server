@@ -174,7 +174,7 @@ fn a_role_gained_changed_or_lost_through_a_group_is_an_event_of_the_project() {
 
     let history = orbis.store.transaction(at(11), |tx| tx.authorize(&orbis.ada, orbis.project, Right::Manage)?.history(None)).unwrap();
     let lost = history.events.iter().find(|e| e.action == "role_lost_by_group").expect("the owner does not see it");
-    assert_eq!(lost.group.as_ref().map(|g| g.name.as_str()), Some("Engineers"));
+    assert_eq!(lost.group.as_ref().map(|g| g.name.as_deref().unwrap()), Some("Engineers"));
 }
 
 /// An owner's gift to a group is one event, however many are in it: who is, the members show.
@@ -280,7 +280,7 @@ fn only_an_administrator_chooses_the_groups_and_only_an_owner_sees_them() {
     let engineers = add(&orbis, ENGINEERS, "Engineers");
     let chosen = |who: &Actor| orbis.store.transaction(at(8), |tx| tx.authorize(who, orbis.project, Right::Manage)?.chosen_groups());
     let names: Vec<_> = chosen(&orbis.ada).unwrap().into_iter().map(|g| (g.id, g.name)).collect();
-    assert_eq!(names, [(engineers, "Engineers".to_owned())]);
+    assert_eq!(names, [(engineers, Some("Engineers".to_owned()))]);
     refused(chosen(&orbis.bob), |why| matches!(why, Error::Forbidden));
     refused(give(&orbis, orbis.project, Role::Reader), |why| matches!(why, Error::NotFound));
 }
@@ -315,7 +315,7 @@ fn the_administration_lists_the_groups_with_who_is_known_and_where() {
     let projects = orbis.store.transaction(at(8), |tx| tx.administrator(&orbis.zoe)?.projects()).unwrap();
     assert_eq!((projects[0].members, projects[0].owners), (4, 1));
     let people = orbis.store.transaction(at(8), |tx| tx.administrator(&orbis.zoe)?.people()).unwrap();
-    assert_eq!(people.iter().find(|p| p.name == "dan").unwrap().projects, 1);
+    assert_eq!(people.iter().find(|p| p.name.as_deref() == Some("dan")).unwrap().projects, 1);
 }
 
 #[test]
@@ -327,6 +327,6 @@ fn the_log_names_the_group_and_says_how_the_server_learnt_it() {
     let wanted = Wanted { period: Period { from: at(0), until: at(100) }, kind: None, before: None };
     let log = orbis.store.transaction(at(11), |tx| tx.authorize(&orbis.ada, orbis.project, Right::Manage)?.log(None, &wanted)).unwrap();
     let gained = log.events.iter().find(|e| e.action == "role_gained_by_group").unwrap();
-    assert_eq!(gained.group.as_ref().map(|g| (g.id, g.name.as_str())), Some((engineers, "Engineers")));
+    assert_eq!(gained.group.as_ref().map(|g| (g.id, g.name.as_deref().unwrap())), Some((engineers, "Engineers")));
     assert_eq!(gained.source.as_deref(), Some("sign_in"));
 }

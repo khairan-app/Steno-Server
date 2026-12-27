@@ -271,7 +271,7 @@ fn the_history_shows_what_was_archived_reopened_and_removed() {
     let seen: Vec<&str> = history.events.iter().map(|e| e.action.as_str()).collect();
     assert_eq!(&seen[..3], ["project_reopened", "project_archived", "meeting_removed"]);
     assert_eq!(seen.iter().filter(|action| action.starts_with("meeting")).count(), 1);
-    assert_eq!(history.events[2].person.as_ref().unwrap().name, "bob");
+    assert_eq!(history.events[2].person.as_ref().unwrap().name.as_deref(), Some("bob"));
 }
 
 #[test]

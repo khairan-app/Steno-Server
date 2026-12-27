@@ -147,7 +147,6 @@ pub(crate) fn snapshot(from: &Connection, to: &Path) -> Result<Connection, Error
         return Err(Error::Corrupt("the copy of the database cannot be changed"));
     }
     db::harden(&copy)?;
-    copy.execute_batch("PRAGMA secure_delete = ON")?;
     Ok(copy)
 }
 

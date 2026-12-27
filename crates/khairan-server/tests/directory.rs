@@ -328,5 +328,5 @@ async fn a_group_left_at_the_provider_takes_the_role_at_the_refresh_after_a_whil
 async fn groups_of(world: &World, access: &str) -> Vec<String> {
     let (me, now) = (world.actor(access).await.unwrap(), world.now());
     let groups = world.data.run(move |store| store.transaction(now, |tx| tx.my_groups(&me))).await.unwrap();
-    groups.into_iter().map(|g| g.name).collect()
+    groups.into_iter().filter_map(|g| g.name).collect()
 }

@@ -144,3 +144,74 @@ test('a long history is read page by page', async ({ page }) => {
   // The button is gone: the focus is on the first of what it brought.
   await expect(events.nth(50)).toBeFocused();
 });
+
+test('an administrator erases the name of somebody who left, and withdraws what they shared', async ({ page }) => {
+  await signIn(page, 'lea', '/admin/people');
+  const line = page.getByRole('listitem').filter({ hasText: 'Emma Leroy' });
+  const dialog = page.getByRole('dialog');
+  const fits = async () => expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+  await page.setViewportSize({ width: 390, height: 800 });
+  await fits();
+
+  // Both are offered on a closed account only.
+  await expect(page.getByRole('button', { name: /^Effacer son nom/ })).toHaveCount(1);
+  await expect(page.getByRole('button', { name: /^Retirer tout ce que/ })).toHaveCount(1);
+  const id = await line.getAttribute('id');
+  const offer = line.getByRole('button', { name: 'Effacer son nom : Emma Leroy' });
+  await offer.focus();
+  await page.keyboard.press('Enter');
+  await expect(dialog.getByRole('button', { name: 'Annuler' })).toBeFocused();
+  for (const said of ['« ancien membre »', 'sans propriétaire', 'sauvegardes', 'revenir en arrière']) await expect(dialog).toContainText(said);
+  const confirm = dialog.getByRole('button', { name: 'Effacer définitivement' });
+  await expect(confirm).toBeDisabled();
+  await dialog.getByLabel('Pour confirmer, saisissez le nom de la personne').fill('Emma');
+  await expect(confirm).toBeDisabled();
+  await accessible(page);
+  await fits();
+  await page.keyboard.press('Escape');
+  await expect(offer).toBeFocused();
+
+  await offer.click();
+  await dialog.getByLabel('Pour confirmer, saisissez le nom de la personne').fill('Emma Leroy');
+  await confirm.click();
+  const erased = page.locator(`#${id}`);
+  await expect(erased).toBeFocused();
+  await expect(erased).toContainText('ancien membre');
+  await expect(erased).toContainText(id!.replace('person-', ''));
+  await expect(page.getByText('Emma Leroy')).toHaveCount(0);
+  // Nothing opens it: only what was shared is left to withdraw.
+  await expect(erased.getByRole('button')).toHaveCount(1);
+  await accessible(page);
+  await fits();
+
+  const withdraw = erased.getByRole('button', { name: 'Retirer tout ce que cette personne a partagé : ancien membre' });
+  await withdraw.click();
+  await expect(dialog).toContainText('1 réunion, dans 1 projet, vont être retirées');
+  await accessible(page);
+  await fits();
+  await dialog.getByRole('button', { name: 'Retirer définitivement' }).click();
+  await expect(page.getByText('1 réunion retirée.')).toBeAttached();
+  await expect(withdraw).toBeFocused();
+
+  await withdraw.click();
+  await expect(dialog).toContainText('plus rien de partagé');
+  await expect(dialog.getByRole('button', { name: 'Retirer définitivement' })).toBeDisabled();
+  await page.keyboard.press('Escape');
+
+  // The log says it without the name.
+  await page.goto('/admin/log');
+  await expect(page.getByText('Léa Martin a effacé le nom et l’adresse d’une personne : ancien membre.')).toBeVisible();
+  await expect(page.getByText('Emma Leroy')).toHaveCount(0);
+});
+
+test('an English browser is told of a former member', async ({ browser, server }) => {
+  const context = await browser.newContext({ locale: 'en-GB', baseURL: server });
+  const page = await context.newPage();
+  await signIn(page, 'lea', '/admin/people');
+  await page.getByRole('button', { name: 'Erase their name: Emma Leroy' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Erase the name of Emma Leroy?' });
+  await dialog.getByLabel('To confirm, type the name of the person').fill('Emma Leroy');
+  await dialog.getByRole('button', { name: 'Erase for good' }).click();
+  await expect(page.getByRole('listitem').filter({ hasText: 'former member' })).toBeFocused();
+  await context.close();
+});

@@ -21,6 +21,10 @@ pub enum Error {
     ThroughGroup,
     /// The project is archived: it takes nothing new.
     Archived,
+    /// Only a closed account is erased, or has what it shared withdrawn.
+    AccountOpen,
+    /// The person's name was erased: their account is not opened again.
+    Erased,
     /// Only a replacement was asked, and the person has no such entry any more.
     NotShared,
     /// An owner whose account is open is left: deleting the project is theirs.
@@ -72,6 +76,8 @@ impl std::fmt::Display for Error {
             Self::LastOwner => "the project would have no owner left",
             Self::ThroughGroup => "the role comes from a group",
             Self::Archived => "the project is archived",
+            Self::AccountOpen => "the account is open",
+            Self::Erased => "the person's name was erased",
             Self::NotShared => "no entry to replace",
             Self::HasOwner => "the project has an owner",
             Self::InvalidInput(what) => return write!(f, "invalid input: {what}"),

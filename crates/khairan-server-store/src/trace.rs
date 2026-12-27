@@ -89,7 +89,7 @@ impl Tx<'_> {
             .query_map(params![actor.person, project, sent_at, entry, i64::try_from(page + 1).unwrap_or(i64::MAX)], |r| {
                 Ok(SharedByMe {
                     id: r.get(0)?,
-                    project: Named { id: r.get(1)?, name: String::new() },
+                    project: Named { id: r.get(1)?, name: Some(String::new()) },
                     started_at: r.get(2)?,
                     ended_at: r.get(3)?,
                     sent_at: r.get(4)?,
@@ -99,7 +99,7 @@ impl Tx<'_> {
         let more = meetings.len() > page;
         meetings.truncate(page);
         for meeting in &mut meetings {
-            meeting.project.name = project_name(&self.db, meeting.project.id, Some(actor.person))?;
+            meeting.project.name = Some(project_name(&self.db, meeting.project.id, Some(actor.person))?);
         }
         let next =
             meetings.last().filter(|_| more).map(|last| SharedCursor { project: last.project.id, sent_at: last.sent_at, entry: last.id });

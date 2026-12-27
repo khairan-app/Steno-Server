@@ -193,7 +193,7 @@ impl Tx<'_> {
     }
 
     fn group_roles(&self, project: Id) -> Result<Vec<GroupRole>, Error> {
-        let sql = "SELECT d.id, d.name, g.role, b.id, b.name, g.granted_at, g.by_administrator
+        let sql = "SELECT d.id, d.name, g.role, b.id, iif(b.erased_at IS NULL, b.name, NULL), g.granted_at, g.by_administrator
                    FROM group_grant g JOIN directory_group d ON d.id = g.group_id JOIN person b ON b.id = g.granted_by
                    WHERE g.project_id = ?1 ORDER BY d.name, d.id";
         let mut statement = self.db.prepare(sql)?;

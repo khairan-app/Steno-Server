@@ -69,6 +69,9 @@ and this section completed, before any first release. In short:
   nothing to ask with, its last word holds for a day at most. Closing the account stops them at once.
   An administrator can open a closed account again: the person then signs in
   anew, with the roles that were not removed meanwhile and no device or session from before.
+- On a closed account, an administrator can withdraw everything the person shared, and erase their
+  name and address: a keyed digest of who they were at the provider remains, so that they stay
+  refused. Neither can be undone.
 - A person reads a project only as one of its members (reader, contributor or owner). Being an
   administrator of the server gives **no access to content**.
 - A project's owners remove what others shared into it, never change it, and they archive or delete
