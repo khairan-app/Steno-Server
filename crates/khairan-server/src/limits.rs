@@ -4,7 +4,7 @@
 //! None of these counts a client address: behind a gateway a whole company has one.
 
 use std::hash::Hash;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use axum::http::{HeaderValue, StatusCode, header};
@@ -66,17 +66,22 @@ impl<K: Copy + Eq + Hash + Into<Id>> Allowance<K> {
         Self { name, who, rates: Mutex::new(rates) }
     }
 
-    /// Counts one, or says what to answer instead.
+    /// Counts one, or says what to answer instead. Under one lock: of requests that arrive together,
+    /// no more than the share is let in.
     pub(crate) fn take(&self, key: K, now: SystemTime) -> Result<(), Over> {
-        self.over(key, now)?;
-        self.count(key, now);
+        let mut rates = self.rates();
+        self.refusal(&mut rates, key, now)?;
+        rates.iter_mut().for_each(|rate| rate.count(key, now));
         Ok(())
     }
 
     /// Says what to answer when the share is used up, and counts nothing: for what is only counted
     /// once it succeeded.
     pub(crate) fn over(&self, key: K, now: SystemTime) -> Result<(), Over> {
-        let mut rates = self.rates.lock().unwrap_or_else(PoisonError::into_inner);
+        self.refusal(&mut self.rates(), key, now)
+    }
+
+    fn refusal(&self, rates: &mut [Rate<K>], key: K, now: SystemTime) -> Result<(), Over> {
         let full = rates.iter_mut().filter_map(|rate| rate.over(key, now).map(|wait| (wait, rate))).max_by_key(|(wait, _)| *wait);
         match full {
             Some((wait, rate)) => {
@@ -88,8 +93,11 @@ impl<K: Copy + Eq + Hash + Into<Id>> Allowance<K> {
     }
 
     pub(crate) fn count(&self, key: K, now: SystemTime) {
-        let mut rates = self.rates.lock().unwrap_or_else(PoisonError::into_inner);
-        rates.iter_mut().for_each(|rate| rate.count(key, now));
+        self.rates().iter_mut().for_each(|rate| rate.count(key, now));
+    }
+
+    fn rates(&self) -> MutexGuard<'_, Vec<Rate<K>>> {
+        self.rates.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -129,6 +137,8 @@ impl Default for Limited {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Barrier;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::UNIX_EPOCH;
 
     use super::*;
@@ -147,5 +157,24 @@ mod tests {
         assert_eq!(said(61), Some((86_339, true)));
         // Somebody else has their own.
         assert!(allowance.take(Id::random().unwrap(), at(61)).is_ok());
+    }
+
+    #[test]
+    fn requests_that_arrive_together_get_no_more_than_the_share() {
+        for round in 0..2_000 {
+            let allowance: Allowance = Allowance::new("made_up", "person", &[(MINUTE, 1)]);
+            let (person, together, taken) = (Id::random().unwrap(), Barrier::new(8), AtomicUsize::new(0));
+            std::thread::scope(|scope| {
+                for _ in 0..8 {
+                    scope.spawn(|| {
+                        together.wait();
+                        if allowance.take(person, at(0)).is_ok() {
+                            taken.fetch_add(1, Ordering::Relaxed);
+                        }
+                    });
+                }
+            });
+            assert_eq!(taken.load(Ordering::Relaxed), 1, "round {round}");
+        }
     }
 }

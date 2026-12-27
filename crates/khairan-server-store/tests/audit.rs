@@ -96,6 +96,16 @@ fn a_missing_event_is_named_in_the_middle_and_at_the_end() {
 }
 
 #[test]
+fn a_last_event_that_is_not_the_one_the_head_names_is_said() {
+    // Written again with a hash that fits what it says, the chain before it holds: the head does not.
+    let tmp = TempDir::new();
+    let store = Store::open(&tmp.data()).unwrap();
+    five_events(&store);
+    raw(&tmp.data()).execute("UPDATE audit_head SET last_hash = zeroblob(32)", []).unwrap();
+    assert_eq!(broken_at(&store), 5);
+}
+
+#[test]
 fn retention_deletes_the_oldest_and_the_chain_still_holds() {
     let tmp = TempDir::new();
     let store = Store::open(&tmp.data()).unwrap();

@@ -415,9 +415,26 @@ fn read_only(path: &Path) -> Result<Connection, Error> {
     Ok(db)
 }
 
+/// Whether the database and the files SQLite looks for beside it are plain files, or are not there.
+/// A pipe would hold the command for ever, a link would have it read what is not in the folder.
+fn plain_database(dir: &Path) -> io::Result<bool> {
+    for suffix in ["", "-journal", "-wal", "-shm"] {
+        match fs::symlink_metadata(dir.join(format!("{DATABASE}{suffix}"))) {
+            Ok(metadata) if !metadata.is_file() => return Ok(false),
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+    }
+    Ok(true)
+}
+
 /// What is damaged in a data directory or a backup, which have the same layout. `running` is for a
 /// directory a server may be writing: how long to wait before a finding is believed.
 fn inspect(dir: &Path, running: Option<Duration>) -> Result<Vec<Damage>, Error> {
+    // A backup may come from anyone, and SQLite opens what it finds. Before it does.
+    if running.is_none() && !plain_database(dir)? {
+        return Ok(vec![Damage::Database]);
+    }
     let db = read_only(&dir.join(DATABASE))?;
     // A newer schema says nothing about what this version may look for.
     db::version(&db)?;

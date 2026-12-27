@@ -171,6 +171,23 @@ fn a_restore_brings_the_server_back_with_everyone_signed_out() {
 }
 
 #[test]
+fn a_restore_signs_out_even_a_backup_that_still_holds_the_tokens() {
+    let world = World::new();
+    let folder = world.back_up();
+    // As somebody would lay it out from a copy of the data directory: the database as it is.
+    std::fs::remove_file(folder.join("server.db")).unwrap();
+    let copy = folder.join("server.db");
+    raw(&world.orbis.tmp.data()).execute("VACUUM INTO ?1", [copy.to_str().unwrap()]).unwrap();
+    let dir = world.empty();
+
+    restore(at(200), &folder, &dir).unwrap();
+
+    let store = Store::open(&dir).unwrap();
+    assert!(matches!(store.authenticate(at(201), &world.bob.access_token), Err(Error::Unauthorized)));
+    assert!(matches!(store.refresh(at(201), &world.bob.refresh_token).unwrap(), Refresh::Refused));
+}
+
+#[test]
 fn what_is_not_a_whole_backup_is_refused_and_nothing_is_written() {
     let world = World::new();
     let folder = world.back_up();

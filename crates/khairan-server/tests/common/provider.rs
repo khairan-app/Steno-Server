@@ -107,6 +107,10 @@ pub(crate) struct Behaviour {
     pub(crate) people: HashMap<String, Value>,
     /// Replaces claims of the identity token; `null` removes one.
     pub(crate) claim_changes: Value,
+    /// The algorithm the published key says it is for, when not the one it signs with.
+    pub(crate) declared_algorithm: Option<&'static str>,
+    /// What the published key says it is used for, when not signatures.
+    pub(crate) declared_use: Option<&'static str>,
     /// Whether a sign-in comes with a refresh token.
     pub(crate) refresh_tokens: bool,
     /// Whether each use of a refresh token gives another in its place.
@@ -317,7 +321,17 @@ async fn token(State(shared): State<Shared>, headers: HeaderMap, body: String) -
 
 async fn keys(State(shared): State<Shared>) -> Response {
     shared.seen.lock().unwrap().key_reads += 1;
-    let published = shared.behaviour.lock().unwrap().key.published();
+    let published = {
+        let behaviour = shared.behaviour.lock().unwrap();
+        let mut published = behaviour.key.published();
+        if let Some(declared) = behaviour.declared_algorithm {
+            published["alg"] = json!(declared);
+        }
+        if let Some(declared) = behaviour.declared_use {
+            published["use"] = json!(declared);
+        }
+        published
+    };
     // A provider may publish kinds of keys this server does not know.
     json_answer(StatusCode::OK, &json!({ "keys": [{ "kty": "made-up", "kid": "other" }, published] }))
 }
@@ -359,6 +373,8 @@ pub(crate) async fn start(key: Key) -> Fake {
             person: lea(),
             people: HashMap::new(),
             claim_changes: json!({}),
+            declared_algorithm: None,
+            declared_use: None,
             refresh_tokens: false,
             rotates: false,
             refresh_identity: true,
