@@ -109,6 +109,8 @@ pub(crate) struct Behaviour {
     pub(crate) claim_changes: Value,
     /// The algorithm the published key says it is for, when not the one it signs with.
     pub(crate) declared_algorithm: Option<&'static str>,
+    /// What the published key says it is used for, when not signatures.
+    pub(crate) declared_use: Option<&'static str>,
     /// Whether a sign-in comes with a refresh token.
     pub(crate) refresh_tokens: bool,
     /// Whether each use of a refresh token gives another in its place.
@@ -325,6 +327,9 @@ async fn keys(State(shared): State<Shared>) -> Response {
         if let Some(declared) = behaviour.declared_algorithm {
             published["alg"] = json!(declared);
         }
+        if let Some(declared) = behaviour.declared_use {
+            published["use"] = json!(declared);
+        }
         published
     };
     // A provider may publish kinds of keys this server does not know.
@@ -369,6 +374,7 @@ pub(crate) async fn start(key: Key) -> Fake {
             people: HashMap::new(),
             claim_changes: json!({}),
             declared_algorithm: None,
+            declared_use: None,
             refresh_tokens: false,
             rotates: false,
             refresh_identity: true,

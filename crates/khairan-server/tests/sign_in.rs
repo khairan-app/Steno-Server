@@ -188,6 +188,13 @@ async fn a_token_signed_with_another_algorithm_than_its_keys_is_refused() {
 }
 
 #[tokio::test]
+async fn a_key_published_for_encryption_checks_no_signature() {
+    let world = world().await;
+    world.fake.behave(|b| b.declared_use = Some("enc"));
+    refused(world.sign_in().await, "does not publish");
+}
+
+#[tokio::test]
 async fn a_token_that_is_not_for_this_server_from_this_provider_is_refused() {
     let world = world().await;
     let issuer = world.fake.issuer.clone();
