@@ -6,6 +6,8 @@
   import { routeOf } from './lib/routes';
   import { session, start } from './lib/session.svelte';
   import Account from './pages/Account.svelte';
+  import AdminPeople from './pages/AdminPeople.svelte';
+  import AdminProjects from './pages/AdminProjects.svelte';
   import NotFound from './pages/NotFound.svelte';
   import Project from './pages/Project.svelte';
   import Projects from './pages/Projects.svelte';
@@ -24,6 +26,8 @@
       {#if route.page === 'projects'}<Projects />
       {:else if route.page === 'project'}<Project id={route.id} />
       {:else if route.page === 'account'}<Account />
+      {:else if route.page === 'admin-people'}<AdminPeople />
+      {:else if route.page === 'admin-projects'}<AdminProjects />
       {:else}<NotFound />{/if}
     {/key}
   </Shell>

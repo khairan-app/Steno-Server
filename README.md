@@ -8,8 +8,8 @@ computer, and nothing goes through us.
 > ([`docs/design.md`](docs/design.md)) and the start of the first slice (its section 14): the server
 > starts from its [configuration](docs/khairan-server.example.toml)
 > (`khairan-server serve --config <file>`), signs the app and a browser in with the company's
-> identity provider, answers the app's reads and what the web pages will ask about projects and their
-> members, and can be backed up and restored. There are no pages yet, and nobody can share yet.
+> identity provider, answers the app's reads, has web pages for projects, their members and its
+> administration, and can be backed up and restored. Nobody can share a meeting yet.
 > [`docs/operating.md`](docs/operating.md) says how to install and run it.
 
 ## What it is
