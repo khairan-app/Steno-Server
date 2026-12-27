@@ -1,6 +1,7 @@
 # Steno-Server design
 
-**Status: nothing here is implemented yet.** What the maintainer decided (decision D-009 of the app
+**Status: only the configuration file and the frame of the HTTP service are implemented**
+(section 12, Configuration and HTTP service). What the maintainer decided (decision D-009 of the app
 repository, the design validated on 2026-12-12, the answers of 2026-12-26 and 2026-12-27) is marked
 **Decided** or **answered**; everything else is a **Proposal** and may change. The questions that came
 before any code were answered on 2026-12-27, so the first slice (section 14) can be built. The
@@ -463,7 +464,7 @@ Two aims decide it: **as secure as possible, and as few resources as possible**.
 |---|---|---|
 | Language | Rust, with the app's lint rules (`unsafe` forbidden, `unwrap` denied outside tests) | Memory safety without a garbage collector or a runtime; shares the `.khairan` reader with the app |
 | HTTP | `axum` (on `hyper` and `tokio`) | The most used and most reviewed HTTP stack in Rust; body limits and timeouts as standard middleware |
-| TLS | `rustls`, or the company's reverse proxy in front | No OpenSSL |
+| TLS | `rustls` with `aws-lc-rs`, or the company's reverse proxy in front | No OpenSSL; `ring` has no post-quantum key exchange |
 | Database | SQLite embedded in the process (`rusqlite`, WAL, FTS5 for search) | No extra process, port or credentials; one directory to back up |
 | Sign-in | The `openidconnect` crate; the server's own tokens are opaque random values, stored hashed | No JWT to validate: revocation is immediate and a whole class of token flaws is absent |
 | Web application | Svelte 5 and TypeScript, built with Vite to static files, embedded in the binary | The app's interface stack, so its design language and components carry over; the framework compiles away, so pages are small; nothing to run on the server |
@@ -483,13 +484,47 @@ Trade-offs, stated plainly:
   TypeScript, the test tools), advisory checks in CI. Nothing of npm runs in production. The
   alternative, pages rendered by the server with almost no JavaScript, has no such chain but cannot
   reuse the app's components and gives a plainer interface.
-- **SQLite is C code**, the one part that is not memory-safe: among the most tested libraries there
-  are, and an accepted risk. It also means a single server instance (Q7).
+- **SQLite and the TLS cryptography (AWS-LC) are C code**, the parts that are not memory-safe: among
+  the most tested libraries there are, and an accepted risk. SQLite also means a single server instance (Q7).
 
 Not retained: Node.js or TypeScript on the server (a heavier runtime, and the most exposed supply
 chain at run time), Java or .NET (too heavy for a service this size), PostgreSQL by default (one
 more process, far more memory, a network surface), and native interface toolkits such as GPUI (the
 interface is a web one, for browsers, with nothing to install).
+
+### Configuration and HTTP service
+
+`khairan-server serve --config <file>` and `check-config --config <file>`. One TOML file, shown with
+its keys in [`khairan-server.example.toml`](khairan-server.example.toml). The client secret comes
+from a file its owner alone can reach, or from `KHAIRAN_OIDC_CLIENT_SECRET`. The server does not
+start when:
+
+- a key is unknown, missing or out of its bounds (all problems are reported together);
+- it would answer plain HTTP on an address that is not loopback without `[reverse_proxy]`;
+- the public URL is not `https://host[:port]` (`insecure_development` allows loopback `http://`);
+- the data directory is missing, open to other users, or under a world-writable directory;
+- the client secret or the TLS key can be reached by others than its owner, or the configuration
+  file can be written by everyone.
+
+`[reverse_proxy].addresses` lists where the proxy connects from: a forwarded client address is to be
+believed from those only, which the rate limits will rest on.
+
+HTTP/1.1 only, TLS 1.2 and 1.3 with `aws-lc-rs`. Before a handler runs:
+
+| Bound | Value |
+|---|---|
+| Request line and headers | 16 KiB, 64 headers |
+| Body (the upload will have its own) | 64 KiB |
+| TLS handshake, headers, idle time between two requests | 10 s each |
+| Whole body | 10 s |
+| An answer the client takes nothing of | 30 s |
+| Connections | 512, the next ones wait |
+| Requests in progress when stopping | 10 s |
+
+`GET /healthz` answers `ok`, for the operator. The log has one line per request: method, route
+pattern, status and duration, nothing the client wrote. A refusal made before a request is read
+(unreadable or too long headers) is the HTTP library's bare `400` or `431`, without the headers the
+other answers carry, and is not logged.
 
 ### Knowing that a fix exists (Proposal)
 

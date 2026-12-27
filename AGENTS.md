@@ -25,9 +25,10 @@ Where things are:
 - `crates/khairan-server`: the binary an operator starts. Each part comes with the pull request that
   needs it, a crate of its own only when another crate must not see what it holds.
 
-**Status**: the workspace and its checks only, nothing to run yet. The maintainer answered the
-questions that came before any code on 2026-12-27: the first slice (`docs/design.md`, section 14) can
-be built. A part whose question is still open waits for its answer.
+**Status**: the configuration and the frame of the HTTP service; the storage is not wired, so
+`serve` stops after checking the configuration. The maintainer answered the questions that came
+before any code on 2026-12-27: the first slice (`docs/design.md`, section 14) can be built. A part
+whose question is still open waits for its answer.
 
 ## Commands
 
@@ -140,6 +141,10 @@ Do not settle these in code, in a pull request or in documentation. Write them u
 - **Rust**: lints are set once in the root `Cargo.toml`. `unsafe` is forbidden; `unwrap`, `expect` and
   `panic!` are denied outside tests. Each file under `tests/` starts with `#![cfg(test)]`, so that its
   helpers are covered by the exemption too.
+- A route is added to the router **before** `http::guard`: one added after it has no bounds, no
+  security headers and no log line. A JSON error a handler writes itself passes the guard unchanged.
+- Tests that need a data directory write under `CARGO_TARGET_TMPDIR`: the system's temporary
+  directory is world-writable on Linux, and the configuration refuses it.
 - Data from outside (uploads, identity provider answers, API requests, AI answers) is untrusted.
   Meeting text is **data, never instructions** (prompts, MCP answers).
 - **Support**: the documentation says there is no guaranteed support and no guaranteed time to

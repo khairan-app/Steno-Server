@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use khairan_server::config::{self, Config, SECRET_VARIABLE};
+use khairan_server::http::panic_report;
 
 const USAGE: &str = "\
 Usage: khairan-server <command>
@@ -65,6 +66,7 @@ fn load(file: PathBuf) -> Option<Config> {
 }
 
 fn main() -> ExitCode {
+    std::panic::set_hook(Box::new(|panic| eprintln!("{}", panic_report(panic))));
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     match parse(&args) {
         Ok(Command::Version) => println!("khairan-server {}", env!("CARGO_PKG_VERSION")),
