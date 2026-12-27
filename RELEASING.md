@@ -19,16 +19,15 @@ project that the maintainer has not signed.
 
 Nothing can be released until these are settled:
 
-- [ ] **The licence's notice** ([#15](https://github.com/khairan-app/khairan-server/issues/15)):
-  the licensor, then a line starting `Required Notice: Copyright` in `LICENSE` and in `README.md`.
-  The signing script refuses to go on without it.
+- [x] **The licence's notice** ([#15](https://github.com/khairan-app/khairan-server/issues/15)): the licensor is
+  Amine Telli (Nakile Solutions), in the line `Required Notice: Copyright` of `LICENSE` and `README.md`. The signing script
+  refuses to go on without it.
 - [ ] **Threat model review and `SECURITY.md`**
   ([#54](https://github.com/khairan-app/khairan-server/issues/54)), with the versions that receive
   security fixes.
 - [ ] **A pre-release with a call for review**, « not for real data », before the first version
   ([#93](https://github.com/khairan-app/khairan-server/issues/93)). No independent review is paid for:
-  `SECURITY.md` says that none took place, until one does. The pre-release needs the rest of this list first,
-  the licence's notice included.
+  `SECURITY.md` says that none took place, until one does. The pre-release needs the rest of this list first.
 - [ ] **Something to release**: nobody can share a meeting yet. The upload and its checks
   ([#39](https://github.com/khairan-app/khairan-server/issues/39),
   [#42](https://github.com/khairan-app/khairan-server/issues/42),
