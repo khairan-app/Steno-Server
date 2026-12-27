@@ -1,0 +1,339 @@
+//! The HTTP service: what every request and answer goes through, whatever the route, and the
+//! connections that carry them.
+
+use std::fmt::Write as _;
+use std::io;
+use std::panic::{AssertUnwindSafe, PanicHookInfo};
+use std::pin::{Pin, pin};
+use std::sync::Arc;
+use std::task::{Context, Poll};
+use std::time::{Duration, Instant};
+
+use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::extract::{MatchedPath, Request, State};
+use axum::http::{HeaderValue, Method, StatusCode, header};
+use axum::middleware::{Next, from_fn_with_state};
+use axum::response::{IntoResponse as _, Response};
+use axum::routing::get;
+use futures_util::FutureExt as _;
+use futures_util::future::{Either, select};
+use http_body_util::LengthLimitError;
+use hyper::server::conn::http1;
+use hyper_util::rt::{TokioIo, TokioTimer};
+use hyper_util::service::TowerToHyperService;
+use serde_json::json;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::signal::unix::{SignalKind, signal};
+use tokio::sync::{Semaphore, watch};
+use tokio::task::JoinSet;
+use tokio::time::{Sleep, sleep, timeout};
+use tokio_rustls::TlsAcceptor;
+
+use crate::config::Policy;
+
+/// Where the log lines go, one call each.
+pub type Log = Arc<dyn Fn(String) + Send + Sync>;
+
+/// What the server says about itself.
+#[derive(Debug, Clone)]
+pub struct Info {
+    /// Made with the database and kept in it.
+    pub server_id: String,
+    pub name: String,
+    pub public_url: String,
+    pub policy: Policy,
+}
+
+/// The bounds on what a client may send and on how long it may take.
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    pub header_bytes: usize,
+    pub headers: usize,
+    /// For every route but the upload, which will have its own.
+    pub body_bytes: usize,
+    /// To finish a TLS handshake, to send the headers, and to stay idle between two requests.
+    pub header_timeout: Duration,
+    pub body_timeout: Duration,
+    /// How long an answer may wait for the client to take any of it.
+    pub stall_timeout: Duration,
+    pub connections: usize,
+    /// What requests in progress are given when the server stops.
+    pub shutdown_grace: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            header_bytes: 16 * 1024,
+            headers: 64,
+            body_bytes: 64 * 1024,
+            header_timeout: Duration::from_secs(10),
+            body_timeout: Duration::from_secs(10),
+            stall_timeout: Duration::from_secs(30),
+            connections: 512,
+            shutdown_grace: Duration::from_secs(10),
+        }
+    }
+}
+
+/// The routes that exist today. Pass them through [`guard`] before serving them.
+pub fn routes(info: &Info) -> Router {
+    let server = json!({
+        "server_id": info.server_id,
+        "name": info.name,
+        "server_version": env!("CARGO_PKG_VERSION"),
+        "api_versions": [1],
+        "sign_in": {
+            "authorization_endpoint": format!("{}/oauth/authorize", info.public_url),
+            "token_endpoint": format!("{}/oauth/token", info.public_url),
+            "revocation_endpoint": format!("{}/oauth/revoke", info.public_url),
+        },
+        "policy": {
+            "transcripts_allowed": info.policy.transcripts_allowed,
+            "min_sync_interval_s": info.policy.min_sync_interval_s,
+            "max_file_bytes": info.policy.max_file_bytes,
+        },
+    })
+    .to_string();
+    Router::new()
+        .route("/api/v1/server", get(move || async move { ([(header::CONTENT_TYPE, "application/json")], server) }))
+        .route("/healthz", get(|| async { "ok" }))
+}
+
+#[derive(Clone)]
+struct Guard {
+    https: bool,
+    body_bytes: usize,
+    body_timeout: Duration,
+    log: Log,
+}
+
+/// Puts every route of `router`, and its answers for unknown paths and methods, behind the same
+/// bounds, headers, error shape and log. A route added afterwards is not covered.
+pub fn guard(router: Router, info: &Info, limits: &Limits, log: Log) -> Router {
+    let guard =
+        Guard { https: info.public_url.starts_with("https://"), body_bytes: limits.body_bytes, body_timeout: limits.body_timeout, log };
+    router.layer(from_fn_with_state(guard, guarded))
+}
+
+async fn guarded(State(guard): State<Guard>, request: Request, next: Next) -> Response {
+    let started = Instant::now();
+    // Never what the client wrote: a method can be any word, and a path holds ids.
+    let method = match *request.method() {
+        Method::GET => "GET",
+        Method::HEAD => "HEAD",
+        Method::POST => "POST",
+        Method::PUT => "PUT",
+        Method::DELETE => "DELETE",
+        Method::OPTIONS => "OPTIONS",
+        Method::PATCH => "PATCH",
+        _ => "other",
+    };
+    let route = request.extensions().get::<MatchedPath>().cloned();
+
+    let answered = AssertUnwindSafe(bounded(&guard, request, next)).catch_unwind().await;
+    let mut response = answered.unwrap_or_else(|_panic| error(StatusCode::INTERNAL_SERVER_ERROR));
+
+    let headers = response.headers_mut();
+    if guard.https {
+        headers.insert(header::STRICT_TRANSPORT_SECURITY, HeaderValue::from_static("max-age=31536000"));
+    }
+    for (name, value) in [
+        (header::CONTENT_SECURITY_POLICY, "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (header::REFERRER_POLICY, "no-referrer"),
+        (header::CACHE_CONTROL, "no-store"),
+    ] {
+        headers.insert(name, HeaderValue::from_static(value));
+    }
+
+    let mut line = format!("request method={method} route=");
+    line.push_str(route.as_ref().map_or("-", MatchedPath::as_str));
+    // Writing to a string cannot fail.
+    let _ = write!(line, " status={} duration_ms={}", response.status().as_u16(), started.elapsed().as_millis());
+    (guard.log)(line);
+    response
+}
+
+/// Reads the body, within its bounds, before the handler runs.
+async fn bounded(guard: &Guard, request: Request, next: Next) -> Response {
+    let declared = request.headers().get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
+    if declared.is_some_and(|length| u64::try_from(guard.body_bytes).is_ok_and(|most| length > most)) {
+        return refused(StatusCode::PAYLOAD_TOO_LARGE);
+    }
+    let (parts, body) = request.into_parts();
+    let body = match timeout(guard.body_timeout, to_bytes(body, guard.body_bytes)).await {
+        Ok(Ok(body)) => body,
+        Ok(Err(failed)) => {
+            return refused(match failed.into_inner().is::<LengthLimitError>() {
+                true => StatusCode::PAYLOAD_TOO_LARGE,
+                false => StatusCode::BAD_REQUEST,
+            });
+        }
+        Err(_) => return refused(StatusCode::BAD_REQUEST),
+    };
+    let response = next.run(Request::from_parts(parts, Body::from(body))).await;
+
+    // What the framework refuses by itself, in plain text or with nothing, gets the contract's shape.
+    let status = response.status();
+    let json = response.headers().get(header::CONTENT_TYPE).is_some_and(|kind| kind == "application/json");
+    if json || !(status.is_client_error() || status.is_server_error()) {
+        return response;
+    }
+    let mut shaped = error(status);
+    if let Some(allow) = response.headers().get(header::ALLOW) {
+        shaped.headers_mut().insert(header::ALLOW, allow.clone());
+    }
+    shaped
+}
+
+/// An answer given without having read the request to its end: the connection cannot go on.
+fn refused(status: StatusCode) -> Response {
+    let mut response = error(status);
+    response.headers_mut().insert(header::CONNECTION, HeaderValue::from_static("close"));
+    response
+}
+
+/// The contract's error body, with the one of its codes that fits the status.
+fn error(status: StatusCode) -> Response {
+    let (status, code, message) = match status.as_u16() {
+        401 => (status, "unauthorized", "a valid token is required"),
+        403 => (status, "forbidden", "not allowed"),
+        404 => (status, "not_found", "not found"),
+        405 => (status, "invalid_request", "this method is not allowed here"),
+        413 => (status, "too_large", "the request body is too large"),
+        429 => (status, "rate_limited", "too many requests"),
+        503 => (status, "unavailable", "the server is unavailable"),
+        400..=499 => (StatusCode::BAD_REQUEST, "invalid_request", "the request cannot be read"),
+        _ => (StatusCode::INTERNAL_SERVER_ERROR, "server_error", "the server failed"),
+    };
+    let body = json!({ "error": { "code": code, "message": message } }).to_string();
+    (status, [(header::CONTENT_TYPE, "application/json")], body).into_response()
+}
+
+/// What the panic hook writes: where, never the message, which may hold what was being read.
+pub fn panic_report(panic: &PanicHookInfo<'_>) -> String {
+    match panic.location() {
+        Some(at) => format!("panic at {}:{}:{}", at.file(), at.line(), at.column()),
+        None => "panic".to_owned(),
+    }
+}
+
+/// Completes on SIGTERM or SIGINT. The signals are caught from the call on, not from the first wait.
+pub fn stop_signal() -> io::Result<impl Future<Output = ()>> {
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    Ok(async move {
+        select(pin!(terminate.recv()), pin!(interrupt.recv())).await;
+    })
+}
+
+/// Serves `app` until `stop` completes, then ends the requests in progress within the grace time.
+pub async fn serve(listener: TcpListener, app: Router, tls: Option<TlsAcceptor>, limits: Limits, stop: impl Future<Output = ()>) {
+    let places = Arc::new(Semaphore::new(limits.connections));
+    let (closing, _) = watch::channel(false);
+    let mut connections = JoinSet::new();
+    let mut stop = pin!(stop);
+    loop {
+        // A place first: past the limit, clients wait in the system's queue, unread.
+        let next = async {
+            let place = places.clone().acquire_owned().await;
+            (place, listener.accept().await)
+        };
+        let Either::Right(((place, accepted), _)) = select(stop.as_mut(), pin!(next)).await else {
+            break;
+        };
+        while connections.try_join_next().is_some() {}
+        match accepted {
+            Ok((stream, _)) => {
+                let task = connection(stream, tls.clone(), app.clone(), limits, closing.subscribe());
+                connections.spawn(async move {
+                    task.await;
+                    drop(place);
+                });
+            }
+            // Out of file descriptors, for one: waiting is all there is to do.
+            Err(_) => sleep(Duration::from_millis(100)).await,
+        }
+    }
+    drop(listener);
+    // Nobody listening means nothing to end.
+    let _ = closing.send(true);
+    let _ = timeout(limits.shutdown_grace, async { while connections.join_next().await.is_some() {} }).await;
+    connections.shutdown().await;
+}
+
+async fn connection(stream: TcpStream, tls: Option<TlsAcceptor>, app: Router, limits: Limits, mut closing: watch::Receiver<bool>) {
+    let stream = Stalling { stream, limit: limits.stall_timeout, waiting: None };
+    let Some(tls) = tls else {
+        return requests(stream, app, limits, closing).await;
+    };
+    let handshake = timeout(limits.header_timeout, tls.accept(stream));
+    let shaken = match select(pin!(handshake), pin!(closing.wait_for(|closing| *closing))).await {
+        Either::Left((Ok(Ok(stream)), _)) => Some(stream),
+        _ => None,
+    };
+    if let Some(stream) = shaken {
+        requests(stream, app, limits, closing).await;
+    }
+}
+
+async fn requests(stream: impl AsyncRead + AsyncWrite + Unpin, app: Router, limits: Limits, mut closing: watch::Receiver<bool>) {
+    let connection = http1::Builder::new()
+        .timer(TokioTimer::new())
+        .header_read_timeout(limits.header_timeout)
+        .max_buf_size(limits.header_bytes)
+        .max_headers(limits.headers)
+        .serve_connection(TokioIo::new(stream), TowerToHyperService::new(app));
+    let mut connection = pin!(connection);
+    // How a connection fails is the client's doing and is not logged.
+    let stopping = matches!(select(connection.as_mut(), pin!(closing.wait_for(|closing| *closing))).await, Either::Right(_));
+    if stopping {
+        connection.as_mut().graceful_shutdown();
+        let _ = connection.await;
+    }
+}
+
+/// A connection that fails when the client stops taking what is sent to it.
+struct Stalling {
+    stream: TcpStream,
+    limit: Duration,
+    waiting: Option<Pin<Box<Sleep>>>,
+}
+
+impl Stalling {
+    fn watch<T>(&mut self, cx: &mut Context<'_>, written: Poll<io::Result<T>>) -> Poll<io::Result<T>> {
+        if written.is_ready() {
+            self.waiting = None;
+            return written;
+        }
+        let limit = self.limit;
+        let waiting = self.waiting.get_or_insert_with(|| Box::pin(sleep(limit)));
+        waiting.as_mut().poll(cx).map(|()| Err(io::ErrorKind::TimedOut.into()))
+    }
+}
+
+impl AsyncRead for Stalling {
+    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for Stalling {
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
+        let written = Pin::new(&mut self.stream).poll_write(cx, buf);
+        self.watch(cx, written)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let flushed = Pin::new(&mut self.stream).poll_flush(cx);
+        self.watch(cx, flushed)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let closed = Pin::new(&mut self.stream).poll_shutdown(cx);
+        self.watch(cx, closed)
+    }
+}

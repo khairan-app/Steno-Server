@@ -18,8 +18,8 @@ wish.
 
 ## Supported versions
 
-None: there is no release yet, and no server code. This section will say which versions receive
-security fixes once a first version is published.
+None: there is no release yet. This section will say which versions receive security fixes once a
+first version is published.
 
 ## Knowing that a fix exists
 
@@ -69,7 +69,8 @@ and this section completed, before any first release. In short:
 ### What the operator is responsible for
 
 The company that hosts the server is responsible for the host, its disk encryption and backups,
-TLS in front of the server, the identity provider's configuration, and applying updates. Anyone
+TLS in front of the server or its certificate, the identity provider's configuration, who can write
+the configuration file, and applying updates. Anyone
 with administrative access to the host or its database can read the stored meetings: the
 "administrators have no access to content" guarantee is about the server's administrator role, not
 about the people who run the machine.

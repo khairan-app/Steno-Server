@@ -5,8 +5,9 @@ projects inside your company, with your own sign-in and access rights. Audio nev
 computer, and nothing goes through us.
 
 > **Status: nothing to install yet.** This repository holds the architecture
-> ([`docs/design.md`](docs/design.md)). The questions that came before any code were answered on
-> 2026-12-27; a first slice comes next (its section 14).
+> ([`docs/design.md`](docs/design.md)) and the start of the first slice (its section 14): the server
+> reads and checks its [configuration](docs/khairan-server.example.toml)
+> (`khairan-server check-config --config <file>`), but does not serve yet.
 
 ## What it is
 
