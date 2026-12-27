@@ -218,7 +218,7 @@ later migration.
 **Beside a running server**, the operator's commands use a narrow handle: it takes no lock, asks for
 exactly this version of the schema, migrates and sweeps nothing, and creates nothing in the data
 directory but `last-backup`, the time of the last backup that ended, which the metrics say. Content leaves through it in two ways, a backup and an export. Each of its writes to the database, the
-first administrator or an export, with its audit event, is one SQLite transaction, serialised with the
+first administrator, a backup or an export, with its audit event, is one SQLite transaction, serialised with the
 server's, so the chain keeps one head. It tries often for the write lock: a busy server leaves only short moments
 between two commits.
 
@@ -235,6 +235,18 @@ it is made for its owner alone, and cannot be inside the data directory. It hold
 - `token.key`;
 - `complete`, written last, with the time of the backup. A folder without it, left by a crash or a
   full disk, is not a backup: `restore` and `check` refuse it. A command that fails removes it.
+
+The log gets `backup_made`, by the operator, **before the first file is written**, as for an export:
+if it cannot be written, there is no backup (G7, **decided on 2026-12-27**, Q48). The event is in the
+log of the server and in the copy, so that a restored server says when its backup was made. It stays
+when the backup then fails. A backup refused before it begins (a folder that is there or inside the
+data directory, a server never started, a database of an earlier version) writes none. A full disk is
+said as such, and nothing is left of the folder.
+
+A backup an hour is 8,760 events a year, about **1.3 MB** of database (146 bytes each, indexes
+included: `measure.rs`, on the laptop of the other measures). They are of the log's own kind, with
+`restored`, so that a search of what was read or shared does not meet them. Unfiltered, the log shows
+them: 24 a day, half a page.
 
 No lock is held while it lasts. **It holds no token, no session nor the hash of one**: the `token`,
 `session` and `provider_token` tables are emptied, their bytes overwritten, and every device is marked signed out. The devices themselves stay,
@@ -585,6 +597,49 @@ What the server asks of the provider, and what it accepts from it (`sign_in.rs`)
 - The browser is told only that signing in did not work; the log names the cause, without a token,
   a code, a name or an address of anybody.
 
+### The person lets the app sign in (question 47)
+
+The browser may already be signed in at the provider: without a question of its own, any program of
+the computer could open `/oauth/authorize` and be given a code through that session, without the person
+seeing anything. So, once the provider said who the person is, **a page of the server asks**
+(`oauth/consent.rs`): the company's name, the person's name as the directory gives it, that the Khairan
+app on this computer asks to sign in as them and will read and share what they may, that they refuse
+if they did not just press « Se connecter » in Khairan, and two buttons, « Autoriser » and « Refuser ».
+
+- **What the server cannot know**: that it is really the Khairan app, which the page names since the
+  request does. The app is a public client (RFC 8252) and any program can ask in its name. The page stops a sign-in that
+  happens unseen, not a person who presses « Autoriser » on a request they did not make.
+- **Nothing before the press**: no code, no device, no token, no event of the log.
+- What waits is in memory, five minutes at most (as long as the app waits), five for a person and
+  1,024 in all, and is taken once. It holds what the code will stand for, the provider's refresh token
+  included, as a code does: nothing that opens anything on this server.
+- It is bound to the browser by a cookie (`__Host-khairan-consent`, `Secure`, `HttpOnly`,
+  `SameSite=Lax`, five minutes; two pages of one browser share it) and to the sign-in by 256 random
+  bits, in the page's address and in its form. A press is a `POST` that the browser must say comes
+  from this server (`Sec-Fetch-Site: same-origin`, or `Origin`), with that cookie and that value. The
+  page cannot be framed.
+- « Refuser », and a press for an account closed meanwhile, go back to the app as `access_denied`
+  (RFC 6749), with one `sign_in_not_completed` line. A page already answered or left too long, a server
+  started again, the back button: a sentence, and `sign_in_refused` in the log.
+- **A double click has one answer.** It sends the form twice, and Firefox drops the first answer for the
+  second: for two seconds the same button of the same page, in the same browser, is given the same
+  address again. It makes no second code, counts for one sign-in, and gives nothing to anybody the first
+  press did not answer. The app may then see its answer arrive twice, and takes the first.
+- A browser signing in to the pages is not asked, and a refresh of the app's tokens is not either.
+- The page is HTML without script, drawn by `/oauth/consent.css`. Its policy lets the form go to this
+  server and on to the app's loopback address, port included: Chromium applies `form-action` to the
+  redirect that follows.
+
+### A person's sign-ins are counted (question 49)
+
+**Ten a minute and a hundred a day for a person**, the app's and the browser's together: nobody reaches
+that by hand, and a loop does, each turn writing to the disk and to the log. A sign-in counts once the
+provider accepted it for that person and, for the app, once they pressed « Autoriser »: a refusal of
+the provider or of the person counts for nobody, so nobody can use up another's share. Past it the
+browser gets `429` with a sentence and `Retry-After`, the app `temporarily_unavailable` on its loopback
+address, and the log one `limit_reached` line (`sign_ins`) for the window, with the person's id when
+the server knows them. A refresh is not a sign-in.
+
 ## 6. Rights
 
 **Decided**: three roles per project (reader, contributor, owner), mapped from groups; managing
@@ -820,22 +875,27 @@ repository.
 - The trip is kept under the provider's `state` and tied to the browser by a cookie
   (`__Host-khairan-sign-in`, `Secure`, `HttpOnly`, `SameSite=Lax`), of which the server keeps the
   SHA-256. `GET /oauth/callback` takes it only with that cookie; without it the trip stays where it
-  is. A browser holds one such cookie, so of two sign-ins started side by side only the last ends.
+  is. A browser holds one such cookie, so of two sign-ins started side by side only the last comes
+  back from the provider; two that came back one after the other can both be answered.
+- Back from the provider, the app's trip goes to the page that asks the person
+  (`GET /oauth/consent?request=…`), and their press (`POST /oauth/consent`) to the app (section 5).
 - A sign-in that the provider or `access.allowed_groups` refuses, or whose identity token does not
   verify, goes back to the app as `access_denied`. A provider that fails (network, `5xx`, `408`,
   `429`, an answer that cannot be read) goes back as `temporarily_unavailable`: nobody was refused.
   No person and no device is recorded before the app has shown its verifier.
 - The server's code lasts a minute and serves once; presented wrongly it is spent, presented again it
   revokes what it gave.
-- The page is plain HTML, in French or English by `Accept-Language`, with the company's name, and no
-  script, style or outside resource.
+- The pages are plain HTML, in French or English by `Accept-Language`, with the company's name, and
+  no script or outside resource. Only the one that asks the person has a style, a file of the server.
 
 **What waits** is in memory, so a restart only means signing in again:
 
 | | Bound |
 |---|---|
 | Unfinished sign-ins | 10 minutes; 2,048 for an address, 8,192 in all |
+| Sign-ins waiting for the person's press | 5 minutes; 5 for a person, 1,024 in all |
 | Codes | 1 minute; 5 for a person, 1,024 in all |
+| Completed sign-ins, per person | 10 a minute, 100 a day (section 5) |
 | Sign-ins started, per client address | 3,000 a minute |
 | Codes and tokens this server never made, per client address | 20 a minute |
 
@@ -1392,11 +1452,29 @@ start when:
 - it would answer plain HTTP on an address that is not loopback without `[reverse_proxy]`;
 - the public URL is not `https://host[:port]` (`insecure_development` allows loopback `http://`);
 - the data directory is missing, open to other users, or under a world-writable directory;
-- the client secret or the TLS key can be reached by others than its owner, or the configuration
-  file can be written by everyone.
+- the client secret or the TLS key can be reached by others than its owner;
+- a group or others can write to the configuration file or to `identity_provider.ca_file`;
+- others can write to a folder above the configuration, the client secret or that authority file,
+  as the path is written or as its links resolve (**decided on 2026-12-27**, Q51). The message names the
+  file, the folder and what to do. A group that can write to such a folder is not refused: **one of its
+  members can still replace the file**. A folder on a read-only mount (`statvfs`) passes whatever its
+  mode, since nobody writes there: Kubernetes mounts a `ConfigMap` as `0777` and a `Secret` as `1777`.
+  The files themselves get no such exception.
 
-`[reverse_proxy].addresses` lists where the proxy connects from: a forwarded client address is to be
-believed from those only, which the rate limits rest on.
+`[reverse_proxy].addresses` lists where the proxy connects from: a forwarded client address is
+believed from those only, which the rate limits rest on, **and with addresses listed, nobody else is
+served** (**decided on 2026-12-27**, Q50):
+
+- a connection from another address is closed as soon as it is accepted: nothing of it is read and
+  nothing is written to it;
+- a connection from this computer (a loopback address) that is not listed gets `/healthz` and
+  `/readyz`, which the `health` command and the image's health check need, and `403` for the rest.
+  A proxy on this computer is listed, as in the example file;
+- the log says `connection_refused`, without the address, once a minute at most;
+- an address is compared as it is, IPv4-mapped IPv6 as IPv4. No range: a proxy whose address changes,
+  as on a container network, is given a fixed one (`deploy/compose.yaml`);
+- the metrics have a listener of their own, which this does not touch;
+- without addresses, everybody is served and no forwarded address is believed.
 
 HTTP/1.1 only, TLS 1.2 and 1.3 with `aws-lc-rs`. Before a handler runs:
 
@@ -1419,6 +1497,7 @@ refused (`tests/company.rs`).
 
 | Limit (`limit` in the log and the metrics) | What it counts |
 |---|---|
+| `sign_ins` | 10 a minute and 100 a day for a person: completed sign-ins, of the app and of a browser (section 5) |
 | `changes` | 120 a minute for a person: every request that is not a `GET` or a `HEAD`, through either door |
 | `projects_created` | 50 a day for a person |
 | `people_search` | 30 a minute and 200 a day for a person |
@@ -1437,7 +1516,9 @@ nobody.
 | `GET /api/v1/server`, `/healthz`, the pages' files | none | answered from memory |
 | `GET /readyz` | none | looks at the store once a second at most |
 | `GET /oauth/authorize`, `/sign-in` | `sign_in_starts` | the waiting sign-ins of section 5; `state` 1,024 characters |
-| `GET /oauth/callback` | none | a waiting sign-in and its cookie; the codes of section 5 |
+| `GET /oauth/callback` | `sign_ins`, for a browser | a waiting sign-in and its cookie |
+| `GET /oauth/consent`, `/oauth/consent.css` | none | what waits for this browser; a file in memory |
+| `POST /oauth/consent` | `sign_ins`, when allowed | a form of this server, the cookie and the value; the codes of section 5 |
 | `POST /oauth/token` | `token_guesses`, `token_refresh` | 20 computers for a person |
 | `POST /oauth/revoke` | none (and not in `changes`) | writes only for a signed token of a computer signed in |
 | `GET /api/v1/me`, `/api/v1/projects`, `/api/v1/team-settings` | none | a token |
@@ -1548,11 +1629,11 @@ has reviewed the server. That changes the day somebody does: `SECURITY.md` then 
 
 | Actor | Threat | Mitigation | Held by |
 |---|---|---|---|
-| Anyone on the network | Reads or changes traffic | HTTPS, ended by the server (TLS 1.2 at least) or by a proxy the operator declares; plain HTTP otherwise only on a loopback address; HSTS when the public address is HTTPS. A `[reverse_proxy]` table lets the server listen in plain HTTP on any address: keeping others off that port is the operator's | `tls_ends_here_with_version_1_2_at_least`, `plain_http_outside_the_loopback_needs_a_declared_proxy`, `plain_http_in_the_public_url_is_for_development_on_the_loopback_only`, `hsts_is_sent_only_when_served_over_https`, `a_proxy_without_addresses_is_declared_and_believed_by_nobody` |
+| Anyone on the network | Reads or changes traffic | HTTPS, ended by the server (TLS 1.2 at least) or by a proxy the operator declares; plain HTTP otherwise only on a loopback address; HSTS when the public address is HTTPS. A `[reverse_proxy]` table lets the server listen in plain HTTP on any address: with the proxy's addresses listed, a connection from another one is closed, and this computer gets the health routes only. Residual: what passes between the proxy and the server is in clear, and without addresses keeping others off that port is the operator's | `tls_ends_here_with_version_1_2_at_least`, `plain_http_outside_the_loopback_needs_a_declared_proxy`, `plain_http_in_the_public_url_is_for_development_on_the_loopback_only`, `hsts_is_sent_only_when_served_over_https`, `a_proxy_without_addresses_is_declared_and_believed_by_nobody`, `with_a_declared_proxy_this_computer_gets_its_health_checks_and_nothing_else`, `who_gets_what_with_and_without_a_declared_proxy` |
 | Anyone on the network | Signs in as someone else, steals a session | OIDC with PKCE, `state` and `nonce`; the identity token checked for signature, issuer, audience and dates; no passwords; access tokens of fifteen minutes; rotating refresh tokens with reuse detection; `__Host-` cookies; sign-ins counted by client address | `a_token_that_is_not_signed_by_the_provider_is_refused`, `a_token_signed_with_another_algorithm_than_its_keys_is_refused`, `a_key_published_for_encryption_checks_no_signature`, `a_token_that_is_not_for_this_server_from_this_provider_is_refused`, `a_token_out_of_its_time_is_refused_with_a_minute_of_tolerance`, `a_return_with_another_state_is_refused_before_the_code_is_used`, `only_the_browser_that_started_a_sign_in_ends_it`, `a_reused_refresh_token_revokes_the_device`, `two_requests_with_one_refresh_token_cannot_both_succeed`, `starting_sign_ins_is_limited_for_each_client_address` |
 | Somebody who sees or forges the address a sign-in returns to | Takes the code, or has it delivered elsewhere | Codes go only to the app's loopback addresses; a code serves once, for a minute, to who holds the verifier; presented again within that minute, what it gave is revoked. After a sign-in the browser is sent to a path of this server only. Residual: whoever sees a code can spend it first and fail the sign-in, and gets nothing | `a_client_or_a_redirect_address_that_is_not_the_apps_is_never_redirected_to`, `a_code_is_worthless_without_its_verifier_its_address_and_its_client`, `a_code_serves_once_and_a_second_use_revokes_what_the_first_gave`, `a_code_presented_twice_at_once_leaves_no_computer_that_is_not_answered_for`, `a_code_lasts_one_minute`, `only_a_path_of_this_server_is_followed_after_a_sign_in` |
-| Another program on the person's own computer | Signs in as the app, through the session the browser has at the company's provider | The server asks no consent of its own, and the app is a public client (RFC 8252). The computer shows in the list of the person's computers, and the sign-in in the log. Residual: a program that runs as the person can get a token of theirs | — |
-| Another site the person visits while signed in | Acts in their name | `SameSite=Lax`; a change needs the CSRF token of the session, which another origin cannot read, and `Sec-Fetch-Site` or `Origin` saying us; `GET` under `/web/api` changes nothing; no CORS; each door refuses the other's credential | `a_change_needs_the_cookie_the_token_and_our_own_origin`, `no_change_is_made_for_a_session_without_its_token_or_from_elsewhere`, `only_a_form_of_these_pages_starts_a_download`, `the_apps_door_and_the_browsers_do_not_open_each_other`, `no_route_of_a_door_opens_without_its_own_credential` |
+| Another program on the person's own computer | Signs in as the app, through the session the browser has at the company's provider | The server asks the person on a page of its own before it gives a code (section 5): nothing is signed in unseen. The computer shows in the list of the person's computers, and the sign-in in the log. Residual: the app is a public client (RFC 8252), so the page cannot tell it from another program; who presses « Autoriser » on a request they did not make, and a program that drives their browser or reads what the app keeps, still get or take a token of theirs | `nothing_is_given_before_the_person_presses`, `another_browser_neither_sees_nor_presses`, `what_waits_is_answered_once`, `a_double_click_has_one_answer`, `a_page_left_more_than_five_minutes_says_so`, `a_refusal_goes_back_to_the_app_and_is_logged`, `an_account_closed_before_the_press_gets_no_code`, `allowed with the keyboard, the app gets its code`, `refused with the keyboard, the app is told` |
+| Another site the person visits while signed in | Acts in their name | `SameSite=Lax`; a change needs the CSRF token of the session, which another origin cannot read, and `Sec-Fetch-Site` or `Origin` saying us; `GET` under `/web/api` changes nothing; no CORS; each door refuses the other's credential. A press on the page that lets the app sign in needs the browser's word that it is from this server, the cookie and the value of the form, and the page cannot be framed | `a_change_needs_the_cookie_the_token_and_our_own_origin`, `no_change_is_made_for_a_session_without_its_token_or_from_elsewhere`, `only_a_form_of_these_pages_starts_a_download`, `the_apps_door_and_the_browsers_do_not_open_each_other`, `no_route_of_a_door_opens_without_its_own_credential`, `another_site_cannot_press_for_the_person`, `a_press_needs_the_value_of_the_form_and_one_of_its_answers`, `nothing_is_given_before_the_person_presses` |
 | A page on another port or subdomain of the company, which can set cookies | Plants a session, or acts with the person's | `__Host-` cookie, which a subdomain cannot set; a new session at each sign-in; `same-site` and foreign origins refused. Residual: cookies do not separate ports, so a hostile service on **the same host name** can replace the session with its own author's, and see what it is sent with the cookie. Give the server a host name of its own | `a_browser_signs_in_and_lands_where_it_asked`, `no_change_is_made_for_a_session_without_its_token_or_from_elsewhere` |
 | A colleague, or whoever holds their session | Guesses ids, lists the directory letter by letter, or writes without end | Random ids, and the same answer for a project one may not see as for none; the directory searched only for a project one manages, with the bounds of section 6; changes and new projects counted for a person (section 12). Residual: whoever may create a project manages one, and 200 searches of twenty answers can gather a few thousand names a day | `somebody_outside_a_project_cannot_tell_it_from_one_that_is_not_there`, `the_directory_cannot_be_copied`, `a_person_makes_so_many_changes_a_minute`, `a_person_creates_so_many_projects_a_day`, `requests_that_arrive_together_get_no_more_than_the_share` |
 | An owner removed while their page is open | Goes on managing | Every request asks the database again: nothing of a right is kept in the session | `an_owner_removed_in_another_tab_is_refused_at_once`, `a_removal_is_effective_at_the_very_next_call` |
@@ -1560,12 +1641,12 @@ has reviewed the server. That changes the day somebody does: `SECURITY.md` then 
 | An employee | Reads a project they are not a member of (guessing ids, other interfaces) | One authorization function on every path that exists (API, sync, files, pages); random ids; tests per interface. Search, MCP and AI are not built: each takes the same function, and filters before ranking | `a_project_one_may_not_read_is_as_one_that_does_not_exist`, `a_project_one_may_not_read_answers_as_one_that_does_not_exist`, `the_table_of_rights_holds_on_every_route_of_a_project`, `somebody_outside_a_project_cannot_tell_it_from_one_that_is_not_there`, `the_roles_are_read_only_where_the_past_ones_are_gone`, `what_opens_one_project_gives_no_entry_of_another` |
 | A removed employee, or one whose role ended | Keeps reading | Rights checked per request, from a role of one's own or of a group; an end date is applied before the work; the sync lists nothing; devices revocable; accounts closed by an administrator. SCIM is not built. Residual: what they exported or copied before | `removed_member_refused_at_once`, `removed_member_sync_lists_nothing`, `out_of_a_group_is_refused_at_once_and_the_subscription_ends_with_the_last_role`, `a_role_whose_end_passed_is_gone_from_the_app_at_once`, `a_second_before_it_reads_and_a_second_after_it_is_as_after_a_removal`, `a_closed_account_a_revoked_device_and_an_unknown_person_have_no_right` |
 | An administrator | Reads content through the administrator role | The role is not an input of the authorization function; the administrator view shows no content; self-granted membership is logged and visible to owners (Q9) | `admin_non_member_cannot_read`, `admin_non_member_cannot_read_api`, `an_administrator_sees_people_and_projects_with_counts_and_no_title`, `what_an_administrator_reads_in_the_log_opens_nothing` |
-| An administrator or operator | Covers their tracks | A read or a change and its event are one transaction; append-only log with a hash chain, exportable to the company's own log system. Residual: someone with root on the host can rewrite everything; `backup` writes no event, and takes all there is | `a_change_whose_event_cannot_be_written_does_not_happen`, `what_cannot_be_logged_is_not_read_and_a_write_that_fails_leaves_nothing`, `every_read_is_audited`, `a_changed_event_is_named`, `a_missing_event_is_named_in_the_middle_and_at_the_end`, `retention_does_not_erase_a_tampered_log`, `a_last_event_that_is_not_the_one_the_head_names_is_said` |
+| An administrator or operator | Covers their tracks | A read or a change and its event are one transaction; append-only log with a hash chain, exportable to the company's own log system. `backup` and `export-all` write their event before anything leaves. Residual: someone with root on the host can rewrite everything, or copy the data directory without either command | `a_change_whose_event_cannot_be_written_does_not_happen`, `what_cannot_be_logged_is_not_read_and_a_write_that_fails_leaves_nothing`, `every_read_is_audited`, `a_changed_event_is_named`, `a_missing_event_is_named_in_the_middle_and_at_the_end`, `retention_does_not_erase_a_tampered_log`, `a_backup_is_one_event_by_the_operator_in_the_log_and_in_the_copy`, `without_its_event_there_is_no_backup`, `a_last_event_that_is_not_the_one_the_head_names_is_said` |
 | Somebody whose role, account or sign-in is taken away during a download of the log | Goes on receiving it | Asked again at each piece: the file is cut there. Residual: what was sent before | `a_download_stops_for_an_administrator_who_is_not_one_any_more`, `a_download_stops_when_the_session_that_asked_ends_or_the_account_is_closed` |
 | Whoever steals a backup | Reads all it holds, or signs in with what is in it | It holds no token nor the hash of one, so it signs nobody in; with its key, its devices can only be signed out. Private to who wrote it. Residual: the meetings are read. Protecting backups is the operator's | `a_backup_holds_nothing_that_signs_anyone_in`, `a_session_cookie_from_before_a_backup_opens_nothing_after_its_restore`, `a_restore_brings_the_server_back_with_everyone_signed_out`, `a_backup_is_private_complete_and_passes_the_check`, `each_table_is_either_kept_or_emptied`, `a_restore_signs_out_even_a_backup_that_still_holds_the_tokens` |
 | Whoever hands the operator a backup to check or restore | Holds the command for ever, has it read another file, or brings in what they wrote | Files read only when plain files; a damaged or altered backup refused, and nothing written. Residual: a backup made to pass is taken whole, roles and key included: restore only your own | `a_pipe_or_a_link_in_place_of_a_database_file_is_refused_at_once`, `what_is_not_a_whole_backup_is_refused_and_nothing_is_written`, `a_pipe_in_place_of_the_marker_the_key_or_a_meeting_does_not_hold_the_command` |
 | The operator (host, database, backups) | Reads all stored content | Out of scope: the company hosts its own data. `export-all` is one event of the log. Documented in `SECURITY.md`; disk encryption and backup protection are the operator's | `the_export_is_one_event_by_the_operator`, `without_its_event_nothing_is_exported`, `no_credential_leaves` |
-| Another account on the host | Reads the data, the secret or the configuration, or changes what the server is told | Data directory and what is written from it private; secret file private; a configuration file that anybody can write refused. Residual: a file its group can write is accepted, and the folders above the configuration and secret files are not looked at | `a_new_data_directory_and_its_files_are_private`, `a_data_directory_others_can_read_is_refused`, `a_data_directory_inside_a_world_writable_place_is_refused`, `a_secret_file_that_others_can_reach_is_refused`, `a_configuration_file_that_anybody_can_write_is_refused` |
+| Another account on the host | Reads the data, the secret or the configuration, or changes what the server is told | Data directory and what is written from it private; secret file private; a configuration or authority file that a group or others can write refused, and so are these three files under a folder that others can write to, unless its mount is read-only. Residual: a member of a folder's group can replace a file in it; in a container, who may write to the folder on the host is not seen | `a_new_data_directory_and_its_files_are_private`, `a_data_directory_others_can_read_is_refused`, `a_data_directory_inside_a_world_writable_place_is_refused`, `a_secret_file_that_others_can_reach_is_refused`, `a_configuration_file_that_a_group_or_others_can_write_is_refused`, `an_authority_file_that_a_group_or_others_can_write_is_refused`, `a_file_in_a_folder_that_others_can_write_is_refused_with_what_to_do`, `a_link_does_not_hide_where_a_file_is`, `others_write_into_a_folder_by_its_mode_unless_its_mount_is_read_only` |
 | A member, about what others did | Reads who received a meeting that is not theirs, or what the log says of somebody else | « My trace » answers about the session's own person only: no request names one; who received a meeting is told to who shared it, and to anybody else it is as none | `only_who_shared_a_meeting_is_told_who_received_it`, `removing_somebodys_meeting_does_not_make_it_ones_own` |
 | An administrator | Erases the name of somebody still there, or erases to hide what they did | A closed account only, and an event of the log; the log keeps its ids, so what was done stays joined to one account. Residual: it cannot be undone | `only_an_administrator_erases_and_only_a_closed_account_once` |
 | A contributor, or a forged client | Uploads audio, a confidential meeting, a transcript that was not ticked | Upload checks G1, G3, G4; a refused file is never stored | Upload is not built |
@@ -1589,7 +1670,7 @@ has reviewed the server. That changes the day somebody does: `SECURITY.md` then 
 | Somebody removed from the directory, or out of its groups | Goes on reading | The provider is asked again every 15 minutes of use, and its last word holds a day at most (section 5). Residual: that day, when the provider cannot be reached or gives nothing to ask with. Signing out of the server does not sign out of the provider | `a_refusal_of_the_provider_ends_the_sign_in_of_the_app_and_of_the_browser`, `who_left_the_allowed_groups_or_became_someone_else_is_signed_out`, `silence_keeps_the_last_word_for_one_day`, `a_word_holds_for_a_day_at_most_and_the_app_is_refused_then`, `a_clock_put_back_does_not_make_a_word_last` |
 | A compromised device | Uses its tokens | The person or an administrator revokes the device; a sign-in has a maximum lifetime that rotation does not extend | `a_device_is_revoked_by_its_person_only`, `a_person_sees_their_browsers_and_computers_and_ends_each`, `rotation_does_not_extend_the_maximum_lifetime`, `a_sign_in_lasts_what_the_configuration_says` |
 | An identity provider that is broken or hostile in what it answers | Holds the server, fills its memory, or sends it elsewhere | Only the listed hosts, over TLS with the certificate checked, no redirect followed; answers bounded in size and time; a provider that fails is not asked by every request | `no_outbound_host_but_configured`, `a_redirect_is_not_followed`, `an_answer_above_the_limit_is_refused`, `an_answer_that_never_ends_is_given_up_on`, `a_discovery_document_that_points_to_another_host_is_refused_with_the_key_to_add`, `a_provider_that_hangs_is_left_alone_after_it_was_given_up_on`, `no_insecure_tls_option` |
-| Anyone | Floods the server | Size and time limits before a body is read; a bound on connections; rates for a person, a device and, at sign-in only, an address (section 12); a reserve of free space, and the storage limits the operator sets (section 4), so that a disk is not filled with valid files. Residual: connections held from one machine, reads with a credential that opens nothing, sign-ins of one person, counted by their address only, and, with no storage limit set, a contributor who fills the disk down to the reserve | `a_declared_body_above_the_limit_is_refused_before_it_is_read`, `a_body_that_grows_above_the_limit_is_refused`, `a_slow_body_is_given_up_on`, `headers_sent_one_byte_at_a_time_are_cut_off`, `headers_above_the_limit_are_refused`, `connections_above_the_limit_wait_their_turn`, `a_client_that_never_reads_is_dropped`, `what_is_wrong_is_limited_and_what_is_right_never_is`, `a_forged_forwarded_address_changes_nothing`, `past_the_bound_nothing_more_is_queued_for_the_store`, `an_application_makes_so_many_changes_a_minute`, `a_share_up_to_the_limit_is_taken_and_one_byte_more_is_refused_and_leaves_nothing`, `two_shares_at_once_do_not_pass_together`, `under_a_lowered_limit_what_is_no_larger_is_still_taken_and_nothing_is_deleted`, `a_file_there_is_no_room_for_is_storage_full_and_says_which_limit`, `short_of_space_sharing_is_refused_and_reading_goes_on` |
+| Anyone | Floods the server | Size and time limits before a body is read; a bound on connections; rates for a person, a device and, at sign-in only, an address (section 12); a reserve of free space, and the storage limits the operator sets (section 4), so that a disk is not filled with valid files. Residual: connections held from one machine, reads with a credential that opens nothing, and, with no storage limit set, a contributor who fills the disk down to the reserve | `a_declared_body_above_the_limit_is_refused_before_it_is_read`, `a_body_that_grows_above_the_limit_is_refused`, `a_slow_body_is_given_up_on`, `headers_sent_one_byte_at_a_time_are_cut_off`, `headers_above_the_limit_are_refused`, `connections_above_the_limit_wait_their_turn`, `a_client_that_never_reads_is_dropped`, `what_is_wrong_is_limited_and_what_is_right_never_is`, `a_forged_forwarded_address_changes_nothing`, `past_the_bound_nothing_more_is_queued_for_the_store`, `an_application_makes_so_many_changes_a_minute`, `a_person_signs_in_ten_times_a_minute`, `a_person_signs_in_a_hundred_times_a_day`, `only_a_sign_in_that_is_accepted_for_the_person_counts`, `a_share_up_to_the_limit_is_taken_and_one_byte_more_is_refused_and_leaves_nothing`, `two_shares_at_once_do_not_pass_together`, `under_a_lowered_limit_what_is_no_larger_is_still_taken_and_nothing_is_deleted`, `a_file_there_is_no_room_for_is_storage_full_and_says_which_limit`, `short_of_space_sharing_is_refused_and_reading_goes_on` |
 | The Khairan project, or anyone pretending to be it | Receives data, pushes code or configuration | The server never calls any project host (G9): no update check, no telemetry, no remote configuration. Updates are installed by the operator | `no_project_host_in_sources`, `only_the_outbound_crate_opens_connections`, `only_the_outbound_crate_depends_on_an_http_client`, `no_outbound_host_but_configured` |
 | The supply chain | A dependency or base image is compromised | Few dependencies, each justified (`AGENTS.md`); lock files; advisory checks in CI; npm packages used at build time only, installed without install scripts; no base image (`FROM scratch`); a reproducible build and signed releases (`RELEASING.md`) | CI: `cargo deny`, `npm audit`, `.github/image-test.sh`, `scripts/tests/release.sh` |
 | A misconfigured identity provider | Anyone in a large directory can sign in | Optional allowed groups; the administrator view shows who signed in | `a_sign_in_the_provider_or_the_configuration_refuses_goes_back_to_the_app` |
@@ -1769,14 +1850,17 @@ For the maintainer. Each answer will be recorded here before the part it touches
     pre-release comes first, « not for real data », with a call for review, and `SECURITY.md` says that no
     independent review took place (section 13). Like any release, it waits for the maintainer's agreement.
 
-**What the threat review left** (#54), all **answered on 2026-12-27**, to build
+**What the threat review left** (#54), all **answered on 2026-12-27** and built (sections 4, 5 and 12)
 
 47. **Consent at the app's sign-in**: the server asks for it. Once the provider said who the person is, a page of the
     server says that Khairan on a computer asks to sign in as them, and nothing is given before they press « Autoriser ».
     Another program of the computer can then no longer sign in through the browser's session unseen.
-48. **An event for `backup`**: yes, as for `export-all`: without its event, no backup.
+48. **An event for `backup`**: yes, as for `export-all`: without its event, no backup
+    (section 4).
 49. **Sign-ins of one person**: limited for the person too, and no longer by address only.
 50. **A declared proxy is the only way in**: with addresses in `[reverse_proxy]`, a connection from another address is
-    refused instead of being served in plain HTTP. The health check of the computer itself goes on.
+    refused instead of being served in plain HTTP. The health check of the computer itself goes on
+    (section 12).
 51. **A configuration that others can change**: the server refuses to start when a group can write to its
-    configuration, its secret or its authority file, or when others can write to the folders above them, and says what to change.
+    configuration, its secret or its authority file, or when others can write to the folders above them, and says what to change
+    (section 12).

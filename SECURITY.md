@@ -71,6 +71,8 @@ nothing holds it yet.
 ### Who can read what
 
 - People sign in through the company's identity provider. The server keeps no passwords.
+- Before the app gets anything, a page of the server asks the person whether Khairan on their computer
+  may sign in as them. One person signs in ten times a minute and a hundred times a day at most.
 - A browser's session ends after two hours without a request and twelve in any case. Give the server
   a host name of its own: another service on the same name, on another port, could replace the cookie.
 - While somebody uses the server, it asks the provider about them again every 15 minutes: one who was
@@ -139,12 +141,14 @@ The company that hosts the server is responsible for the host, its disk encrypti
 TLS in front of the server or its certificate, the identity provider's configuration, who can write
 the configuration file, and applying updates. In particular:
 
-- **Behind a proxy**, the server listens in plain HTTP and serves whoever reaches that port: let only
-  the proxy reach it. Declare the proxy's addresses, or every client shares the sign-in limit of one.
+- **Behind a proxy**, the server listens in plain HTTP. Declare the proxy's addresses: it then closes a
+  connection from any other, and this computer gets the health routes only. Without them it serves
+  whoever reaches that port, and every client shares the sign-in limit of one. In both cases what
+  passes between the proxy and the server is in clear: keep that network yours.
 - **The metrics port** asks for no sign-in: keep it where only your monitoring reaches it.
-- **The configuration, the client secret and the folders that hold them** must be writable by you
-  alone. The server refuses a configuration file that anybody can write; it accepts one its group can
-  write, and does not look at the folders above.
+- **The configuration, the client secret, `identity_provider.ca_file` and the folders that hold them**
+  must be writable by you alone. The server does not start when a group or others can write to the
+  configuration or the authority file, or others to a folder above any of the three.
 - **Restore only your own backups.** The server refuses a damaged or altered one; a backup made to pass
   is taken whole, with its roles and its key.
 
@@ -183,9 +187,10 @@ The residual risks, in one place. Nothing in the server prevents these.
   project's owners see it; signing in as someone else shows only in the provider's own log.
 - When the provider cannot be reached, or gave nothing to ask with, somebody it removed goes on
   reading for a day at most. Signing out of the server does not sign out of the provider.
-- A program that runs as a person on their computer can start the app's sign-in through the session
-  their browser has at the provider, and get a token of theirs: the server asks no consent of its own.
-  The computer then shows in the person's list, and the sign-in in the log.
+- The server asks the person before it lets the app sign in, but cannot tell the Khairan app from
+  another program of their computer: whoever presses « Autoriser » on a request they did not make gives
+  that program a token of theirs, and a program that runs as them can drive their browser or take what
+  the app keeps. The computer then shows in the person's list, and the sign-in in the log.
 - Whoever sees the address a sign-in returns to can spend its code first and make it fail; they get
   nothing from it.
 - Cookies do not separate ports: a hostile service on the same host name can replace the session.
@@ -193,11 +198,16 @@ The residual risks, in one place. Nothing in the server prevents these.
   day, within the bounds of `docs/design.md`, section 6.
 - An administrator can join a project (it shows to its owners), remove its owners, or close their
   accounts and then delete it. The log holds each step.
-- `backup` takes all there is and writes no event in the log; `export-all` writes one.
+- `backup` and `export-all` each write their event in the log before anything leaves. Somebody with
+  root on the host can copy the data directory without either, and leave no trace.
 - A backup holds every shared meeting.
+- A member of a group that can write to a folder above the configuration, the client secret or the
+  authority file can put another file in its place: the server does not refuse such a folder.
+- Inside a container, the server cannot see who may write to a folder on the host: a read-only mount of
+  a host folder that everybody can write to passes. Check it on the host
+  ([`docs/operating.md`](docs/operating.md#who-can-write-the-configuration)).
 - Connections held from one machine are not bounded, and requests to the app's or the pages' routes with a credential that opens nothing
-  are not counted for anybody. A person's sign-ins are counted by their address only, and each one
-  writes to the log.
+  are not counted for anybody.
 - The time the server takes to refuse has not been measured: it may tell two refusals apart.
 - The project cannot tell a company that its version has a known vulnerability: the operator watches
   for it.

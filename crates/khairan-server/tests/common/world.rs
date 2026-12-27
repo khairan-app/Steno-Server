@@ -33,7 +33,32 @@ pub(crate) const REDIRECT: &str = "http://127.0.0.1:49152/callback";
 pub(crate) const VERIFIER: &str = "made-up-verifier-of-the-app-000000000000000";
 pub(crate) const STATE: &str = "made-up-state-of-the-app";
 pub(crate) const COOKIE: &str = "__Host-khairan-sign-in";
+/// Ties the consent page to the browser it was shown in.
+pub(crate) const CONSENT: &str = "__Host-khairan-consent";
 pub(crate) const BEHIND_PROXY: &str = "[reverse_proxy]\naddresses = [\"127.0.0.1\"]";
+
+/// The consent page one browser was sent to.
+pub(crate) struct Consent {
+    /// The browser's cookie, as it sends it back.
+    pub(crate) cookie: String,
+    /// The value in the page's address and form.
+    pub(crate) request: String,
+}
+
+impl Consent {
+    /// The page the answer of the provider's return sends the browser to.
+    pub(crate) fn of(answer: &Answer) -> Self {
+        assert_eq!(answer.status, 303, "{}", answer.body);
+        let location = answer.header("location").unwrap();
+        let request = location.strip_prefix("/oauth/consent?request=").unwrap_or_else(|| panic!("nobody was asked: {location}"));
+        let cookie = answer.set_cookie(CONSENT).expect("no cookie for the page").split(';').next().unwrap();
+        Self { cookie: cookie.to_owned(), request: request.to_owned() }
+    }
+
+    pub(crate) fn page(&self) -> String {
+        format!("/oauth/consent?request={}", self.request)
+    }
+}
 
 pub(crate) struct Setup {
     pub(crate) name: &'static str,
@@ -243,11 +268,27 @@ impl World {
         format!("/oauth/callback?code={}&state={}", back["code"], back["state"])
     }
 
+    /// The browser presses `answer` on the page, as a browser sends a form of this server's page.
+    pub(crate) async fn press(&self, consent: &Consent, answer: &str) -> Answer {
+        let headers = [("Cookie", consent.cookie.as_str()), ("Origin", ORIGIN), ("Sec-Fetch-Site", "same-origin")];
+        self.post("/oauth/consent", &[("request", &consent.request), ("answer", answer)], &headers).await
+    }
+
+    /// The return from the provider, up to what the app is told: when the person is asked, they
+    /// accept.
+    pub(crate) async fn finish(&self, callback: &str, headers: &[(&str, &str)]) -> Answer {
+        let back = self.get(callback, headers).await;
+        match back.header("location") {
+            Some(location) if location.starts_with("/oauth/consent?") => self.press(&Consent::of(&back), "allow").await,
+            _ => back,
+        }
+    }
+
     /// A whole trip of a browser: the server's code for the app.
     pub(crate) async fn code(&self) -> String {
         let started = self.authorize(&[]).await;
         let callback = self.through_provider(&started).await;
-        let back = self.get(&callback, &[("Cookie", started.cookie().unwrap())]).await;
+        let back = self.finish(&callback, &[("Cookie", started.cookie().unwrap())]).await;
         back.sent("code").unwrap_or_else(|| panic!("no code: {}", back.head))
     }
 

@@ -5,7 +5,7 @@ use std::io;
 use std::net::IpAddr;
 use std::panic::{AssertUnwindSafe, PanicHookInfo};
 use std::pin::{Pin, pin};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
@@ -33,6 +33,7 @@ use tokio_rustls::TlsAcceptor;
 
 use crate::config::Policy;
 use crate::limits::Reached;
+use crate::oauth::waiting::declared;
 use crate::pages::Page;
 use crate::team_settings::TeamSettings;
 use khairan_server_store::Rules;
@@ -49,9 +50,83 @@ const PAGE_POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'sel
 pub use crate::log::{Line, Log};
 use crate::metrics::Metrics;
 
+/// Marks the page that asks the person to let the app sign in: the one answer of the server's own
+/// whose form is sent, and whose answer goes to the app on this computer. Only `oauth` makes one.
+#[derive(Debug, Clone)]
+pub(crate) struct ConsentPage {
+    /// Where the app listens, `http://127.0.0.1:<port>`: a browser may apply `form-action` to the
+    /// redirect that follows the form.
+    pub(crate) app: String,
+}
+
 /// The address a request's connection comes from, which [`serve`] adds to every request.
 #[derive(Debug, Clone, Copy)]
 pub struct Peer(pub IpAddr);
+
+/// What is answered to this computer when it is not the declared proxy: what tells that the server
+/// is there, and can work.
+const HEALTH: [&str; 2] = ["/healthz", "/readyz"];
+
+/// Between two lines that say a connection was refused.
+const BETWEEN_REFUSALS: Duration = Duration::from_secs(60);
+
+/// Who [`serve_from`] lets in: with `reverse_proxy.addresses`, the server is reached through those
+/// only (Q50). None lets everybody in.
+pub struct Door {
+    proxies: Vec<IpAddr>,
+    log: Log,
+    /// When the last refusal was said.
+    said: Mutex<Option<Instant>>,
+}
+
+impl std::fmt::Debug for Door {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Door").field("proxies", &self.proxies).finish_non_exhaustive()
+    }
+}
+
+/// What a connection gets.
+#[derive(Debug, PartialEq, Eq)]
+enum Admitted {
+    Whole,
+    /// [`HEALTH`] and nothing else.
+    Health,
+    Nothing,
+}
+
+impl Door {
+    pub fn new(proxies: Vec<IpAddr>, log: Log) -> Self {
+        Self { proxies, log, said: Mutex::new(None) }
+    }
+
+    fn admits(&self, peer: IpAddr) -> Admitted {
+        if self.proxies.is_empty() || declared(peer, &self.proxies) {
+            Admitted::Whole
+        } else if peer.to_canonical().is_loopback() {
+            Admitted::Health
+        } else {
+            Admitted::Nothing
+        }
+    }
+
+    /// Without the address, and once a minute at most: whoever connects chooses how often.
+    fn refused(&self, peer: IpAddr) {
+        let mut said = self.said.lock().unwrap_or_else(PoisonError::into_inner);
+        if said.is_some_and(|at| at.elapsed() < BETWEEN_REFUSALS) {
+            return;
+        }
+        *said = Some(Instant::now());
+        let why = "refused a connection from an address that is not in reverse_proxy.addresses. List there every address the \
+                   proxy connects from, IPv4 and IPv6; in a container network, give the proxy a fixed one. From this computer, \
+                   only /healthz and /readyz are answered. Said once a minute at most";
+        let family = if peer.to_canonical().is_ipv4() { "ipv4" } else { "ipv6" };
+        (self.log)(Line::warn("connection_refused").word("family", family).said("why", why));
+    }
+}
+
+/// On a request of a connection that gets [`Admitted::Health`].
+#[derive(Clone)]
+struct HealthOnly(Arc<Door>);
 
 /// What the server says about itself.
 #[derive(Debug, Clone)]
@@ -163,22 +238,34 @@ async fn guarded(State(guard): State<Guard>, request: Request, next: Next) -> Re
     let mut response = answered.unwrap_or_else(|_panic| error(StatusCode::INTERNAL_SERVER_ERROR));
 
     let page = response.extensions().get::<Page>().copied();
-    let headers = response.headers_mut();
     if guard.https {
-        headers.insert(header::STRICT_TRANSPORT_SECURITY, HeaderValue::from_static("max-age=31536000"));
+        response.headers_mut().insert(header::STRICT_TRANSPORT_SECURITY, HeaderValue::from_static("max-age=31536000"));
     }
     let (policy, cache) = match page {
         Some(Page { immutable }) => (PAGE_POLICY, if immutable { "public, max-age=31536000, immutable" } else { "no-store" }),
         None => ("default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'", "no-store"),
     };
+    // The address was checked to be a loopback one with a port: it can hold nothing else.
+    let consent = response.extensions().get::<ConsentPage>().and_then(|ConsentPage { app }| {
+        let policy = format!(
+            "default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'self' {app}; frame-ancestors 'none'"
+        );
+        HeaderValue::try_from(policy).ok()
+    });
+    // With no referrer at all, a browser names no origin with a form: within this origin it may.
+    let referrer = if consent.is_some() { "same-origin" } else { "no-referrer" };
+    let headers = response.headers_mut();
     for (name, value) in [
         (header::CONTENT_SECURITY_POLICY, policy),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-        (header::REFERRER_POLICY, "no-referrer"),
+        (header::REFERRER_POLICY, referrer),
         (header::CACHE_CONTROL, cache),
         (HeaderName::from_static("permissions-policy"), PERMISSIONS),
     ] {
         headers.insert(name, HeaderValue::from_static(value));
+    }
+    if let Some(consent) = consent {
+        headers.insert(header::CONTENT_SECURITY_POLICY, consent);
     }
 
     let status = response.status();
@@ -205,6 +292,14 @@ async fn guarded(State(guard): State<Guard>, request: Request, next: Next) -> Re
 
 /// Reads the body, within its bounds, before the handler runs.
 async fn bounded(guard: &Guard, request: Request, next: Next) -> Response {
+    if let Some(HealthOnly(door)) = request.extensions().get()
+        && !HEALTH.contains(&request.uri().path())
+    {
+        if let Some(&Peer(peer)) = request.extensions().get() {
+            door.refused(peer);
+        }
+        return refused(StatusCode::FORBIDDEN);
+    }
     let declared = request.headers().get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
     if declared.is_some_and(|length| u64::try_from(guard.body_bytes).is_ok_and(|most| length > most)) {
         return refused(StatusCode::PAYLOAD_TOO_LARGE);
@@ -289,8 +384,24 @@ pub fn stop_signal() -> io::Result<impl Future<Output = ()>> {
     })
 }
 
-/// Serves `app` until `stop` completes, then ends the requests in progress within the grace time.
+/// Serves `app` to everybody until `stop` completes, then ends the requests in progress within the
+/// grace time.
 pub async fn serve(listener: TcpListener, app: Router, tls: Option<TlsAcceptor>, limits: Limits, stop: impl Future<Output = ()>) {
+    let open = Door::new(Vec::new(), Arc::new(|_| {}));
+    serve_from(open, listener, app, tls, limits, stop).await;
+}
+
+/// [`serve`] to whom `door` lets in. A connection it refuses is closed before anything of it is
+/// read. `app` must be behind [`guard`], which is what holds this computer to its health checks.
+pub async fn serve_from(
+    door: Door,
+    listener: TcpListener,
+    app: Router,
+    tls: Option<TlsAcceptor>,
+    limits: Limits,
+    stop: impl Future<Output = ()>,
+) {
+    let door = Arc::new(door);
     let places = Arc::new(Semaphore::new(limits.connections));
     let (closing, _) = watch::channel(false);
     let mut connections = JoinSet::new();
@@ -307,7 +418,16 @@ pub async fn serve(listener: TcpListener, app: Router, tls: Option<TlsAcceptor>,
         while connections.try_join_next().is_some() {}
         match accepted {
             Ok((stream, peer)) => {
-                let app = app.clone().layer(Extension(Peer(peer.ip())));
+                let app = match door.admits(peer.ip()) {
+                    Admitted::Whole => app.clone(),
+                    Admitted::Health => app.clone().layer(Extension(HealthOnly(door.clone()))),
+                    // Closed as it is: nothing of it is read, and nothing is written to it.
+                    Admitted::Nothing => {
+                        door.refused(peer.ip());
+                        continue;
+                    }
+                };
+                let app = app.layer(Extension(Peer(peer.ip())));
                 let task = connection(stream, tls.clone(), app, limits, closing.subscribe());
                 connections.spawn(async move {
                     task.await;
@@ -395,5 +515,31 @@ impl AsyncWrite for Stalling {
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let closed = Pin::new(&mut self.stream).poll_shutdown(cx);
         self.watch(cx, closed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn who_gets_what_with_and_without_a_declared_proxy() {
+        let door = |proxies: &[&str]| Door::new(proxies.iter().map(|a| a.parse().unwrap()).collect(), Arc::new(|_| {}));
+        let gets = |door: &Door, from: &str| door.admits(from.parse().unwrap());
+
+        let open = door(&[]);
+        for from in ["127.0.0.1", "203.0.113.7", "2001:db8::7"] {
+            assert_eq!(gets(&open, from), Admitted::Whole, "{from}");
+        }
+        let behind = door(&["10.0.0.2", "2001:db8::2", "::ffff:10.0.0.3"]);
+        for from in ["10.0.0.2", "::ffff:10.0.0.2", "10.0.0.3", "::ffff:10.0.0.3", "2001:db8::2"] {
+            assert_eq!(gets(&behind, from), Admitted::Whole, "{from}");
+        }
+        for from in ["127.0.0.1", "127.0.0.6", "::1", "::ffff:127.0.0.1"] {
+            assert_eq!(gets(&behind, from), Admitted::Health, "{from}");
+        }
+        for from in ["10.0.0.4", "::ffff:10.0.0.4", "2001:db8::4", "0.0.0.0", "::"] {
+            assert_eq!(gets(&behind, from), Admitted::Nothing, "{from}");
+        }
     }
 }

@@ -243,6 +243,44 @@ fn health_says_whether_the_server_answers() {
     assert!(out.status.code() == Some(1) && said.starts_with("not healthy at 127.0.0.1:"), "{said}");
 }
 
+/// Q50: with addresses in `[reverse_proxy]`, the server is reached through them only. This computer
+/// keeps its health checks, and nothing else.
+#[test]
+fn with_a_declared_proxy_this_computer_gets_its_health_checks_and_nothing_else() {
+    let folder = Folder::new();
+    // A listener on every IPv6 address is reached over IPv4 as `::ffff:127.0.0.1`.
+    for listen in ["127.0.0.1:0", "[::]:0"] {
+        let serving = |addresses: &str| {
+            let config = folder.site(listen);
+            let text = fs::read_to_string(&config).unwrap() + &format!("[reverse_proxy]\naddresses = [{addresses}]\n");
+            fs::write(&config, text).unwrap();
+            let mut server = Server::start(&config);
+            server.address.set_ip("127.0.0.1".parse().unwrap());
+            server
+        };
+        let status = |server: &Server, path: &str| server.get(path).split(' ').nth(1).unwrap().to_owned();
+
+        // The proxy is elsewhere.
+        let server = serving("\"192.0.2.1\", \"2001:db8::1\"");
+        for path in ["/healthz", "/readyz"] {
+            assert_eq!(status(&server, path), "200", "{listen} {path}");
+        }
+        for path in ["/api/v1/server", "/", "/oauth/authorize", "/web/api/me", "/nothing"] {
+            assert_eq!(status(&server, path), "403", "{listen} {path}");
+        }
+        let (_, said) = server.stop();
+        let refused: Vec<&str> = said.lines().filter(|line| line.contains("\"event\":\"connection_refused\"")).collect();
+        // One line for all of them, which says what to do and holds no address.
+        assert_eq!(refused.len(), 1, "{listen}: {said}");
+        assert!(refused[0].contains("reverse_proxy.addresses") && !refused[0].contains("127.0.0"), "{}", refused[0]);
+
+        // The proxy is one of several, on this computer.
+        let server = serving("\"192.0.2.1\", \"127.0.0.1\"");
+        assert_eq!(status(&server, "/api/v1/server"), "200", "{listen}");
+        assert!(!server.stop().1.contains("connection_refused"), "{listen}");
+    }
+}
+
 /// Without its table, no line says that anything else listens; with it, a second port answers
 /// `/metrics` and the server's own does not.
 #[test]

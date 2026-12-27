@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime};
 use khairan_server::api::app;
 use khairan_server::config::{self, Config, SECRET_VARIABLE};
 use khairan_server::data::{Data, maintain_daily};
-use khairan_server::http::{Info, Limits, Line, Log, panic_report, serve, stop_signal};
+use khairan_server::http::{Door, Info, Limits, Line, Log, panic_report, serve, serve_from, stop_signal};
 use khairan_server::metrics::{self, Metrics};
 use khairan_server::oauth;
 use khairan_server::sign_in::{Provider, outbound};
@@ -229,8 +229,10 @@ async fn listen(config: Config, info: Info, data: Data, updated: bool) -> Result
     // retention deletes anything.
     let rules = info.rules.clone();
     data.run(move |store| store.keep_rules(Time::now(), &rules)).await.map_err(|e| format!("cannot keep the policy: {e}"))?;
-    tokio::spawn(maintain_daily(data, config.audit_retention_days, log, metrics));
-    serve(listener, app, config.tls.map(TlsAcceptor::from), limits, stop).await;
+    tokio::spawn(maintain_daily(data, config.audit_retention_days, log.clone(), metrics));
+    // The metrics have a listener of their own, which the proxy has nothing to do with.
+    let door = Door::new(config.proxy_addresses, log);
+    serve_from(door, listener, app, config.tls.map(TlsAcceptor::from), limits, stop).await;
     Ok(())
 }
 
@@ -303,7 +305,10 @@ fn export_audit(config: &Config) -> Result<(), String> {
 }
 
 fn backup(config: &Config, folder: &Path) -> Result<(), String> {
-    operator(config)?.backup(Time::now(), folder).map_err(|e| format!("cannot write the backup: {e}"))?;
+    operator(config)?.backup(Time::now(), folder).map_err(|e| match e.is_disk_full() {
+        true => "cannot write the backup: the disk is full, and nothing was left of it".to_owned(),
+        false => format!("cannot write the backup: {e}"),
+    })?;
     print(format_args!("backup written to {}", folder.display()))
 }
 

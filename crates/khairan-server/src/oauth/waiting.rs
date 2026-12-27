@@ -1,7 +1,7 @@
 //! What a sign-in leaves waiting, all of it in memory and bounded, and the rates by client address.
 //! A restart loses it, which only means signing in again. The time is always the caller's.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::hash::Hash;
 use std::net::{IpAddr, Ipv6Addr};
 use std::time::{Duration, SystemTime};
@@ -14,6 +14,12 @@ const MOST_TRIPS: usize = 8192;
 const TRIPS_OF_ONE: usize = 2048;
 const MOST_CODES: usize = 1024;
 const CODES_OF_ONE: usize = 5;
+/// As long as the app waits for the browser to come back.
+pub(super) const CONSENT_LASTS: Duration = Duration::from_secs(5 * 60);
+/// How long the browser that pressed is given the same answer again: the time of a double click.
+const PRESSED_AGAIN: Duration = Duration::from_secs(2);
+const MOST_CONSENTS: usize = 1024;
+const CONSENTS_OF_ONE: usize = 5;
 const MOST_RATED: usize = 10_000;
 
 /// Whether something made at `since` is still good. A clock that went back says no.
@@ -172,6 +178,89 @@ impl<G, D: Copy> Codes<G, D> {
     }
 }
 
+struct Consent<T> {
+    owner: String,
+    since: SystemTime,
+    number: u64,
+    what: T,
+}
+
+/// The sign-ins that wait for the person's press, by the SHA-256 of the value their form holds.
+pub(super) struct Consents<T> {
+    waiting: HashMap<[u8; 32], Consent<T>>,
+    arrived: u64,
+}
+
+impl<T> Default for Consents<T> {
+    fn default() -> Self {
+        Self { waiting: HashMap::new(), arrived: 0 }
+    }
+}
+
+impl<T> Consents<T> {
+    /// When there is no room, the oldest of this person goes if they have their share already,
+    /// otherwise the oldest of all.
+    pub(super) fn keep(&mut self, hash: [u8; 32], owner: String, now: SystemTime, what: T) {
+        self.waiting.retain(|_, c| fresh(c.since, now, CONSENT_LASTS));
+        let theirs = self.waiting.values().filter(|c| c.owner == owner).count();
+        let full = theirs >= CONSENTS_OF_ONE;
+        if full || self.waiting.len() >= MOST_CONSENTS {
+            let among = self.waiting.iter().filter(|(_, c)| !full || c.owner == owner);
+            if let Some(oldest) = among.min_by_key(|(_, c)| c.number).map(|(hash, _)| *hash) {
+                self.waiting.remove(&oldest);
+            }
+        }
+        self.arrived += 1;
+        self.waiting.insert(hash, Consent { owner, since: now, number: self.arrived, what });
+    }
+
+    /// What waits under this value, if it is still good.
+    pub(super) fn show(&self, hash: &[u8; 32], now: SystemTime) -> Option<&T> {
+        self.waiting.get(hash).filter(|c| fresh(c.since, now, CONSENT_LASTS)).map(|c| &c.what)
+    }
+
+    /// Takes what waits under this value, if it is still good and `may` says it is the caller's.
+    /// Refused, it stays for whoever it belongs to.
+    pub(super) fn take(&mut self, hash: &[u8; 32], now: SystemTime, may: impl FnOnce(&T) -> bool) -> Option<T> {
+        if !self.show(hash, now).is_some_and(may) {
+            return None;
+        }
+        self.waiting.remove(hash).map(|c| c.what)
+    }
+}
+
+struct Answer<K> {
+    press: K,
+    since: SystemTime,
+    location: String,
+}
+
+/// Where the last presses sent their browsers. A double click sends the form twice, and Firefox then
+/// drops the first answer for the second.
+pub(super) struct Answers<K> {
+    last: VecDeque<Answer<K>>,
+}
+
+impl<K> Default for Answers<K> {
+    fn default() -> Self {
+        Self { last: VecDeque::new() }
+    }
+}
+
+impl<K: PartialEq> Answers<K> {
+    pub(super) fn keep(&mut self, press: K, now: SystemTime, location: String) {
+        self.last.retain(|a| fresh(a.since, now, PRESSED_AGAIN));
+        if self.last.len() >= MOST_CONSENTS {
+            self.last.pop_front();
+        }
+        self.last.push_back(Answer { press, since: now, location });
+    }
+
+    pub(super) fn again(&self, press: &K, now: SystemTime) -> Option<&str> {
+        self.last.iter().find(|a| a.press == *press && fresh(a.since, now, PRESSED_AGAIN)).map(|a| a.location.as_str())
+    }
+}
+
 /// At most so many of something in a window of time, for each client address or other key.
 pub(crate) struct Rate<K = IpAddr> {
     most: u32,
@@ -225,7 +314,7 @@ impl<K: Copy + Eq + Hash> Rate<K> {
 }
 
 /// Whether this address is one of the declared proxies.
-pub(super) fn declared(address: IpAddr, proxies: &[IpAddr]) -> bool {
+pub(crate) fn declared(address: IpAddr, proxies: &[IpAddr]) -> bool {
     let address = address.to_canonical();
     proxies.iter().any(|proxy| proxy.to_canonical() == address)
 }
@@ -342,6 +431,44 @@ mod tests {
         }
         assert_eq!(codes.len(), 1 + CODES_OF_ONE);
         assert!(matches!(codes.present(&[200; 32], at(0)), Presented::Fresh(0)));
+    }
+
+    #[test]
+    fn a_consent_waits_five_minutes_and_is_taken_once_by_who_may() {
+        let mut consents = Consents::default();
+        consents.keep([1; 32], "lea".into(), at(0), 'x');
+        assert_eq!(consents.take(&[1; 32], at(1), |_| false), None, "refused, and still there");
+        assert_eq!(consents.show(&[1; 32], at(299)), Some(&'x'));
+        assert_eq!(consents.take(&[1; 32], at(299), |_| true), Some('x'));
+        assert_eq!(consents.take(&[1; 32], at(299), |_| true), None);
+        consents.keep([2; 32], "lea".into(), at(0), 'y');
+        assert_eq!(consents.take(&[2; 32], at(300), |_| true), None);
+    }
+
+    #[test]
+    fn one_person_cannot_push_out_the_consents_of_the_others() {
+        let mut consents = Consents::default();
+        consents.keep([200; 32], "lea".into(), at(0), 0);
+        for n in 0..100 {
+            consents.keep([n; 32], "max".into(), at(0), 1);
+        }
+        assert_eq!(consents.waiting.len(), 1 + CONSENTS_OF_ONE);
+        assert_eq!(consents.take(&[200; 32], at(0), |_| true), Some(0));
+    }
+
+    #[test]
+    fn the_same_press_has_the_same_answer_for_two_seconds() {
+        let mut answers = Answers::default();
+        answers.keep((1, true), at(0), "a".into());
+        assert_eq!(answers.again(&(1, true), at(1)), Some("a"));
+        assert_eq!((answers.again(&(1, false), at(1)), answers.again(&(2, true), at(1))), (None, None));
+        assert_eq!(answers.again(&(1, true), at(2)), None);
+        for n in 0..2 * MOST_CONSENTS {
+            answers.keep((n, true), at(5), "b".into());
+        }
+        assert_eq!(answers.last.len(), MOST_CONSENTS);
+        answers.keep((1, true), at(8), "c".into());
+        assert_eq!(answers.last.len(), 1, "nothing is kept past its time");
     }
 
     #[test]

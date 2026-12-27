@@ -179,6 +179,8 @@ function said(event: LogEvent): string {
       return t('L’application de {by} a reçu une réunion.', vars);
     case 'everything_exported':
       return t('{by} a exporté tout ce qui était partagé sur le serveur.', vars);
+    case 'backup_made':
+      return t('{by} a fait une sauvegarde de tout ce que le serveur garde.', vars);
     case 'events_deleted':
       return t('Les événements jusqu’au numéro {number} ont été effacés, leur durée de conservation passée.', { number: event.deleted_up_to ?? '' });
     case 'restored':
