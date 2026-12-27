@@ -67,6 +67,17 @@ impl Key {
         Ok(mac)
     }
 
+    /// What is kept of the sign-in of somebody whose name was erased: enough to know them again.
+    pub(crate) fn former_member(&self, issuer: &str, subject: &str) -> Result<String, Error> {
+        let Ok(mut mac) = Hmac::<Sha256>::new_from_slice(&self.0) else { return Err(Error::MissingKey) };
+        mac.update(b"khairan-former-member");
+        // The issuer's length first: where it ends is not ambiguous.
+        mac.update(&(issuer.len() as u64).to_le_bytes());
+        mac.update(issuer.as_bytes());
+        mac.update(subject.as_bytes());
+        Ok(hex(&mac.finalize().into_bytes()))
+    }
+
     fn refresh_token(&self, device: Id) -> Result<String, Error> {
         let (device, secret) = (device.to_string(), hex(&random::<32>()?));
         let signature = hex(&self.mac(&device, &secret)?.finalize().into_bytes());
@@ -396,12 +407,11 @@ fn standing(db: &Connection, server_id: Id, device: Id, hash: &[u8; 32], now: Ti
 impl Tx<'_> {
     /// Makes or updates the person who signed in. Run inside a change.
     pub(crate) fn person_signed_in(&self, who: &SignIn<'_>, interface: Interface) -> Result<Id, Error> {
-        let known: Option<(Id, Option<Time>)> = self
-            .db
-            .query_row("SELECT id, closed_at FROM person WHERE issuer = ?1 AND subject = ?2", [who.issuer, who.subject], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })
-            .optional()?;
+        // Somebody whose name was erased has no issuer, and a digest for subject.
+        let sql = "SELECT id, closed_at FROM person WHERE (issuer = ?1 AND subject = ?2) OR (issuer = '' AND subject = ?3)";
+        let digest = self.store.key.former_member(who.issuer, who.subject)?;
+        let known: Option<(Id, Option<Time>)> =
+            self.db.query_row(sql, [who.issuer, who.subject, &digest], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
         let (name, email) = (one_line(who.name), who.email.map(one_line));
         let person = match known {
             Some((_, Some(_))) => return Err(Error::AccountClosed),

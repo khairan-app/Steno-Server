@@ -13,7 +13,7 @@ fn every_member_sees_who_is_in_the_project_and_who_let_them_in() {
         let members = o.store.transaction(at(2), |tx| tx.authorize(&who, o.project, Right::Read)?.members()).unwrap();
         let listed: Vec<_> = members
             .iter()
-            .map(|m| (m.name.as_str(), m.role, m.own.as_ref().unwrap().granted_by.name.as_str(), m.by_administrator))
+            .map(|m| (m.name.as_deref().unwrap(), m.role, m.own.as_ref().unwrap().granted_by.name.as_deref().unwrap(), m.by_administrator))
             .collect();
         assert_eq!(
             listed,
@@ -78,8 +78,8 @@ fn the_history_of_members_is_for_owners_and_administrators_newest_first_a_page_a
     assert_eq!(first.events.len(), 50);
     let newest = &first.events[0];
     assert_eq!((newest.action.as_str(), newest.role.as_deref(), newest.by_administrator), ("role_changed", Some("contributor"), false));
-    assert_eq!(newest.by.as_ref().unwrap().name, "ada");
-    assert_eq!(newest.person.as_ref().unwrap().name, "bob");
+    assert_eq!(newest.by.as_ref().unwrap().name.as_deref(), Some("ada"));
+    assert_eq!(newest.person.as_ref().unwrap().name.as_deref(), Some("bob"));
     assert!(first.events.windows(2).all(|two| two[0].seq > two[1].seq));
     let rest = page(first.next);
     assert_eq!((rest.events.len(), rest.next), (13, None));
@@ -152,7 +152,7 @@ fn an_administrator_sees_people_and_projects_with_counts_and_no_title() {
             Ok((admin.people()?, admin.projects()?))
         })
         .unwrap();
-    assert_eq!(people.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["ada", "bob", "cleo", "dan", "zoe"]);
+    assert_eq!(people.iter().map(|p| p.name.as_deref().unwrap()).collect::<Vec<_>>(), ["ada", "bob", "cleo", "dan", "zoe"]);
     assert_eq!(people.iter().filter(|p| p.administrator).count(), 1);
     assert_eq!(projects.len(), 1);
     let project = &projects[0];

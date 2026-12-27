@@ -55,7 +55,7 @@ fn the_first_administrator_is_one_who_signed_in() {
     let (bob, _) = sign_in(&store, "bob");
     assert!(matches!(operator.bootstrap_administrator(at(1), Id::random().unwrap()), Err(Error::NotFound)));
     let named = operator.bootstrap_administrator(at(1), ada).unwrap();
-    assert_eq!((named.id, named.name.as_str(), named.administrator), (ada, "ada", true));
+    assert_eq!((named.id, named.name.as_deref().unwrap(), named.administrator), (ada, "ada", true));
     assert!(matches!(operator.bootstrap_administrator(at(1), bob), Err(Error::Conflict)));
 
     let people = operator.people().unwrap();

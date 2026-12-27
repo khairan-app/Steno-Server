@@ -443,12 +443,13 @@ impl Administration<'_> {
     pub fn reopen_account(&self, person: Id) -> Result<(), Error> {
         self.tx.change(|| {
             let db = &self.tx.db;
-            let closed: Option<bool> =
-                db.query_row("SELECT closed_at IS NOT NULL FROM person WHERE id = ?1", [person], |r| r.get(0)).optional()?;
-            match closed {
+            let sql = "SELECT closed_at IS NOT NULL, erased_at IS NOT NULL FROM person WHERE id = ?1";
+            let found: Option<(bool, bool)> = db.query_row(sql, [person], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+            match found {
                 None => Err(Error::NotFound),
-                Some(false) => Ok(()),
-                Some(true) => {
+                Some((false, _)) => Ok(()),
+                Some((true, true)) => Err(Error::Erased),
+                Some((true, false)) => {
                     db.execute("UPDATE person SET closed_at = NULL, server_role = 'member' WHERE id = ?1", [person])?;
                     let devices = db
                         .prepare("SELECT id FROM device WHERE person_id = ?1 AND revoked_at IS NULL")?
@@ -521,8 +522,8 @@ mod tests {
     /// `journal.rs` names projects for [`crate::Store::own_piece`] too, which removes what is due first.
     #[test]
     fn the_roles_are_read_only_where_the_past_ones_are_gone() {
-        const LOOKED_AT: [&str; 8] =
-            ["access.rs", "backup.rs", "export.rs", "journal.rs", "lifecycle.rs", "meetings.rs", "members.rs", "rights.rs"];
+        const LOOKED_AT: [&str; 9] =
+            ["access.rs", "backup.rs", "erasure.rs", "export.rs", "journal.rs", "lifecycle.rs", "meetings.rs", "members.rs", "rights.rs"];
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         for file in std::fs::read_dir(src).unwrap() {
             let file = file.unwrap().path();

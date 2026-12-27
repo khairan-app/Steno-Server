@@ -756,6 +756,28 @@ async fn the_manifest_changes_with_the_team_settings_and_a_computer_that_was_up_
     }
 }
 
+/// The name of somebody who left was erased (#87), then what they shared withdrawn.
+#[tokio::test]
+async fn the_manifest_says_no_name_once_it_is_erased_and_drops_what_is_withdrawn() {
+    let world = World::new().await;
+    world.subscribe(&world.cleo).await;
+    let (bob, zoe) = (world.bob.actor, world.zoe.actor);
+    world
+        .data
+        .run(move |store| {
+            store.transaction(Time::now(), |tx| tx.administrator(&zoe)?.close_account(bob.person))?;
+            store.erase_person(Time::now(), &zoe, bob.person)
+        })
+        .await
+        .unwrap();
+
+    let meeting = world.sync("cleo").await["projects"][0]["meetings"][0].clone();
+    assert_eq!((&meeting["shared_by"], meeting["sharer_left"].as_bool()), (&Value::Null, Some(true)), "{meeting}");
+
+    world.data.run(move |store| store.withdraw_shared(Time::now(), &zoe, bob.person)).await.unwrap();
+    assert_eq!(world.sync("cleo").await["projects"][0]["meetings"], json!([]));
+}
+
 /// A project that grows after people subscribed can take a manifest past what the app accepts:
 /// then there is no manifest at all, since a partial one would make the app delete.
 #[tokio::test]

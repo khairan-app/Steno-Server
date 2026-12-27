@@ -6,6 +6,7 @@ mod audit;
 mod backup;
 mod db;
 mod directory;
+mod erasure;
 mod error;
 mod export;
 mod files;
@@ -42,6 +43,7 @@ pub use access::{Access, PersonAccess, Reason};
 pub use audit::{DEFAULT_RETENTION, Export, Interface, Kind, Verification};
 pub use backup::{Damage, check_backup, restore};
 pub use directory::{DIRECTORY_WORD_LASTS, Due, Held, Word};
+pub use erasure::SharedCount;
 pub use error::Error;
 pub use export::{Exported, ServedBy};
 pub use groups::{AdminGroup, GroupRole};
@@ -205,6 +207,15 @@ impl Store {
         let tx = Tx { db: inner, store: self, now, failed: Cell::new(false), files: RefCell::default() };
         let result = tx.end_roles();
         tx.end(result).0
+    }
+
+    /// Empties the log beside the database into it, so that nothing erased stays there. `false`
+    /// when somebody was reading it.
+    pub fn truncate_log(&self) -> Result<bool, Error> {
+        let _turn = self.queue.wait();
+        let db = self.db.lock().unwrap_or_else(PoisonError::into_inner);
+        let busy: bool = db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
+        Ok(!busy)
     }
 }
 

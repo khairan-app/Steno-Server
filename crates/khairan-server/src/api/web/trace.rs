@@ -10,7 +10,7 @@ use axum::extract::{Extension, Path, RawQuery, State};
 use axum::http::{HeaderMap, header};
 use axum::response::IntoResponse;
 use futures_util::stream;
-use khairan_server_store::{Actor, Error, Id, OwnExport, SharedByMe, SharedCursor, Time};
+use khairan_server_store::{Actor, Error, Id, LogEvent, OwnExport, SharedByMe, SharedCursor, Time};
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
@@ -119,10 +119,20 @@ async fn piece(mut download: Download) -> Result<Option<(Bytes, Download)>, Erro
     let now = download.web.now();
     let (events, export) = download.web.data.run(move |store| Ok((store.own_piece(now, &mut export)?, export))).await?;
     download.export = export;
-    Ok(events.map(|events| {
+    Ok(events.map(|mut events| {
+        events.iter_mut().for_each(write_erased);
         let lines: String = events.iter().map(|e| format!("{}\n", event(e, false))).collect();
         (Bytes::from(lines), download)
     }))
+}
+
+/// A file is read without the pages to choose the words for somebody whose name was erased: they
+/// are written, in English like the rest of it.
+fn write_erased(event: &mut LogEvent) {
+    let shared_by = event.meeting.as_mut().and_then(|meeting| meeting.shared_by.as_mut());
+    for named in [event.by.as_mut(), event.person.as_mut(), shared_by].into_iter().flatten() {
+        named.name.get_or_insert_with(|| "former member".to_owned());
+    }
 }
 
 /// One's own part as JSON lines, what the pages show of each event, sent piece by piece: an error

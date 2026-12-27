@@ -785,6 +785,61 @@ async fn an_administrator_opens_a_closed_account_again() {
     assert_eq!(bob.get("/web/api/me").await.status, 200);
 }
 
+#[tokio::test]
+async fn an_administrator_erases_the_name_of_somebody_who_left_and_withdraws_what_they_shared() {
+    let world = world().await;
+    let (ada, bob, cleo, dan, zoe, project) = people(&world).await;
+    assert_eq!(ada.give(&project, &bob, "contributor").await.status, 204);
+    world.shared(&bob, &project).await;
+    let of = |what: &str| format!("/web/api/admin/people/{}/{what}", bob.id);
+
+    // An open account is neither erased nor emptied.
+    for what in ["erase", "withdraw"] {
+        assert_eq!(code(&zoe.post(&of(what), json!({})).await), (409, "account_open".to_owned()), "{what}");
+    }
+    assert_eq!(code(&zoe.get(&of("shared")).await), (409, "account_open".to_owned()));
+    assert_eq!(zoe.post(&of("close"), json!({})).await.status, 204);
+    for who in [&ada, &cleo, &dan] {
+        for what in ["erase", "withdraw"] {
+            assert_eq!(code(&who.post(&of(what), json!({})).await), (403, "forbidden".to_owned()), "{what}");
+        }
+        assert_eq!(code(&who.get(&of("shared")).await), (403, "forbidden".to_owned()));
+    }
+    for what in ["erase", "withdraw"] {
+        let bare = world.send("POST", &of(what), &[("Cookie", &zoe.cookie), ("Origin", ORIGIN)], "").await;
+        assert_eq!(code(&bare), (403, "csrf_refused".to_owned()), "{what}");
+    }
+
+    assert_eq!(zoe.get(&of("shared")).await.json(), json!({ "meetings": 1, "projects": 1 }));
+    for _ in 0..2 {
+        assert_eq!(zoe.post(&of("erase"), json!({})).await.status, 204);
+    }
+    assert_eq!(logged(&world, "person_erased").await, 1);
+    assert_eq!(code(&zoe.post(&of("reopen"), json!({})).await), (409, "erased".to_owned()));
+    let listed = zoe.get("/web/api/admin/people").await.json();
+    let of_bob = listed["people"].as_array().unwrap().iter().find(|p| p["id"] == bob.id.as_str()).unwrap().clone();
+    assert_eq!((&of_bob["name"], &of_bob["email"], of_bob["closed"].as_bool()), (&Value::Null, &Value::Null, Some(true)));
+    let history = ada.get(&format!("/web/api/projects/{project}/history")).await;
+    let log = zoe.get("/web/api/admin/log").await;
+    for answer in [&history, &log] {
+        assert_eq!(answer.status, 200);
+        assert!(!answer.body.contains("Bob") && answer.body.contains("\"name\":null"), "{}", answer.body);
+    }
+
+    // A file they download says the words itself.
+    let mine = ada.get("/web/api/me/log/export").await;
+    assert_eq!(mine.status, 200, "{}", mine.body);
+    assert!(!mine.body.contains("Bob") && mine.body.contains("\"name\":\"former member\""), "{}", mine.body);
+
+    assert_eq!(zoe.post(&of("withdraw"), json!({})).await.json(), json!({ "meetings": 1 }));
+    assert_eq!(zoe.get(&of("shared")).await.json(), json!({ "meetings": 0, "projects": 0 }));
+    // The same person at the provider is still turned away, and is no new person.
+    world.who("s-bob", "Robert", &["staff"]);
+    let back = world.web_trip("/", &[]).await;
+    assert!(back.set_cookie(SESSION).is_none(), "{}", back.body);
+    assert_eq!(zoe.get("/web/api/admin/people").await.json()["people"].as_array().unwrap().len(), 5);
+}
+
 /// The app that has not asked since the closing was never told of it: its tokens stay dead.
 #[tokio::test]
 async fn a_reopened_account_gets_no_device_back() {
@@ -1500,7 +1555,7 @@ async fn a_sign_in_of_the_app_follows_the_chosen_groups() {
             .data
             .run(move |store| {
                 store.transaction(now, |tx| {
-                    let names: Vec<String> = tx.my_groups(&me)?.into_iter().map(|g| g.name).collect();
+                    let names: Vec<String> = tx.my_groups(&me)?.into_iter().map(|g| g.name.unwrap()).collect();
                     let mine = tx.member_projects(&me)?.iter().map(|p| p.info().map(|i| i.role)).collect::<Result<Vec<_>, _>>()?;
                     Ok((names, mine))
                 })

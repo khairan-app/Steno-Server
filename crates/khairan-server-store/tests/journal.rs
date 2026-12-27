@@ -85,16 +85,16 @@ fn an_event_names_who_and_what_as_they_are_called_now_and_no_title() {
     let entry = orbis.share(&orbis.bob, Id::random().unwrap(), 1, "made-up minutes").unwrap().id;
     orbis.read(&orbis.cleo, entry).unwrap();
     let read = &admin_log(&orbis, None, None, of(Kind::Reading)).events[0];
-    assert_eq!(read.by.as_ref().unwrap().name, "cleo");
-    assert_eq!(read.project.as_ref().unwrap().name, "Tamarin API");
+    assert_eq!(read.by.as_ref().unwrap().name.as_deref(), Some("cleo"));
+    assert_eq!(read.project.as_ref().unwrap().name.as_deref(), Some("Tamarin API"));
     let meeting = read.meeting.as_ref().unwrap();
-    assert_eq!((meeting.id, meeting.shared_by.as_ref().unwrap().name.as_str()), (entry, "bob"));
+    assert_eq!((meeting.id, meeting.shared_by.as_ref().unwrap().name.as_deref().unwrap()), (entry, "bob"));
 
     // Gone: the ids are still said, without a name, and the meeting's sharer is still known.
     orbis.store.transaction(at(9), |tx| tx.authorize(&orbis.ada, orbis.project, Right::Manage)?.delete()).unwrap();
     let read = &admin_log(&orbis, None, None, of(Kind::Reading)).events[0];
-    assert_eq!(read.project.as_ref().map(|p| (p.id, p.name.as_str())), Some((orbis.project, "")));
-    assert_eq!(read.meeting.as_ref().unwrap().shared_by.as_ref().unwrap().name, "bob");
+    assert_eq!(read.project.as_ref().map(|p| (p.id, p.name.as_deref().unwrap())), Some((orbis.project, "")));
+    assert_eq!(read.meeting.as_ref().unwrap().shared_by.as_ref().unwrap().name.as_deref(), Some("bob"));
     // And the project is still read about.
     assert!(!admin_log(&orbis, Some(orbis.project), None, Wanted::default()).events.is_empty());
 }

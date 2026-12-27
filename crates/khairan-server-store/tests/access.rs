@@ -98,7 +98,7 @@ fn each_reason_says_who_gave_it_when_until_when_and_through_what() {
     let [own, group] = reasons.as_slice() else { panic!("{}", reasons.len()) };
     assert!(own.group.is_none() && own.role == Role::Contributor);
     assert_eq!((own.granted_by.id, own.granted_at, own.ends_at, own.by_administrator), (o.bob.person, at(5), Some(at(100)), false));
-    assert_eq!(group.group.as_ref().map(|g| (g.id, g.name.as_str())), Some((w.engineers, "Engineers")));
+    assert_eq!(group.group.as_ref().map(|g| (g.id, g.name.as_deref().unwrap())), Some((w.engineers, "Engineers")));
     assert_eq!((group.role, group.granted_by.id, group.ends_at), (Role::Owner, o.bob.person, None));
 
     let dan = o.store.transaction(at(50), |tx| tx.administrator(&o.zoe)?.why(w.second, o.dan.person)).unwrap();

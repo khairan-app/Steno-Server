@@ -20,7 +20,7 @@ const FOUND: usize = 20;
 
 /// One page of a project's history.
 const HISTORY: &str = concat!(
-    "SELECT e.seq, e.at, e.action, a.id, a.name, p.id, p.name, e.role, e.as_administrator, e.group_id, d.name, e.source, e.ends_at
+    "SELECT e.seq, e.at, e.action, a.id, iif(a.erased_at IS NULL, a.name, NULL), p.id, iif(p.erased_at IS NULL, p.name, NULL), e.role, e.as_administrator, e.group_id, d.name, e.source, e.ends_at
      FROM audit_event e LEFT JOIN person a ON a.id = e.actor LEFT JOIN person p ON p.id = e.person
      LEFT JOIN directory_group d ON d.id = e.group_id
      WHERE e.project = ?1 AND e.seq < ?2 AND e.action IN ",
@@ -28,11 +28,12 @@ const HISTORY: &str = concat!(
     " ORDER BY e.seq DESC LIMIT ?3"
 );
 
-/// A person, by id and name.
+/// A person, a project or a group, by id and name. A person's name is `None` once erased: what
+/// shows it chooses the words.
 #[derive(Clone)]
 pub struct Named {
     pub id: Id,
-    pub name: String,
+    pub name: Option<String>,
 }
 
 /// Names stay out: what is printed may end up in a log.
@@ -45,7 +46,8 @@ impl std::fmt::Debug for Named {
 /// One member of a project.
 pub struct Member {
     pub id: Id,
-    pub name: String,
+    /// `None` once erased.
+    pub name: Option<String>,
     /// The highest of their own and of their groups'.
     pub role: Role,
     /// Their account is closed: they cannot sign in any more.
@@ -103,7 +105,8 @@ pub struct History {
 /// A person, as an administrator lists them.
 pub struct AdminPerson {
     pub id: Id,
-    pub name: String,
+    /// `None` once erased.
+    pub name: Option<String>,
     pub email: Option<String>,
     pub administrator: bool,
     pub closed: bool,
@@ -148,7 +151,13 @@ impl std::fmt::Debug for AdminProject {
 
 fn named(row: &Row<'_>, id: usize) -> rusqlite::Result<Option<Named>> {
     let Some(person) = row.get::<_, Option<Id>>(id)? else { return Ok(None) };
-    Ok(Some(Named { id: person, name: row.get::<_, Option<String>>(id + 1)?.unwrap_or_default() }))
+    Ok(Some(Named { id: person, name: Some(row.get::<_, Option<String>>(id + 1)?.unwrap_or_default()) }))
+}
+
+/// As [`named`], for a person: theirs is never gone, and no name says it was erased.
+fn person_named(row: &Row<'_>, id: usize) -> rusqlite::Result<Option<Named>> {
+    let Some(person) = row.get::<_, Option<Id>>(id)? else { return Ok(None) };
+    Ok(Some(Named { id: person, name: row.get(id + 1)? }))
 }
 
 impl Tx<'_> {
@@ -172,8 +181,8 @@ impl Tx<'_> {
             let (person, group, by_administrator) = row?;
             through.entry(person).or_default().push((group, by_administrator));
         }
-        let sql = "SELECT p.id, p.name, r.rank, p.closed_at IS NOT NULL,
-                          g.role, b.id, b.name, g.granted_at, g.by_administrator, g.ends_at
+        let sql = "SELECT p.id, iif(p.erased_at IS NULL, p.name, NULL), r.rank, p.closed_at IS NOT NULL,
+                          g.role, b.id, iif(b.erased_at IS NULL, b.name, NULL), g.granted_at, g.by_administrator, g.ends_at
                    FROM (SELECT person_id, project_id, max(rank) AS rank FROM project_role WHERE project_id = ?1 GROUP BY person_id) r
                    JOIN person p ON p.id = r.person_id
                    LEFT JOIN project_grant g ON g.project_id = r.project_id AND g.person_id = r.person_id
@@ -214,8 +223,8 @@ impl Tx<'_> {
                     seq: r.get(0)?,
                     at: r.get(1)?,
                     action: r.get(2)?,
-                    by: named(r, 3)?,
-                    person: named(r, 5)?,
+                    by: person_named(r, 3)?,
+                    person: person_named(r, 5)?,
                     role: r.get(7)?,
                     by_administrator: r.get(8)?,
                     group: named(r, 9)?,
@@ -321,11 +330,11 @@ impl Administration<'_> {
         self.tx.db.query_row(sql, [project], |r| Ok((r.get(0)?, r.get(1)?))).optional()?.ok_or(Error::NotFound)
     }
 
-    /// Everybody who ever signed in.
+    /// Everybody who ever signed in, those without a name any more last.
     pub fn people(&self) -> Result<Vec<AdminPerson>, Error> {
-        let sql = "SELECT p.id, p.name, p.email, p.server_role <> 'member', p.closed_at IS NOT NULL,
+        let sql = "SELECT p.id, iif(p.erased_at IS NULL, p.name, NULL), p.email, p.server_role <> 'member', p.closed_at IS NOT NULL,
                      (SELECT count(DISTINCT r.project_id) FROM project_role r WHERE r.person_id = p.id)
-                   FROM person p ORDER BY p.name, p.id";
+                   FROM person p ORDER BY p.erased_at IS NOT NULL, p.name, p.id";
         let mut statement = self.tx.db.prepare(sql)?;
         let people = statement.query_map([], |r| {
             let (id, name, email) = (r.get(0)?, r.get(1)?, r.get(2)?);

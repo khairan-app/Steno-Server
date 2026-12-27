@@ -269,9 +269,14 @@ fn list_people(config: &Config) -> Result<(), String> {
             (true, true) => "administrator (by group)",
         };
         let account = if person.closed { "closed" } else { "open" };
-        print(format_args!("{}  {role}  {account}  {}  {}", person.id, shown(&person.name), address(&person)))?;
+        print(format_args!("{}  {role}  {account}  {}  {}", person.id, shown(name_of(&person)), address(&person)))?;
     }
     Ok(())
+}
+
+/// The command line is English: what the pages call « ancien membre ».
+fn name_of(person: &Person) -> &str {
+    person.name.as_deref().unwrap_or("former member")
 }
 
 fn bootstrap(config: &Config, person: Id) -> Result<(), String> {
@@ -280,7 +285,7 @@ fn bootstrap(config: &Config, person: Id) -> Result<(), String> {
         khairan_server_store::Error::NotFound => "nobody with this id has signed in, or the account is closed".to_owned(),
         e => format!("cannot name the administrator: {e}"),
     })?;
-    print(format_args!("{} ({}) is now an administrator", shown(&named.name), address(&named)))
+    print(format_args!("{} ({}) is now an administrator", shown(name_of(&named)), address(&named)))
 }
 
 fn verify_audit(config: &Config) -> Result<(), String> {
@@ -308,7 +313,7 @@ fn restore_from(config: &Config, folder: &Path) -> Result<(), String> {
         "restored the backup of {made}. Every computer is signed out.\n\
          This is the server as it was then: people removed from a project since then can read it again, accounts closed \
          since then are open again, and meetings withdrawn since then are back, as are meetings removed and projects \
-         deleted since then. Ask the owners of the projects to look at their members and their meetings.\n\
+         deleted since then. Names erased since then are back. Ask the owners of the projects to look at their members and their meetings.\n\
          Meetings shared since then are not here: the apps delete the copies they fetched of them."
     ))
 }

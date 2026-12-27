@@ -21,7 +21,7 @@ fn of(orbis: &Orbis, who: &Actor, entry: Id) -> Result<Log, Error> {
 
 fn shared(orbis: &Orbis, who: &Actor) -> Vec<(Id, String)> {
     let page = orbis.store.transaction(at(10), |tx| tx.shared_by_me(who, None)).unwrap();
-    page.meetings.into_iter().map(|meeting| (meeting.id, meeting.project.name)).collect()
+    page.meetings.into_iter().map(|meeting| (meeting.id, meeting.project.name.unwrap())).collect()
 }
 
 fn downloaded(orbis: &Orbis, who: &Actor) -> Vec<LogEvent> {
@@ -67,9 +67,9 @@ fn the_log_of_oneself_holds_what_one_did_and_what_is_about_one() {
     assert!(actions(&cleo).contains(&"role_granted"), "{:?}", actions(&cleo));
     assert!(!actions(&cleo).contains(&"meeting_shared"));
     let asked = &cleo.events[0];
-    assert_eq!(asked.by.as_ref().unwrap().name, "zoe");
+    assert_eq!(asked.by.as_ref().unwrap().name.as_deref(), Some("zoe"));
     let given = cleo.events.iter().find(|e| e.action == "role_granted").unwrap();
-    assert_eq!(given.by.as_ref().unwrap().name, "ada");
+    assert_eq!(given.by.as_ref().unwrap().name.as_deref(), Some("ada"));
     // Reading it says nothing to the log.
     let before = events(&orbis.store).len();
     own(&orbis, &orbis.cleo);
@@ -131,7 +131,7 @@ fn a_project_and_a_group_one_left_are_not_named() {
             })
             .unwrap();
         for event in own(&orbis, &orbis.bob).events.iter().filter_map(|e| e.project.as_ref()) {
-            assert_eq!(event.name, "Renamed after they left");
+            assert_eq!(event.name.as_deref(), Some("Renamed after they left"));
         }
 
         // Bob leaves, by name or with the group that gave them the role.
@@ -152,13 +152,13 @@ fn a_project_and_a_group_one_left_are_not_named() {
         for events in [&log.events, &file, &about.events] {
             assert!(events.iter().any(|e| e.project.is_some()));
             for event in events {
-                assert_eq!(event.project.as_ref().map_or("", |p| p.name.as_str()), "", "{event:?}");
-                assert_eq!(event.group.as_ref().map_or("", |g| g.name.as_str()), "", "{event:?}");
+                assert_eq!(event.project.as_ref().map_or("", |p| p.name.as_deref().unwrap_or_default()), "", "{event:?}");
+                assert_eq!(event.group.as_ref().map_or("", |g| g.name.as_deref().unwrap_or_default()), "", "{event:?}");
             }
         }
         assert_eq!(shared(&orbis, &orbis.bob), [(entry, String::new())]);
         // The people are still named.
-        assert_eq!(about.events.last().unwrap().by.as_ref().unwrap().name, "bob");
+        assert_eq!(about.events.last().unwrap().by.as_ref().unwrap().name.as_deref(), Some("bob"));
     }
 }
 
@@ -176,7 +176,7 @@ fn a_role_that_ends_during_a_download_names_its_project_no_more() {
         orbis.read(&orbis.cleo, entry).unwrap();
     }
     let mut export = orbis.store.transaction(at(10), |tx| tx.own_export(&orbis.cleo)).unwrap();
-    let named = |events: Vec<LogEvent>| events.iter().filter_map(|e| e.project.as_ref()).any(|p| !p.name.is_empty());
+    let named = |events: Vec<LogEvent>| events.iter().filter_map(|e| e.project.as_ref()).any(|p| p.name.as_deref() != Some(""));
     assert!(named(orbis.store.own_piece(at(20), &mut export).unwrap().unwrap()));
     assert!(!named(orbis.store.own_piece(at(200), &mut export).unwrap().unwrap()));
 }
@@ -195,7 +195,7 @@ fn only_who_shared_a_meeting_is_told_who_received_it() {
     orbis.read(&orbis.cleo, entry).unwrap();
     let told = of(&orbis, &orbis.bob, entry).unwrap();
     assert_eq!(actions(&told), ["file_fetched", "meeting_shared"]);
-    assert_eq!(told.events[0].by.as_ref().unwrap().name, "cleo");
+    assert_eq!(told.events[0].by.as_ref().unwrap().name.as_deref(), Some("cleo"));
 
     // The project's owner, a reader, the administrator and nobody get what a made-up id gets.
     let unknown = Id::random().unwrap();

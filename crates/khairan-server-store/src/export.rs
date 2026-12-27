@@ -219,7 +219,7 @@ impl Export<'_> {
             "SELECT d.id, d.name FROM group_grant g JOIN group_member m ON m.group_id = g.group_id
              JOIN directory_group d ON d.id = g.group_id WHERE g.project_id = ?1 AND m.person_id = ?2 ORDER BY d.name, d.id",
         )?;
-        let sql = "SELECT p.id, p.name, p.email, p.closed_at IS NOT NULL, r.rank, g.role, g.ends_at
+        let sql = "SELECT p.id, iif(p.erased_at IS NULL, p.name, NULL), p.email, p.closed_at IS NOT NULL, r.rank, g.role, g.ends_at
                    FROM (SELECT person_id, project_id, max(rank) AS rank FROM project_role WHERE project_id = ?1 GROUP BY person_id) r
                    JOIN person p ON p.id = r.person_id
                    LEFT JOIN project_grant g ON g.project_id = r.project_id AND g.person_id = r.person_id
@@ -244,7 +244,7 @@ impl Export<'_> {
     }
 
     fn meetings(&self, out: &mut impl Write, project: Id) -> Result<u64, Error> {
-        let sql = "SELECT p.id, p.name, p.email, p.closed_at IS NOT NULL,
+        let sql = "SELECT p.id, iif(p.erased_at IS NULL, p.name, NULL), p.email, p.closed_at IS NOT NULL,
                           m.id, m.share_id, m.uploaded_at, m.exported_at, m.started_at, m.ended_at, m.transcript
                    FROM shared_meeting m JOIN person p ON p.id = m.shared_by WHERE m.project_id = ?1 ORDER BY m.id";
         array(self.copy, sql, project, out, |r| {
@@ -274,11 +274,14 @@ fn text(value: &str) -> String {
     out
 }
 
-/// The fields of a person, from four columns: id, name, address, closed.
+/// The fields of a person, from four columns: id, name, address, closed. No name: it was erased,
+/// and the list says so in English, as the rest of it.
 fn person(r: &Row<'_>, at: usize) -> Result<String, Error> {
-    let (id, name, email, closed): (Id, String, Option<String>, bool) = (r.get(at)?, r.get(at + 1)?, r.get(at + 2)?, r.get(at + 3)?);
+    let (id, name, email, closed): (Id, Option<String>, Option<String>, bool) =
+        (r.get(at)?, r.get(at + 1)?, r.get(at + 2)?, r.get(at + 3)?);
     let email = email.as_deref().map_or_else(|| "null".to_owned(), text);
-    Ok(format!("\"id\":\"{id}\",\"name\":{},\"email\":{email},\"account_closed\":{closed}", text(&name)))
+    let name = text(name.as_deref().unwrap_or("former member"));
+    Ok(format!("\"id\":\"{id}\",\"name\":{name},\"email\":{email},\"account_closed\":{closed}"))
 }
 
 /// Writes the elements of an array, one per row of a query about a project, and counts them. One is

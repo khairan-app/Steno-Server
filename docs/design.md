@@ -178,7 +178,8 @@ the company's reverse proxy or by the server itself.
   own layer in the first versions: the key would sit on the same host.
 - **Deletion**: a withdrawn meeting, a deleted project or a person's data removed on request
   deletes the files and the index entries at once; the audit log keeps ids, not content. A closed
-  account keeps its id and those of its devices (section 7), also once its name is erased (Q26).
+  account keeps its id and those of its devices (section 7), also once its name is erased (Q26). The
+  database overwrites with zeros what is removed from it (`secure_delete`).
 - **How long** (**decided on 2026-12-27**, #100): a shared meeting stays until somebody removes it: the person
   who shared it, or an owner of the project, who may also delete the project. No date and no setting
   deletes one. Team settings do not either, nor do they shorten what computers keep (section 8), and the operator's
@@ -257,7 +258,7 @@ start. Then every device is signed out, and the audit log gets `restored` with t
 
 **What a restore brings back**, printed by the command: this is the server as it was at the backup.
 People removed from a project since then can read it again, accounts closed since then are open
-again, meetings withdrawn or removed since then and projects deleted since then are back, and a
+again, names erased since then are back, meetings withdrawn or removed since then and projects deleted since then are back, and a
 project archived since then takes meetings again (G8): the owners have to look. The audit events
 written since the backup are gone, unless they were exported.
 
@@ -271,6 +272,7 @@ What a person sees after it (contract, sync):
 | A meeting was withdrawn or removed, its project deleted, or they unsubscribed or were removed | It is listed again and fetched again |
 | Their account was closed before the backup | The app is still told it is closed, and deletes its copies |
 | Their account was closed since | The account is open again until it is closed again |
+| Their name was erased since | It is back, on an account as it was at the backup, until it is erased again |
 | They signed in for the first time since | The server does not know them: a new person, with another `person_id`, so the app deletes nothing and the old copies stay |
 
 **`khairan-server check`**, on the data directory, beside a running server or not, or on a backup
@@ -712,13 +714,27 @@ Project roles (a person's role is the highest of their own grant and their group
   projects they were shared to (Q13). The project's owners take over their management: update,
   withdraw, move (D-028 of the app repository). As a last resort an administrator may force a withdrawal,
   which is logged and does not show them the content.
-- **Erasing the name of somebody who left** (**decided on 2026-12-27**, #87, Q26, to build). On an explicit
-  action, an administrator has the name and address of a **closed** account replaced with « former member »,
-  everywhere the server writes them: pages, log, exports, `shared_by`. Their roles, groups and subscriptions
-  go. What stays is the id of the person and those of their devices, for the log and for the answer to a
-  closed account, and a digest of who they were at the provider, so that a closed account stays closed. It
-  cannot be undone, and the account cannot be reopened. The shared files do not change: a name written
-  inside a meeting stays until the meeting is corrected or removed. Backups made before still hold the name.
+- **Erasing the name of somebody who left** (**decided on 2026-12-27**, #87, Q26). On an explicit action, an
+  administrator has the name and address of a **closed** account replaced with « former member », everywhere
+  the server writes them: pages, log, histories, `admin list`, exports; `shared_by` is `null` in the sync
+  manifest and `sharer_left` stays `true`. Their roles, groups and subscriptions go, and the names of their
+  computers. What stays is the id of the person and those of their devices, for the log and for the answer to
+  a closed account. It cannot be undone, and the account cannot be reopened. The shared files do not change:
+  a name written inside a meeting stays until the meeting is corrected or removed. Backups made before still
+  hold the name. One event, `person_erased`, by id.
+  - **A closed account stays closed.** Issuer and subject are replaced by their HMAC-SHA-256 with
+    `token.key`, under a label of its own, which backups hold with the database. Every sign-in computes it and
+    looks for it in the same query as issuer and subject: one HMAC and one index lookup more.
+  - **In the files of the database**, nothing of them is left: `secure_delete` zeroes what an update frees, and
+    the write-ahead log is emptied after the erasure, or at the daily maintenance if somebody was reading it.
+- **Withdrawing everything a person shared** (#87): an administrator, on a closed account only, erased or not.
+  Every entry, in every project, archived ones included: rows and files at once, one `meeting_removed` per
+  entry, which the project's owners see. The administrator sees how many meetings in how many projects, never
+  a title (G6). It is cut into transactions of 50, so that others get the store between two. If the server
+  stops in the middle, what was not reached stays, each withdrawn entry is logged, and asking again finishes.
+  Measured with 10,000 meetings while five others receive files, on a 14-core ARM laptop that was busy with
+  other work (load about 25, macOS): 20 to 26 seconds, and another request waits 0.1 s typically, 0.4 s at most.
+  With 200 per transaction it waited up to 3 s: the time goes into deleting the files.
 
 ## 7. Sharing and sync API
 
@@ -936,7 +952,7 @@ upload.
 
 **Proposal**:
 
-- Events: sign-in and sign-out, device created or revoked; meeting shared, updated, moved, withdrawn, taken over by an owner; account closed or opened again; data restored from a backup;
+- Events: sign-in and sign-out, device created or revoked; meeting shared, updated, moved, withdrawn, taken over by an owner; account closed or opened again, name erased; data restored from a backup;
   file fetched by the app; everything exported by the operator; meeting opened in the web view; MCP tool call returning content; AI
   question and the meetings it used; project archived, reopened or deleted; meeting removed by an owner
   (with who had shared it); role granted or removed;

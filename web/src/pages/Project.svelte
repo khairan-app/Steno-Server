@@ -13,7 +13,7 @@
   import { explain, type Failure } from '../lib/failure';
   import { matches } from '../lib/filter';
   import { announce } from '../lib/notice.svelte';
-  import { roleCan, roleName, ROLES, type Member, type Project, type Role } from '../lib/projects';
+  import { nameOf, roleCan, roleName, ROLES, type Member, type Project, type Role } from '../lib/projects';
   import { Remote } from '../lib/remote.svelte';
   import { arrival, navigate, router } from '../lib/router.svelte';
   import { session } from '../lib/session.svelte';
@@ -178,7 +178,7 @@
 
   function granted(member: Member): string {
     if (!member.granted_by || !member.granted_at) return '';
-    const vars = { by: member.granted_by.name, date: day(member.granted_at) };
+    const vars = { by: nameOf(member.granted_by), date: day(member.granted_at) };
     if (member.granted_by.id === member.id) {
       return member.by_administrator ? t('A rejoint comme administrateur le {date}', vars) : t('Membre depuis le {date}', vars);
     }
