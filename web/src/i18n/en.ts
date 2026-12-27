@@ -303,6 +303,7 @@ export default {
   'Afficher les lectures': 'Show readings',
   'Ce que ce serveur garde et montre': 'What this server keeps and shows',
   'Ce que vous partagez est lu par les membres du projet, ceux d’aujourd’hui et ceux qui le deviendront, ajoutés par quelqu’un ou par un groupe de l’annuaire ; un administrateur ne le lit que s’il devient membre, et les membres le voient.': 'What you share is read by the members of the project, today’s and those who become members later, added by somebody or by a directory group; an administrator reads it only by becoming a member, which the members see.',
+  'L’assistant IA que chaque membre a choisi peut le lire aussi, comme il lit ses propres réunions.': 'The AI assistant each member chose may read it too, as it reads their own meetings.',
   'Les personnes qui s’occupent de la machine du serveur peuvent accéder aux fichiers.': 'The people who run the server’s machine can get at the files.',
   'Chaque réunion reçue par une application est notée dans un journal, avec les connexions et les changements de droits : les administrateurs le lisent, et les propriétaires d’un projet ce qui concerne le leur.': 'Each meeting an app receives is noted in a log, with sign-ins and changes of rights: administrators read it, and a project’s owners what concerns theirs.',
   'Ce journal est gardé un an, sauf si votre entreprise a réglé une autre durée.': 'The log is kept for one year, unless your company set another length.',

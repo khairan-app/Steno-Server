@@ -103,7 +103,7 @@ repository; this table lists them so that nothing falls between the two reposito
 | # | Guarantee | App (app repository) | Server (this repository) | Server test (Proposal) |
 |---|---|---|---|---|
 | G1 | No audio on the server | Sends only `.khairan` files, which never hold audio | Accepts only a `.khairan` file whose archive holds exactly `manifest.json`, `project.json` (project file) and the listed `meetings/<uuid>.json`; any other entry, any non-JSON entry, any other upload refuses the whole file. No other upload endpoint exists. | `upload_rejects_extra_entry` (an `.m4a`, `.ogg`, `.wav` or random bytes added to a valid file), `upload_rejects_non_zip` |
-| G2 | Nothing sent without the user's action | Sends only when the user presses for it; the periodic fetch never shares, updates or withdraws | Never asks the app for content; the sync feed only lists what to fetch | (app repository) |
+| G2 | Nothing sent without the user's action | Sends only when the user presses for it; the periodic fetch never shares, updates or withdraws, and a shared meeting that changed is only offered for an update (section 7) | Never asks the app for content; the sync feed only lists what to fetch | (app repository) |
 | G3 | No confidential meeting or project, no aside | Export already refuses confidential meetings and projects, and leaves asides out | Refuses a project file whose template is confidential; refuses a meeting whose title holds an excluded word of the team settings that apply to that project | `upload_rejects_confidential_template`, `upload_rejects_excluded_title`, `move_rejects_excluded_title` |
 | G4 | Transcript only when ticked, and never when forbidden | Transcript unticked by default; the box is hidden when the server forbids it | Refuses `segments` or `notes` when `manifest.transcript` is false; refuses `transcript: true` when the policy forbids transcripts | `upload_rejects_segments_without_flag`, `upload_rejects_transcript_when_forbidden` |
 | G5 | The company's AI never gets a confidential meeting | D-001: only the local adapter may summarize a confidential meeting; the company's AI is a non-local adapter | Follows from G3: the server never holds one | (app repository) |
@@ -174,9 +174,12 @@ the company's reverse proxy or by the server itself.
   account keeps its id and those of its devices (section 7; open question Q26).
 - **How long** (**decided on 2026-12-27**, #100): a shared meeting stays until somebody removes it: the person
   who shared it, or an owner of the project, who may also delete the project. No date and no setting
-  deletes one. So the retention that team settings hand out covers computers only, and the operator's
+  deletes one. Team settings do not either, nor do they shorten what computers keep (section 8), and the operator's
   documentation says it. A transcript that the app purges on its author's computer changes nothing here:
   the app sends nothing without the person's action. Only the audit log has a retention (section 9).
+- **Which AI wrote a summary is not looked at** (**decided on 2026-12-27**, #123): the app leaves the AI
+  and the model out of the files it sends to a server. The server does not count on it: a file that holds
+  them is stored as it is, and they are in no column, index, page, answer or log line.
 - **Backups**: made and restored by the server itself, see below.
 
 ### The data directory
@@ -602,6 +605,13 @@ Project roles (a person's role is the highest of their own grant and their group
 - **Members are shown** with their role, who gave it and when, and a mark when an administrator gave
   them a role at any time since they joined, themselves included. Changing the role later does not
   remove the mark.
+- **A role given to a person may end by itself** (**accepted on 2026-12-27**, #128, to build): an optional
+  date, for somebody who joins for a known time. It is looked at on every request, as the role is, so past
+  the date everything is as after a removal (G8). An owner's role takes none, so that a date never leaves a
+  project without an owner.
+- **Why a person reads a project** is shown (**accepted on 2026-12-27**, #129, to build): each role that opens
+  it, given to them or to a group they are in, by whom and when, read from what the rule itself reads. It
+  shows names, roles and dates, never a title or a text of a meeting.
 - **The history of a project** is for its owners and for administrators: who was added, changed or
   removed, its renaming, archiving and reopening, and the meetings an owner removed, with who had shared
   them and never a title; by whom, as an owner or as an administrator, newest first. It is read from the
@@ -732,6 +742,27 @@ once in the log, without the address: behind an undeclared proxy, everyone is co
 - The minute between two manifests of a device is counted in memory: a restart forgets it, and
   nothing is written for it.
 
+**After a meeting was shared** (**decided on 2026-12-27**, #107)
+
+- On its author's computer, the meeting may be changed, moved to another project, deleted or made
+  confidential. The app then **offers** to update, move or withdraw what was shared. It never does it
+  by itself, not even for a meeting made confidential: that one is no longer updated, and what was shared
+  before stays readable until the person withdraws it. The app says so.
+- The server has no part in it: it cannot tell that a meeting changed on a computer.
+
+**Transcripts forbidden after the fact** (**decided on 2026-12-27**, Q14, to build)
+
+- When the operator forbids transcripts, the server **takes them out of the meetings already shared** and
+  keeps the rest: summary, decisions, actions. With the sentences go the notes and the chapters, which the
+  format allows only with them. The files are written again, the index too, and the former ones deleted.
+- Such an entry has another `etag` and the same `exported_at`: the app takes it at the next sync, which
+  removes the transcript from the copies fetched. Its author's own meeting is not touched, and a later
+  update by them is taken as before.
+- Allowing transcripts again brings nothing back: who shared a meeting shares it again. A backup made
+  before still holds the transcripts, and restoring it takes them out again before anything is served.
+- No transcript is served from the moment the server starts with the rule, whether its file was written
+  again yet or not. An event says for each project how many meetings were changed.
+
 **Requests**
 
 - One layer over all the routes asks for the access token: nothing under `/api/v1` but `/server` is
@@ -778,13 +809,14 @@ A refused file is not stored, not even in part, and the error says which rule re
 
 - When a meeting is shared, the server looks in the same project for shared meetings by other
   people whose span overlaps it, with the app's merge-candidate rule (start to end, overlap
-  measured in whole seconds). Above a threshold (half of the shorter meeting proposed, open question
-  Q11) they are linked automatically, below it they are only suggested to those who shared them.
+  measured in whole seconds). When they overlap by **at least half of the shorter one** they are linked
+  (**decided on 2026-12-27**, Q11); below it they are only suggested to those who shared them.
 - Two entries of one project with the **same share id** are the same file, or two versions of it: they
   are always linked, and that link cannot be undone.
 - A link never changes either file. The sync lists the links (`same_as`); what the app does with them
   is the app repository's.
-- Either of those who shared them can undo any other link. Links are audit events.
+- Any of those who shared them can undo any other link, and the server does not make it again. Links are
+  audit events.
 
 ## 8. Team settings
 
@@ -799,6 +831,14 @@ goes into it is open question Q24. The server adds no key to that format until t
 the table it reserves, `[company_ai]`; its own policies (transcripts allowed, sync interval) come from
 `GET /api/v1/server`. Excluded titles of the applicable settings are also used by the upload check
 (G3).
+
+**How long computers keep things is not the server's** (**decided on 2026-12-27**, #91). Retention can only get
+shorter in a settings import, but shortening it deletes: a wrong value, or a stolen administrator's session,
+would erase transcripts on every connected computer, those of meetings never shared included. So the app
+ignores the retention of the settings and of the project templates that come from a server (contract), and the
+server leaves `privacy.transcript_retention_days` and `privacy.audio_retention_days` out of what it hands out,
+and says it to whoever gives it a file that holds them. A person who imports a settings file by hand keeps
+today's rule.
 
 ## 9. Audit log
 
@@ -962,6 +1002,12 @@ last in the order of work.
   question is an audit event listing them.
 - **The company's AI on the computer** (writing summaries without an agent CLI) is built in the app
   repository, as a non-local adapter: D-001 already keeps confidential meetings away from it.
+
+**Each member's own AI may read what is shared** (**decided on 2026-12-27**, #104). A fetched meeting is stored as
+any other, so the AI agent its reader chose, a cloud service included, may read it as it reads their own
+meetings; the MCP endpoint gives the same content to whatever agent the person connects. **The app says it
+when somebody shares**, and `SECURITY.md` and `data-protection.md` say it here. A setting that forbids it, for
+a company that wants shared meetings read by its own AI and the local one only, comes later.
 
 ## 11. Web interface
 
@@ -1309,6 +1355,7 @@ Before any first release this section is reviewed again with the implemented cod
 | An administrator | Opens again the account of somebody who left | The account gives nothing by itself: the person must pass the company's provider again. Roles removed meanwhile stay removed; the event names the administrator |
 | A contributor holding a copy of someone else's file | Shares it before them, to claim the meeting or to block them (#85) | Each person has their own entry of a share id: nobody is blocked, and the copy is « shared by » the one who sent it. Residual: a changed copy can be shared, under the name of who changed it |
 | A reader | Shares a fetched copy into another project | The app does not send fetched copies, nor what was merged from them. Residual: a forged client, or an export opened elsewhere; the entry and the audit log name who shared it |
+| A reader | Has their own AI agent, a cloud service included, read what colleagues shared | Allowed (#104), and said to whoever shares. Residual: what is shared leaves the company through the agents its members chose, until a setting forbids it |
 | A contributor | Fakes the name of who shared | `shared_by` comes from the authenticated person, never from the file's free-text `sender` |
 | Meeting text | Prompt injection into the company's AI or an MCP client | Meeting text passed as data with clear boundaries; the AI has no tools and no write access; answers are text only; retrieval limited to the asker's rights, so an injected instruction cannot widen what the AI sees |
 | The web interface | Cross-site scripting from meeting text | Rendering escapes text; Markdown rendered with an allowlist sanitizer; strict Content Security Policy; no third-party scripts |
@@ -1336,7 +1383,7 @@ tests belong to the app repository, with the code they cover (its issues #1042 t
 | lists nothing, to have everything deleted | Deletes only the copies it fetched from this server for this person. Never a meeting recorded on the computer, one opened from a file, or a local project | an empty manifest deletes the fetched copies only |
 | says that an account is closed | The same, and only when both ids are those of the sign-in | another `server_id` or `person_id` deletes nothing |
 | links someone else's meeting to the user's own (`same_as`) | Shows the link and merges nothing: a merge is the user's press | a link alone changes no local meeting |
-| sends team settings | Applies them to the work space only, and they can only narrow. Whether they may shorten how long meetings are kept is open (#91) | settings that widen change nothing |
+| sends team settings | Applies them to the work space only, and they can only narrow. Never how long anything is kept, which would delete (#91) | settings that widen change nothing; a shorter retention deletes nothing |
 | gives any name to an author or a project | Shows it as text, on one line, cut; never uses it as a path, nor as an instruction to an AI | a name with markup or a path shows as it is |
 | shows a page that looks like the company's sign-in | Shows the host before it opens the browser, and accepts sign-in addresses on the configured origin only | a sign-in address elsewhere refuses the server |
 | sends the app elsewhere (redirect, link in an answer) | Follows no redirect and opens no link | a redirect is an error |
@@ -1356,6 +1403,9 @@ meeting of their own (D-029 of the app repository).
   included. It can do nothing else to a meeting recorded on a computer.
 - The project cannot tell a company that its version has a known vulnerability: the operator watches
   for it (section 12).
+- A meeting shared, then made confidential on its author's computer, stays readable on the server until its
+  author withdraws it, as the app offers.
+- The AI agents that a project's members chose may read what is shared there.
 - The server cannot recognise every confidential meeting: it relies on the app for those that are
   confidential by the user's choice (G3 refuses only what it can recognise).
 
@@ -1419,16 +1469,16 @@ For the maintainer. Each answer will be recorded here before the part it touches
    owners. No approval is asked.
 10. **Creating projects**: **answered on 2026-12-26**: the company chooses between every member,
     the members of some groups and administrators only. The default is every member.
-11. **Same meeting**: link automatically above an overlap of half the shorter meeting, suggest
-    below (proposed)? Or always ask those who shared them?
+11. **Same meeting** (#23): **answered on 2026-12-27**: linked automatically when they overlap by at least half of
+    the shorter one, only suggested below. Nothing is merged, and any of those who shared them can undo the
+    link (section 7).
 12. **Owners and others' meetings**: **answered on 2026-12-27**: a project owner may remove a meeting someone
     else shared into their project, never change it, and it is logged (section 6, D-033 of the app
     repository).
 13. **People who leave**: **answered on 2026-12-12**: their shared meetings stay in the projects, whose
     owners take over their management (D-028 of the app repository, section 6).
-14. **Transcripts forbidden after the fact**: when an administrator forbids transcripts, does the
-    server rewrite the stored files without their transcripts (proposed), or stop serving them
-    until they are shared again?
+14. **Transcripts forbidden after the fact** (#26): **answered on 2026-12-27**: the server takes them out of the
+    meetings already shared and keeps the rest. Everybody keeps their own on their computer (section 7).
 15. **Audit log**: **answered on 2026-12-27**: readable by administrators, and by owners for their project. No
     IP address. Kept one year by default.
 16. **Password-protected files**: **answered on 2026-12-26**: the server refuses them, since it cannot
@@ -1478,3 +1528,14 @@ For the maintainer. Each answer will be recorded here before the part it touches
 32. **Statistics about people** (#125): **answered on 2026-12-27**: none (sections 1 and 9).
 33. **Notifications by e-mail** (#103): **answered on 2026-12-27**: none is sent (section 1).
 34. **How long shared meetings stay** (#100): **answered on 2026-12-27**: until somebody removes them (section 4).
+35. **A server that shortens retention** (#91): **answered on 2026-12-27**: it cannot. How long a computer keeps
+    things is left out of what a server hands out (section 8).
+36. **A shared meeting that changes on its author's computer** (#107): **answered on 2026-12-27**: the app offers to
+    update or withdraw what was shared, and never does it alone (section 7).
+37. **Colleagues' own AI agents** (#104): **answered on 2026-12-27**: they may read what is shared, and the app says
+    it when sharing. A setting that forbids it comes later (section 10).
+38. **The AI and the model behind a summary** (#123): **answered on 2026-12-27**: the app does not send them
+    (section 4).
+39. **Features the review proposed**, outside the scope of D-009: **accepted on 2026-12-27**: everything exported at
+    once by the operator (#119), why a person has access (#129), a role with an end date (#128). A demonstration
+    mode (#118) is for later, in a program of its own. The others wait for an answer.
