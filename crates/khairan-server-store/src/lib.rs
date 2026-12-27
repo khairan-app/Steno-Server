@@ -5,8 +5,11 @@ mod audit;
 mod db;
 mod error;
 mod files;
+#[cfg(test)]
+mod measure;
 mod meetings;
 mod operator;
+mod queue;
 mod rights;
 mod tokens;
 mod value;
@@ -36,6 +39,8 @@ use files::Files;
 #[derive(Debug)]
 pub struct Store {
     db: Mutex<Connection>,
+    /// Who has the connection next.
+    queue: queue::Queue,
     database: PathBuf,
     files: Files,
     key: tokens::Key,
@@ -76,7 +81,7 @@ impl Store {
 
         files.sweep(&Self::used_files(&db)?)?;
         File::open(dir)?.sync_all()?;
-        Ok(Self { db: Mutex::new(db), database: path, files, key, server_id, _lock: lock })
+        Ok(Self { db: Mutex::new(db), queue: queue::Queue::default(), database: path, files, key, server_id, _lock: lock })
     }
 
     /// Made with the database, and never changed: an emptied server has another one.
@@ -94,6 +99,7 @@ impl Store {
     /// caller only once the commit is on disk. `work` must not call back into the store: there is
     /// one connection, and it would wait for itself.
     pub fn transaction<T>(&self, now: Time, work: impl FnOnce(&Tx<'_>) -> Result<T, Error>) -> Result<T, Error> {
+        let _turn = self.queue.wait();
         // A panic while the lock was held rolled its transaction back: the connection is sound.
         let mut db = self.db.lock().unwrap_or_else(PoisonError::into_inner);
         let inner = db.transaction_with_behavior(TransactionBehavior::Immediate)?;

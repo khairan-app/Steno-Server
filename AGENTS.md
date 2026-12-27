@@ -146,6 +146,8 @@ Do not settle these in code, in a pull request or in documentation. Write them u
   content, no public constructor of a proof. Never call the store from inside `Store::transaction`
   (one connection: it would wait for itself). Once a release exists, a migration is never edited. A
   new audit column goes at the end of `COLUMNS`, or old hashes stop matching.
+- **The measures** (`crates/khairan-server-store/src/measure.rs`) are run by hand after a change to
+  the store's lock, its transactions or the audit log; their figures are in the design, section 4.
 - **Security first**: the server is a network service with authentication. A threat model and
   `SECURITY.md` are reviewed before any first release, and a change to authentication,
   authorization, upload parsing or the audit log says in its pull request how it was tested

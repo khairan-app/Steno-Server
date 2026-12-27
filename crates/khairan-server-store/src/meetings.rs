@@ -208,7 +208,7 @@ impl Proof<'_> {
     }
 
     /// Only [`Store::read_meeting_file`] calls this, so that the file leaves after the commit.
-    fn fetch(&self, entry: Id) -> Result<(FileHash, File), Error> {
+    pub(crate) fn fetch(&self, entry: Id) -> Result<(FileHash, File), Error> {
         let found = self.entry(entry)?;
         let file = self.tx.store.files.open_read(found.file)?;
         self.tx.record(&Record { entry: Some(entry), share_id: Some(found.share_id), ..self.record(Action::FileFetched) })?;

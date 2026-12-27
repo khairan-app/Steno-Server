@@ -146,7 +146,8 @@ the company's reverse proxy or by the server itself.
 - **Database engine** (**decided**, Q7): SQLite (WAL mode) in a single data directory, next to the files. A share
   is a button press, a sync is a read every 30 minutes per person, so one SQLite
   file serves thousands of people, and a small company backs up one directory. Every content read
-  writes its audit event, so writes are small and short rather than rare. All access to the data goes
+  writes its audit event, so writes are frequent, small and short, not rare: see
+  [Audit writes under load](#audit-writes-under-load). All access to the data goes
   through one crate, which is where PostgreSQL would be added if a company needed several server
   instances.
   High availability is not a goal of the first version: one server, no automatic standby.
@@ -184,6 +185,27 @@ exactly this version of the schema, creates, migrates and sweeps nothing, and gi
 one write, the first administrator and its audit event, is one SQLite transaction, serialised with
 the server's, so the chain keeps one head. It tries often for the write lock: a busy server leaves
 only short moments between two commits.
+
+### Audit writes under load
+
+One connection, one durable write per content read: that is the rate of the disk. Measured by
+`crates/khairan-server-store/src/measure.rs` (by hand, release build) on a 14-core ARM laptop with an
+SSD, shared with other work, on macOS where a commit waits for the drive (`fullfsync`): 50 people
+reading from a project of 2,000 meetings while 5 of them ask for their manifest ten times a second. It
+times the store, without HTTP.
+
+| | |
+|---|---|
+| Reads a second | 128 to 200, so 8 to 13 minutes for the 100,000 reads of 50 first syncs |
+| A read, 99th percentile | 0.35 to 1.2 s (median 0.25 to 0.33 s), 98 % of it waiting for the write lock |
+| A manifest, 99th percentile | 0.35 to 1.1 s |
+
+The first measure found that it did not hold: Rust's `Mutex` let the thread that had just released the
+connection take it again, so that some reads waited 30 s and the median manifest 18 s. The store now
+serves calls in the order they come (`queue.rs`), and nothing waits for more than its turn. A sync of
+this size therefore ends, in minutes, without errors. **If that is too slow** (not measured on a Linux
+server), the proposal is to commit the events of the reads that are waiting together, one transaction
+for several events, each read still answered after its commit; the log itself would not change.
 
 ### Data model (Proposal)
 
