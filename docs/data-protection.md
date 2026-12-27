@@ -99,6 +99,8 @@ project reading it.
   stay, on a closed account too.
 - **Erase somebody from the audit log.** Events leave with age. Lowering `retention_days` removes
   old events of everybody, at the next daily pass.
+- **Keep a meeting that somebody removes**, during a dispute for instance: there is no legal hold. Only a
+  backup made before holds it: keep one, under Orbis's own responsibility.
 - **Change a shared meeting on the server**, to take one sentence or name out. Its sender shares a
   corrected version, or it is removed whole.
 
