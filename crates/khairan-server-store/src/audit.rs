@@ -6,6 +6,7 @@
 //! database can redo whole: every hash and the head, or an older copy of the database put back.
 
 use std::io::Write;
+use std::path::Path;
 use std::time::Duration;
 
 use rusqlite::types::Value;
@@ -256,63 +257,74 @@ fn json_string(out: &mut String, text: &str) {
     out.push('"');
 }
 
-impl Store {
-    /// A second, read-only connection: a long read of the log does not stop the server.
-    fn reader(&self) -> Result<Connection, Error> {
-        let db = Connection::open_with_flags(&self.database, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
-        db.busy_timeout(Duration::from_secs(5))?;
-        Ok(db)
-    }
+/// A second, read-only connection: a long read of the log does not stop the server.
+fn reader(database: &Path) -> Result<Connection, Error> {
+    let db = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+    db.busy_timeout(Duration::from_secs(5))?;
+    Ok(db)
+}
 
+/// Writes the log as JSON lines, one event per line, oldest first, one event in memory at a
+/// time. The caller is the operator, or an administrator.
+pub(crate) fn export(database: &Path, out: &mut impl Write) -> Result<u64, Error> {
+    let db = reader(database)?;
+    let mut statement = db.prepare(&select(""))?;
+    let names: Vec<String> = statement.column_names().map(|n| if n == "at" { "at_ms".into() } else { n.into() }).collect();
+    let mut rows = statement.query([])?;
+    let mut events = 0;
+    while let Some(row) = rows.next()? {
+        let mut line = String::from("{");
+        for (i, name) in names.iter().enumerate() {
+            let value: Value = row.get(i)?;
+            if value == Value::Null {
+                continue;
+            }
+            if line.len() > 1 {
+                line.push(',');
+            }
+            json_string(&mut line, name);
+            line.push(':');
+            match value {
+                Value::Integer(n) => line.push_str(&n.to_string()),
+                Value::Text(text) => json_string(&mut line, &text),
+                Value::Blob(blob) => json_string(&mut line, &hex(&blob)),
+                Value::Real(_) | Value::Null => return Err(Error::Corrupt("audit event")),
+            }
+        }
+        line.push_str("}\n");
+        out.write_all(line.as_bytes())?;
+        events += 1;
+    }
+    Ok(events)
+}
+
+/// Walks the whole chain and compares its end with the one that was kept.
+pub(crate) fn verify(database: &Path) -> Result<Verification, Error> {
+    let db = reader(database)?;
+    // One view of the log, whatever the server writes meanwhile.
+    let snapshot = db.unchecked_transaction()?;
+    let (last, last_hash): (i64, Vec<u8>) =
+        snapshot.query_row("SELECT last_seq, last_hash FROM audit_head", [], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(match walk(&snapshot, i64::MAX)? {
+        Err(at) => Verification::Broken { at },
+        Ok((seq, _)) if seq != last => Verification::Broken { at: seq.min(last) + 1 },
+        Ok((seq, hash)) if hash != last_hash => Verification::Broken { at: seq },
+        Ok(_) => Verification::Intact {
+            events: snapshot.query_row("SELECT count(*) FROM audit_event", [], |r| r.get::<_, i64>(0))?.unsigned_abs(),
+        },
+    })
+}
+
+impl Store {
     /// Writes the log as JSON lines, one event per line, oldest first, one event in memory at a
     /// time. The caller is the operator, or an administrator.
     pub fn export_audit(&self, out: &mut impl Write) -> Result<u64, Error> {
-        let db = self.reader()?;
-        let mut statement = db.prepare(&select(""))?;
-        let names: Vec<String> = statement.column_names().map(|n| if n == "at" { "at_ms".into() } else { n.into() }).collect();
-        let mut rows = statement.query([])?;
-        let mut events = 0;
-        while let Some(row) = rows.next()? {
-            let mut line = String::from("{");
-            for (i, name) in names.iter().enumerate() {
-                let value: Value = row.get(i)?;
-                if value == Value::Null {
-                    continue;
-                }
-                if line.len() > 1 {
-                    line.push(',');
-                }
-                json_string(&mut line, name);
-                line.push(':');
-                match value {
-                    Value::Integer(n) => line.push_str(&n.to_string()),
-                    Value::Text(text) => json_string(&mut line, &text),
-                    Value::Blob(blob) => json_string(&mut line, &hex(&blob)),
-                    Value::Real(_) | Value::Null => return Err(Error::Corrupt("audit event")),
-                }
-            }
-            line.push_str("}\n");
-            out.write_all(line.as_bytes())?;
-            events += 1;
-        }
-        Ok(events)
+        export(&self.database, out)
     }
 
     /// Walks the whole chain and compares its end with the one that was kept.
     pub fn verify_audit(&self) -> Result<Verification, Error> {
-        let db = self.reader()?;
-        // One view of the log, whatever the server writes meanwhile.
-        let snapshot = db.unchecked_transaction()?;
-        let (last, last_hash): (i64, Vec<u8>) =
-            snapshot.query_row("SELECT last_seq, last_hash FROM audit_head", [], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        Ok(match walk(&snapshot, i64::MAX)? {
-            Err(at) => Verification::Broken { at },
-            Ok((seq, _)) if seq != last => Verification::Broken { at: seq.min(last) + 1 },
-            Ok((seq, hash)) if hash != last_hash => Verification::Broken { at: seq },
-            Ok(_) => Verification::Intact {
-                events: snapshot.query_row("SELECT count(*) FROM audit_event", [], |r| r.get::<_, i64>(0))?.unsigned_abs(),
-            },
-        })
+        verify(&self.database)
     }
 
     /// Deletes the events older than `keep`, oldest first, and logs that it did. The hash of the

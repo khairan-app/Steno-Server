@@ -3,10 +3,14 @@
 //! the store, and cannot forget.
 
 use std::sync::Arc;
+use std::time::Duration;
 
-use khairan_server_store::{Error, Store};
+use khairan_server_store::{Error, Store, Time, Verification};
 use tokio::sync::Semaphore;
 use tokio::task::spawn_blocking;
+use tokio::time::sleep;
+
+use crate::http::Log;
 
 /// The most calls waiting for the store at once. Past it, a request waits before anything is queued
 /// for it, so that clients that send and leave cannot pile up work.
@@ -36,6 +40,36 @@ impl Data {
         });
         // A panic was already reported by its place, by the panic hook.
         done.await.unwrap_or(Err(failed))
+    }
+}
+
+/// Checks the audit log and deletes what is older than the retention. A chain that does not
+/// verify is said, by the number of the first event that does not fit, and stops nothing.
+pub async fn maintain(data: &Data, retention_days: u32, log: &Log) {
+    let keep = Duration::from_secs(u64::from(retention_days) * 24 * 3600);
+    let checked = data
+        .run(move |store| {
+            let checked = store.verify_audit()?;
+            let pruned = store.prune_audit(Time::now(), keep);
+            // Retention leaves a damaged part whole: then the damage is what there is to say.
+            if matches!(checked, Verification::Intact { .. }) {
+                pruned?;
+            }
+            Ok(checked)
+        })
+        .await;
+    match checked {
+        Ok(Verification::Intact { .. }) => {}
+        Ok(Verification::Broken { at }) => log(format!("the audit log does not verify: event {at} does not fit")),
+        Err(e) => log(format!("the audit log could not be looked after: {e}")),
+    }
+}
+
+/// [`maintain`], now and then once a day, for as long as the server runs.
+pub async fn maintain_daily(data: Data, retention_days: u32, log: Log) {
+    loop {
+        maintain(&data, retention_days, &log).await;
+        sleep(Duration::from_secs(24 * 3600)).await;
     }
 }
 

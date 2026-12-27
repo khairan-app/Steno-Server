@@ -11,7 +11,7 @@
 use rusqlite::{OptionalExtension, params};
 
 use crate::audit::{Action, Record};
-use crate::{Actor, Error, Id, Interface, Tx};
+use crate::{Actor, Error, Id, Tx};
 
 /// A person's role in a project.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -208,23 +208,6 @@ impl<'t> Tx<'t> {
         self.check_actor(actor)?;
         let admin: bool = self.db.query_row("SELECT server_role = 'admin' FROM person WHERE id = ?1", [actor.person], |r| r.get(0))?;
         if admin { Ok(Administration { tx: self, actor: *actor }) } else { Err(Error::Forbidden) }
-    }
-
-    /// Makes the first administrator, from the operator's command line. Refused once there is one
-    /// whose account is open.
-    pub fn bootstrap_administrator(&self, person: Id) -> Result<(), Error> {
-        let exists: bool =
-            self.db
-                .query_row("SELECT EXISTS (SELECT 1 FROM person WHERE server_role = 'admin' AND closed_at IS NULL)", [], |r| r.get(0))?;
-        if exists {
-            return Err(Error::Conflict);
-        }
-        self.change(|| {
-            if self.db.execute("UPDATE person SET server_role = 'admin' WHERE id = ?1 AND closed_at IS NULL", [person])? == 0 {
-                return Err(Error::NotFound);
-            }
-            self.record(&Record { person: Some(person), ..Record::new(Action::AdministratorBootstrapped, Interface::Admin) })
-        })
     }
 }
 

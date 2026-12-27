@@ -4,7 +4,7 @@
 mod common;
 
 use common::*;
-use khairan_server_store::{Actor, Error, Id, Interface, Right, Role};
+use khairan_server_store::{Actor, Error, Id, Interface, Operator, Right, Role};
 
 #[test]
 fn each_role_gives_its_rights_and_no_more() {
@@ -110,7 +110,7 @@ fn only_an_administrator_has_the_administrator_role() {
         let result = o.store.transaction(at(2), |tx| tx.administrator(&who).map(|_| ()));
         assert!(matches!(result, Err(Error::Forbidden)));
     }
-    let second = o.store.transaction(at(2), |tx| tx.bootstrap_administrator(o.dan.person));
+    let second = Operator::open(&o.tmp.data()).unwrap().bootstrap_administrator(at(2), o.dan.person);
     assert!(matches!(second, Err(Error::Conflict)));
 }
 

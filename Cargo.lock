@@ -543,6 +543,7 @@ dependencies = [
  "khairan-server-outbound",
  "khairan-server-store",
  "rcgen",
+ "rusqlite",
  "serde_json",
  "tokio",
  "tokio-rustls",

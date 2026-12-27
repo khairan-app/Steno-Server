@@ -24,6 +24,10 @@ pub enum Error {
     UnsafeDirectory,
     /// The database was written by a newer version of the server.
     NewerDatabase,
+    /// The data directory holds no database: the server was never started on it.
+    NoDatabase,
+    /// The database is of an earlier version: the server brings it up to date when it starts.
+    OlderDatabase,
     /// The token key beside the database is missing or damaged.
     MissingKey,
     /// What is stored does not hold together.
@@ -48,6 +52,8 @@ impl std::fmt::Display for Error {
             Self::InUse => "the data directory is in use by another process",
             Self::UnsafeDirectory => "the data directory can be reached by others than its owner (expected mode 700)",
             Self::NewerDatabase => "the database was written by a newer version of this server",
+            Self::NoDatabase => "there is no database: start the server once first",
+            Self::OlderDatabase => "the database is of an earlier version: start this server once first",
             Self::MissingKey => "the token key is missing or damaged",
             Self::Corrupt(what) => return write!(f, "stored data is damaged: {what}"),
             Self::Database(e) => return write!(f, "database: {e}"),

@@ -9,6 +9,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use common::Folder;
+use khairan_server_store::{SignIn, Store};
 
 fn command(args: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_khairan-server"));
@@ -104,4 +105,49 @@ fn a_port_or_a_data_directory_that_is_taken_is_one_sentence() {
     let server = Server::start(&folder.site("127.0.0.1:0"));
     fails_in_one_sentence(&folder.site("127.0.0.1:0"), "cannot open the data directory: ");
     assert_eq!(server.stop().0.code(), Some(0));
+}
+
+#[test]
+fn the_audit_log_is_checked_and_exported_beside_the_running_server() {
+    let folder = Folder::new();
+    let config = folder.site("127.0.0.1:0");
+    let store = Store::open(&folder.0.join("data")).unwrap();
+    for subject in ["ada", "bob"] {
+        sign_in(&store, subject);
+    }
+    drop(store);
+    let server = Server::start(&config);
+
+    let out = command(&["audit", "verify", "--config", &config]).output().unwrap();
+    assert_eq!((out.status.code(), String::from_utf8(out.stdout).unwrap().as_str()), (Some(0), "the audit log verifies: 2 events\n"));
+    let out = command(&["audit", "export", "--config", &config]).output().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let lines = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(lines.lines().count(), 2);
+    assert!(lines.lines().all(|line| serde_json::from_str::<serde_json::Value>(line).unwrap()["action"] == "signed_in"));
+
+    // A reader that left is one sentence, not a panic.
+    let mut child = command(&["audit", "export", "--config", &config]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    drop(child.stdout.take());
+    let out = child.wait_with_output().unwrap();
+    let said = String::from_utf8(out.stderr).unwrap();
+    assert!(!said.contains("panic"), "{said}");
+
+    let db = rusqlite::Connection::open(folder.0.join("data").join("server.db")).unwrap();
+    db.execute("UPDATE audit_event SET at = at + 1 WHERE seq = 2", []).unwrap();
+    let out = command(&["audit", "verify", "--config", &config]).output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(String::from_utf8(out.stderr).unwrap(), "the audit log does not verify: event 2 does not fit\n");
+    assert_eq!(server.stop().0.code(), Some(0));
+}
+
+fn sign_in(store: &Store, subject: &str) -> khairan_server_store::Id {
+    let who = SignIn {
+        issuer: "https://login.orbis.example",
+        subject,
+        name: subject,
+        email: Some("someone@orbis.example"),
+        device_name: "Khairan (Linux)",
+    };
+    store.sign_in(khairan_server_store::Time::now(), &who, Duration::from_secs(60)).unwrap().0
 }

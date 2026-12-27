@@ -7,9 +7,9 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use khairan_server::config::{self, Config, SECRET_VARIABLE};
-use khairan_server::data::Data;
+use khairan_server::data::{Data, maintain_daily};
 use khairan_server::http::{Info, Limits, Log, guard, panic_report, routes, serve, stop_signal};
-use khairan_server_store::Store;
+use khairan_server_store::{Operator, Store, Verification};
 use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
 
@@ -19,6 +19,8 @@ Usage: khairan-server <command>
 Commands:
   serve --config <file>         Start the server
   check-config --config <file>  Read the configuration and report what is wrong, starting nothing
+  audit verify --config <file>  Check the audit log's chain
+  audit export --config <file>  Print the audit log as JSON lines
   version                       Print the version of this server
   help                          Print this help";
 
@@ -27,6 +29,8 @@ Commands:
 enum Command {
     Serve(PathBuf),
     CheckConfig(PathBuf),
+    VerifyAudit(PathBuf),
+    ExportAudit(PathBuf),
     Version,
     Help,
 }
@@ -39,16 +43,13 @@ fn parse(args: &[OsString]) -> Result<Command, String> {
     };
     // An argument that is not UTF-8 matches no command and no option: its lossy form is only shown.
     let (command, rest) = match first.to_str() {
-        Some(name @ ("serve" | "check-config")) => {
-            let [option, file, rest @ ..] = rest else {
-                return Err(format!("{name} needs --config <file>"));
-            };
-            if option != "--config" {
-                return Err(format!("unexpected argument: {}", option.to_string_lossy()));
-            }
-            let file = PathBuf::from(file);
-            (if name == "serve" { Command::Serve(file) } else { Command::CheckConfig(file) }, rest)
-        }
+        Some("serve") => with_config("serve", rest, Command::Serve)?,
+        Some("check-config") => with_config("check-config", rest, Command::CheckConfig)?,
+        Some("audit") => match rest.split_first().and_then(|(what, rest)| Some((what.to_str()?, rest))) {
+            Some(("verify", rest)) => with_config("audit verify", rest, Command::VerifyAudit)?,
+            Some(("export", rest)) => with_config("audit export", rest, Command::ExportAudit)?,
+            _ => return Err("audit needs verify or export".into()),
+        },
         Some("version" | "--version" | "-V") => (Command::Version, rest),
         Some("help" | "--help" | "-h") => (Command::Help, rest),
         _ => return Err(format!("unknown command: {}", first.to_string_lossy())),
@@ -57,6 +58,17 @@ fn parse(args: &[OsString]) -> Result<Command, String> {
         Some(extra) => Err(format!("unexpected argument: {}", extra.to_string_lossy())),
         None => Ok(command),
     }
+}
+
+/// Reads the `--config <file>` of a command, and gives what follows.
+fn with_config<'a>(name: &str, args: &'a [OsString], command: fn(PathBuf) -> Command) -> Result<(Command, &'a [OsString]), String> {
+    let [option, file, rest @ ..] = args else {
+        return Err(format!("{name} needs --config <file>"));
+    };
+    if option != "--config" {
+        return Err(format!("unexpected argument: {}", option.to_string_lossy()));
+    }
+    Ok((command(PathBuf::from(file)), rest))
 }
 
 /// The configuration, or every problem it has, printed.
@@ -94,10 +106,46 @@ async fn listen(config: Config, info: Info, data: Data) -> Result<(), String> {
     });
     log(format!("listening on {address}, reached at {}", info.public_url));
     let limits = Limits::default();
-    let app = guard(routes(&info), &info, &limits, log);
+    let app = guard(routes(&info), &info, &limits, log.clone());
+    tokio::spawn(maintain_daily(data.clone(), config.audit_retention_days, log));
     serve(listener, app, config.tls.map(TlsAcceptor::from), limits, stop).await;
     drop(data);
     Ok(())
+}
+
+/// The handle of the operator's commands on the data directory of this configuration.
+fn operator(config: &Config) -> Result<Operator, String> {
+    Operator::open(&config.data_dir).map_err(|e| format!("cannot open the data directory: {e}"))
+}
+
+fn verify_audit(config: &Config) -> Result<(), String> {
+    match operator(config)?.verify_audit().map_err(|e| format!("cannot read the audit log: {e}"))? {
+        Verification::Intact { events } => print(format_args!("the audit log verifies: {events} events")),
+        Verification::Broken { at } => Err(format!("the audit log does not verify: event {at} does not fit")),
+    }
+}
+
+fn export_audit(config: &Config) -> Result<(), String> {
+    let mut out = io::BufWriter::new(io::stdout().lock());
+    operator(config)?.export_audit(&mut out).map_err(|e| format!("the export was cut: {e}"))?;
+    out.flush().map_err(|e| format!("the export was cut: {e}"))
+}
+
+/// `println` panics when the reader has gone.
+fn print(line: std::fmt::Arguments<'_>) -> Result<(), String> {
+    writeln!(io::stdout(), "{line}").map_err(|e| format!("cannot write the answer: {e}"))
+}
+
+/// Runs a command that needs the configuration. Its failure is one sentence.
+fn with(file: PathBuf, run: impl FnOnce(Config) -> Result<(), String>) -> ExitCode {
+    let Some(config) = load(file) else { return ExitCode::FAILURE };
+    match run(config) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(why) => {
+            let _ = writeln!(io::stderr(), "{why}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn main() -> ExitCode {
@@ -110,13 +158,9 @@ fn main() -> ExitCode {
             Some(_) => println!("the configuration is valid"),
             None => return ExitCode::FAILURE,
         },
-        Ok(Command::Serve(file)) => {
-            let Some(config) = load(file) else { return ExitCode::FAILURE };
-            if let Err(why) = start(config) {
-                eprintln!("{why}");
-                return ExitCode::FAILURE;
-            }
-        }
+        Ok(Command::Serve(file)) => return with(file, start),
+        Ok(Command::VerifyAudit(file)) => return with(file, |config| verify_audit(&config)),
+        Ok(Command::ExportAudit(file)) => return with(file, |config| export_audit(&config)),
         Err(reason) => {
             eprintln!("{reason}\n\n{USAGE}");
             return ExitCode::from(2);
