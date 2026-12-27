@@ -1,0 +1,110 @@
+-- Version 1: what the first slice needs (docs/design.md, section 14). A released migration is never
+-- edited: a later need gets a new numbered file.
+
+CREATE TABLE server (
+    one INTEGER PRIMARY KEY CHECK (one = 1),
+    server_id TEXT NOT NULL
+) STRICT;
+
+-- Keyed by issuer and subject. An e-mail address changes and gets reused: it is never a key.
+CREATE TABLE person (
+    id TEXT PRIMARY KEY,
+    issuer TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    name TEXT NOT NULL,
+    email TEXT,
+    server_role TEXT NOT NULL DEFAULT 'member' CHECK (server_role IN ('member', 'admin')),
+    closed_at INTEGER,
+    UNIQUE (issuer, subject)
+) STRICT;
+
+-- Kept as long as its person: a token signed here names it long after it was replaced.
+CREATE TABLE device (
+    id TEXT PRIMARY KEY,
+    person_id TEXT NOT NULL REFERENCES person (id),
+    name TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    last_seen_at INTEGER NOT NULL,
+    revoked_at INTEGER
+) STRICT;
+CREATE INDEX device_person ON device (person_id);
+
+-- One token of each kind per device, as its SHA-256. A signed refresh token that is not the one
+-- here was used before.
+CREATE TABLE token (
+    device_id TEXT NOT NULL REFERENCES device (id),
+    kind TEXT NOT NULL CHECK (kind IN ('access', 'refresh')),
+    hash BLOB NOT NULL UNIQUE,
+    expires_at INTEGER NOT NULL,
+    PRIMARY KEY (device_id, kind)
+) STRICT;
+
+CREATE TABLE project (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    created_by TEXT NOT NULL REFERENCES person (id),
+    created_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE project_grant (
+    project_id TEXT NOT NULL REFERENCES project (id),
+    person_id TEXT NOT NULL REFERENCES person (id),
+    role TEXT NOT NULL CHECK (role IN ('reader', 'contributor', 'owner')),
+    granted_by TEXT NOT NULL REFERENCES person (id),
+    granted_at INTEGER NOT NULL,
+    PRIMARY KEY (project_id, person_id)
+) STRICT;
+CREATE INDEX project_grant_person ON project_grant (person_id);
+
+-- `id` is the contract's entry. No title: it is only needed by the search index, which comes later.
+CREATE TABLE shared_meeting (
+    id TEXT PRIMARY KEY,
+    share_id TEXT NOT NULL,
+    shared_by TEXT NOT NULL REFERENCES person (id),
+    project_id TEXT NOT NULL REFERENCES project (id),
+    file_hash TEXT NOT NULL,
+    exported_at INTEGER NOT NULL,
+    uploaded_at INTEGER NOT NULL,
+    transcript INTEGER NOT NULL CHECK (transcript IN (0, 1)),
+    started_at INTEGER,
+    ended_at INTEGER,
+    UNIQUE (shared_by, share_id)
+) STRICT;
+CREATE INDEX shared_meeting_project ON shared_meeting (project_id);
+CREATE INDEX shared_meeting_file ON shared_meeting (file_hash);
+
+CREATE TABLE subscription (
+    person_id TEXT NOT NULL REFERENCES person (id),
+    project_id TEXT NOT NULL REFERENCES project (id),
+    PRIMARY KEY (person_id, project_id)
+) STRICT;
+
+-- Ids and members of closed lists only. No IP address (decided).
+CREATE TABLE audit_event (
+    seq INTEGER PRIMARY KEY,
+    at INTEGER NOT NULL,
+    actor TEXT,
+    device TEXT,
+    interface TEXT NOT NULL,
+    action TEXT NOT NULL,
+    as_administrator INTEGER NOT NULL,
+    project TEXT,
+    entry TEXT,
+    share_id TEXT,
+    person TEXT,
+    target_device TEXT,
+    role TEXT,
+    deleted_up_to INTEGER,
+    prev BLOB NOT NULL,
+    hash BLOB NOT NULL
+) STRICT;
+
+-- Where the chain starts (retention moves it) and where it ends (so that a cut end shows).
+CREATE TABLE audit_head (
+    one INTEGER PRIMARY KEY CHECK (one = 1),
+    start_seq INTEGER NOT NULL,
+    start_hash BLOB NOT NULL,
+    last_seq INTEGER NOT NULL,
+    last_hash BLOB NOT NULL
+) STRICT;
+INSERT INTO audit_head VALUES (1, 0, zeroblob(32), 0, zeroblob(32));

@@ -1,0 +1,72 @@
+/// Why the store refused. No message holds a name, a title, a token or a path: these go to logs.
+#[derive(Debug)]
+pub enum Error {
+    /// Not there, or not for this person to know: the two are not told apart.
+    NotFound,
+    /// The person reads the project, and their role does not allow this.
+    Forbidden,
+    /// The meeting was shared by someone else.
+    NotYours,
+    /// Unknown, expired or revoked token or device, or a closed account.
+    Unauthorized,
+    /// A sign-in to an account that was closed.
+    AccountClosed,
+    Conflict,
+    /// The file is not later than the one the server holds.
+    Outdated,
+    LimitReached,
+    /// The project would be left without an owner whose account is open.
+    LastOwner,
+    InvalidInput(&'static str),
+    /// Another process holds the data directory.
+    InUse,
+    /// Others than its owner can reach the data directory.
+    UnsafeDirectory,
+    /// The database was written by a newer version of the server.
+    NewerDatabase,
+    /// The token key beside the database is missing or damaged.
+    MissingKey,
+    /// What is stored does not hold together.
+    Corrupt(&'static str),
+    Database(rusqlite::Error),
+    Io(std::io::Error),
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let text = match self {
+            Self::NotFound => "not found",
+            Self::Forbidden => "forbidden",
+            Self::NotYours => "shared by someone else",
+            Self::Unauthorized => "unauthorized",
+            Self::AccountClosed => "the account is closed",
+            Self::Conflict => "conflict",
+            Self::Outdated => "not later than the stored version",
+            Self::LimitReached => "limit reached",
+            Self::LastOwner => "the project would have no owner left",
+            Self::InvalidInput(what) => return write!(f, "invalid input: {what}"),
+            Self::InUse => "the data directory is in use by another process",
+            Self::UnsafeDirectory => "the data directory can be reached by others than its owner (expected mode 700)",
+            Self::NewerDatabase => "the database was written by a newer version of this server",
+            Self::MissingKey => "the token key is missing or damaged",
+            Self::Corrupt(what) => return write!(f, "stored data is damaged: {what}"),
+            Self::Database(e) => return write!(f, "database: {e}"),
+            Self::Io(e) => return write!(f, "storage: {e}"),
+        };
+        f.write_str(text)
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<rusqlite::Error> for Error {
+    fn from(e: rusqlite::Error) -> Self {
+        Self::Database(e)
+    }
+}
+
+impl From<std::io::Error> for Error {
+    fn from(e: std::io::Error) -> Self {
+        Self::Io(e)
+    }
+}

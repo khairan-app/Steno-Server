@@ -1,0 +1,19 @@
+[package]
+name = "khairan-server-store"
+description = "Everything a Khairan company server keeps: database, shared files, audit log, rights"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+getrandom = { version = "0.4.4", default-features = false }
+hmac = { version = "0.13.0", default-features = false }
+rusqlite = { version = "0.44.0", default-features = false, features = ["bundled"] }
+sha2 = { version = "0.11.3", default-features = false }
+subtle = { version = "2.6.1", default-features = false }
+
+[lints]
+workspace = true

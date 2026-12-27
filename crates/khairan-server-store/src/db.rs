@@ -1,0 +1,82 @@
+//! Opening the database and bringing it to the version of this code.
+
+use std::path::Path;
+use std::time::Duration;
+
+use rusqlite::{Connection, OpenFlags, TransactionBehavior};
+
+use crate::Error;
+use crate::value::Id;
+
+const MIGRATIONS: &[&str] = &[include_str!("migrations/0001_first_slice.sql")];
+
+/// The version the database is at. Read before anything is changed: a database of a newer version
+/// is left as it is.
+pub(crate) fn version(db: &Connection) -> Result<usize, Error> {
+    let version: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    usize::try_from(version).ok().filter(|v| *v <= MIGRATIONS.len()).ok_or(Error::NewerDatabase)
+}
+
+pub(crate) fn connect(path: &Path) -> Result<Connection, Error> {
+    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+    db.busy_timeout(Duration::from_secs(5))?;
+    Ok(db)
+}
+
+/// A removal that was answered must survive a power cut: every commit reaches the disk. `fullfsync`
+/// is what that takes on macOS, and does nothing elsewhere.
+pub(crate) fn configure(db: &Connection) -> Result<(), Error> {
+    let journal: String = db.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
+    if journal != "wal" {
+        return Err(Error::Corrupt("the database cannot use a write-ahead log"));
+    }
+    db.execute_batch(
+        "PRAGMA synchronous = FULL; PRAGMA fullfsync = ON; PRAGMA checkpoint_fullfsync = ON;
+         PRAGMA foreign_keys = ON; PRAGMA trusted_schema = OFF;",
+    )?;
+    Ok(())
+}
+
+/// Applies what is missing, all or nothing.
+pub(crate) fn migrate(db: &mut Connection) -> Result<(), Error> {
+    migrate_to(db, MIGRATIONS.len())
+}
+
+fn migrate_to(db: &mut Connection, target: usize) -> Result<(), Error> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let from = version(&tx)?;
+    for (number, sql) in (1..).zip(MIGRATIONS).take(target).skip(from) {
+        tx.execute_batch(sql)?;
+        if number == 1 {
+            tx.execute("INSERT INTO server (one, server_id) VALUES (1, ?1)", [Id::random()?])?;
+        }
+        tx.pragma_update(None, "user_version", number)?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The pattern for every later version: a database made as that version made it opens, and
+    /// keeps what it held. Add the rows a new version's tables need here.
+    #[test]
+    fn a_database_of_each_earlier_version_is_brought_up_to_date() {
+        for earlier in 1..=MIGRATIONS.len() {
+            let mut db = Connection::open_in_memory().unwrap();
+            migrate_to(&mut db, earlier).unwrap();
+            let id = Id::random().unwrap();
+            db.execute("INSERT INTO person (id, issuer, subject, name) VALUES (?1, 'https://id.orbis.example', 'ada', 'Ada')", [id])
+                .unwrap();
+            let server: String = db.query_row("SELECT server_id FROM server", [], |r| r.get(0)).unwrap();
+
+            migrate(&mut db).unwrap();
+
+            assert_eq!(version(&db).unwrap(), MIGRATIONS.len());
+            assert_eq!(db.query_row("SELECT id FROM person", [], |r| r.get::<_, Id>(0)).unwrap(), id);
+            assert_eq!(db.query_row("SELECT server_id FROM server", [], |r| r.get::<_, String>(0)).unwrap(), server);
+        }
+    }
+}

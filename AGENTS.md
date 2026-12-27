@@ -23,12 +23,14 @@ Where things are:
 - `SECURITY.md`: how to report a vulnerability, and the security model;
 - `LICENSE`: PolyForm Shield 1.0.0, exact text;
 - `crates/khairan-server`: the binary an operator starts. Each part comes with the pull request that
-  needs it, a crate of its own only when another crate must not see what it holds.
+  needs it, a crate of its own only when another crate must not see what it holds;
+- `crates/khairan-server-store`: everything the server keeps (database, shared files, audit log,
+  tokens, who may read a project). It knows nothing of HTTP.
 
-**Status**: the configuration and the frame of the HTTP service; the storage is not wired, so
-`serve` stops after checking the configuration. The maintainer answered the questions that came
-before any code on 2026-12-27: the first slice (`docs/design.md`, section 14) can be built. A part
-whose question is still open waits for its answer.
+**Status**: the configuration, the frame of the HTTP service and the storage crate; the two are not
+wired, so `serve` stops after checking the configuration. The maintainer answered the questions that
+came before any code on 2026-12-27: the first slice (`docs/design.md`, section 14) can be built. A
+part whose question is still open waits for its answer.
 
 ## Commands
 
@@ -134,6 +136,11 @@ Do not settle these in code, in a pull request or in documentation. Write them u
 - **Dependencies**: no new dependency (crate, npm package, container base image, service) without a
   justification in the pull request: what it does, why the standard library or an existing
   dependency is not enough, its licence, and its maintenance.
+- **The store**: content leaves only through a method of the store that writes its audit event, and
+  anything that reads or changes a project is a method of a `Proof`. Keep it so: no other query for
+  content, no public constructor of a proof. Never call the store from inside `Store::transaction`
+  (one connection: it would wait for itself). Once a release exists, a migration is never edited. A
+  new audit column goes at the end of `COLUMNS`, or old hashes stop matching.
 - **Security first**: the server is a network service with authentication. A threat model and
   `SECURITY.md` are reviewed before any first release, and a change to authentication,
   authorization, upload parsing or the audit log says in its pull request how it was tested
