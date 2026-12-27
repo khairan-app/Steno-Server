@@ -79,6 +79,81 @@ fn a_backup_is_private_complete_and_passes_the_check() {
     assert_eq!(check_backup(&folder).unwrap(), []);
 }
 
+/// The events of the database of a data directory or of a backup: their action and interface.
+fn logged(folder: &Path) -> Vec<(String, String, Option<String>)> {
+    raw(folder)
+        .prepare("SELECT action, interface, actor FROM audit_event ORDER BY seq")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+fn backups(folder: &Path) -> usize {
+    logged(folder).iter().filter(|(action, ..)| action == "backup_made").count()
+}
+
+#[test]
+fn a_backup_is_one_event_by_the_operator_in_the_log_and_in_the_copy() {
+    let world = World::new();
+    let before = logged(&world.orbis.tmp.data()).len();
+
+    let folder = world.back_up();
+
+    let live = logged(&world.orbis.tmp.data());
+    assert_eq!(live.len(), before + 1);
+    assert_eq!(live.last().unwrap(), &("backup_made".to_owned(), "admin".to_owned(), None));
+    // So that a restored server says when its backup was made.
+    assert_eq!(logged(&folder), live);
+    let dir = world.empty();
+    restore(at(200), &folder, &dir).unwrap();
+    let restored = logged(&dir);
+    assert_eq!(restored[restored.len() - 2].0, "backup_made");
+    assert_eq!(restored.last().unwrap().0, "restored");
+}
+
+#[test]
+fn without_its_event_there_is_no_backup() {
+    let world = World::new();
+    raw(&world.orbis.tmp.data())
+        .execute_batch("CREATE TRIGGER no_event BEFORE INSERT ON audit_event BEGIN SELECT RAISE(ABORT, 'made-up failure'); END")
+        .unwrap();
+
+    let done = Operator::open(&world.orbis.tmp.data()).unwrap().backup(at(100), &world.folder());
+
+    assert!(matches!(done, Err(Error::Database(_))), "{done:?}");
+    assert!(!world.folder().exists());
+    assert!(!world.orbis.tmp.data().join("last-backup").exists());
+}
+
+#[test]
+fn a_backup_refused_before_it_began_writes_no_event() {
+    let world = World::new();
+    let operator = Operator::open(&world.orbis.tmp.data()).unwrap();
+    std::fs::create_dir(world.folder()).unwrap();
+    let inside = world.orbis.tmp.data().join("backup");
+    let nowhere = world.orbis.tmp.0.join("not-there").join("backup");
+
+    for to in [world.folder(), inside, nowhere] {
+        assert!(operator.backup(at(100), &to).is_err(), "{to:?}");
+    }
+
+    assert_eq!(backups(&world.orbis.tmp.data()), 0);
+}
+
+#[test]
+fn a_backup_that_fails_after_its_event_keeps_it() {
+    let world = World::new();
+    std::fs::remove_file(world.orbis.tmp.data().join("files").join(world.orbis.files().pop().unwrap())).unwrap();
+
+    let done = Operator::open(&world.orbis.tmp.data()).unwrap().backup(at(100), &world.folder());
+
+    assert!(matches!(done, Err(Error::Damaged(_))), "{done:?}");
+    assert!(!world.folder().exists());
+    assert_eq!(backups(&world.orbis.tmp.data()), 1);
+}
+
 #[test]
 fn a_backup_holds_nothing_that_signs_anyone_in() {
     let world = World::new();

@@ -314,7 +314,7 @@ impl<K: Copy + Eq + Hash> Rate<K> {
 }
 
 /// Whether this address is one of the declared proxies.
-pub(super) fn declared(address: IpAddr, proxies: &[IpAddr]) -> bool {
+pub(crate) fn declared(address: IpAddr, proxies: &[IpAddr]) -> bool {
     let address = address.to_canonical();
     proxies.iter().any(|proxy| proxy.to_canonical() == address)
 }

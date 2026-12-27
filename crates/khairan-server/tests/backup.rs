@@ -73,6 +73,9 @@ fn a_backup_taken_beside_the_server_is_checked_and_restored() {
     assert_eq!(run(&["check", &backup, "--config", &config]), healthy);
     let (code, _, said) = run(&["backup", &backup, "--config", &config]);
     assert_eq!((code, said.as_str()), (Some(1), "cannot write the backup: there is already something there\n"));
+    // One event for the backup that was made, none for the one refused before it began.
+    let log = run(&["audit", "export", "--config", &config]).1;
+    assert_eq!(log.matches("\"action\":\"backup_made\"").count(), 1, "{log}");
 
     // The server has its data directory.
     let (code, _, said) = run(&["restore", &backup, "--config", &config]);
@@ -103,6 +106,25 @@ fn a_backup_taken_beside_the_server_is_checked_and_restored() {
     assert_eq!(run(&["check", "--config", elsewhere]), (Some(1), damaged.clone(), String::new()));
     std::fs::write(folder.0.join("backup").join("files").join("0".repeat(64)), "nobody's").unwrap();
     assert_eq!(run(&["check", &backup, "--config", &config]), (Some(1), damaged, String::new()));
+}
+
+/// A backup that cannot begin says why in a sentence.
+#[test]
+fn a_backup_of_a_server_never_started_or_of_an_earlier_version_is_refused_in_a_sentence() {
+    let folder = Folder::new();
+    let config = folder.site("127.0.0.1:0");
+    let backup = folder.0.join("backup").display().to_string();
+    let refused = |why: &str| {
+        let answer = run(&["backup", &backup, "--config", &config]);
+        assert_eq!(answer, (Some(1), String::new(), format!("cannot open the data directory: {why}\n")));
+        assert!(!folder.0.join("backup").exists());
+    };
+    refused("there is no database: start the server once first");
+
+    drop(Store::open(&folder.0.join("data")).unwrap());
+    let db = rusqlite::Connection::open(folder.0.join("data").join("server.db")).unwrap();
+    db.execute_batch("PRAGMA user_version = 0").unwrap();
+    refused("the database is of an earlier version: start this server once first");
 }
 
 fn sign_in(store: &Store, subject: &str) -> (Id, Tokens) {

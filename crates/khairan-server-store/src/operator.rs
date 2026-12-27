@@ -5,7 +5,8 @@
 //! sweeps nothing: it lists who signed in, names the first administrator, reads the audit log,
 //! checks the directory, copies it into a backup and exports what was shared, the two ways content
 //! leaves through it. Each of its writes to the database is a single SQLite transaction, which the
-//! database serialises with the server's, the head of the audit chain included.
+//! database serialises with the server's, the head of the audit chain included. A backup and an export
+//! write their event before anything leaves.
 
 use std::fs;
 use std::io::Write;

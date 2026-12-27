@@ -26,7 +26,7 @@ host, or with a backup, can read all of it**, meetings included: encrypting the 
 | Shared meetings | The file the app sent: summary, decisions, actions, and the transcript only when its sender ticked it. So the names and words of the people in the meeting, **members or not, of Orbis or not**. Beside it: who shared it, into which project, when the meeting started and ended | The members of the project. **An administrator who is not a member does not** | Until removed: nothing deletes one by itself | The person who shared it removes it in the app or under « Mon compte »; an owner of the project removes it in the app; the project is deleted; or an administrator withdraws everything a closed account shared |
 | Audit log | See [below](#the-audit-log) | Administrators; a project's owners for their project; each person for what they did and what is about them; who shared a meeting for that meeting | One year unless Orbis sets otherwise | With age only |
 | The server's own log lines | Route names, counts, durations, statuses; the id of a person or of a computer when they go past a limit (one line a window). No name, address of a person, title or token. A visitor's IP address is held in memory to limit sign-in attempts and is not written; how often a person signed in is counted in memory too, a day at most, under a digest of who they are at the provider | Whoever reads the host's logs | As the host keeps them: the server keeps no file | By the host's log rotation |
-| Backups | A copy of the database and the shared files at a date, without sign-ins | Whoever can read the backup | Until Orbis deletes it | Delete the folder |
+| Backups | A copy of the database and the shared files at a date, without sign-ins. The audit log says that a backup was made, not where it went | Whoever can read the backup | Until Orbis deletes it | Delete the folder |
 | Exports | What `khairan-server export-all` wrote: every shared meeting, and `export.json` with the projects, the names and addresses of their members and of who shared each meeting (« former member » and no address once erased), their roles and whether their account is closed. The audit log says that an export was made, not where it went | Whoever can read the folder: no sign-in protects it | Until Orbis deletes it | Delete the folder |
 | Copy made before an update | The database as it was, without sign-ins | Whoever can read the data directory | 30 days | By itself |
 
@@ -51,7 +51,7 @@ the identity provider no longer vouched for the person (`sign_in_ended`), projec
 a role, its change and its passing),
 groups chosen, renamed or removed, roles given to a group and gained or lost through one,
 meetings shared, updated or removed, **each meeting received by somebody's app**, accounts closed
-and reopened, names erased, the administrator role given or taken, restores, exports of everything by the operator,
+and reopened, names erased, the administrator role given or taken, restores, backups and exports of everything by the operator,
 downloads of the log, and an administrator's request for everything one person did. It holds ids only: the names are looked up
 when a page is read.
 
