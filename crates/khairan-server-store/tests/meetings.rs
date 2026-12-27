@@ -94,7 +94,7 @@ fn a_second_share_of_the_same_meeting_updates_ones_own_entry() {
 }
 
 #[test]
-fn nobody_replaces_withdraws_or_blocks_the_entry_of_another() {
+fn nobody_replaces_or_blocks_the_entry_of_another_and_only_an_owner_removes_it() {
     let o = Orbis::new();
     let share_id = new_id();
     let bobs = o.share(&o.bob, share_id, 100, "bob's minutes").unwrap();
@@ -103,7 +103,6 @@ fn nobody_replaces_withdraws_or_blocks_the_entry_of_another() {
     assert_eq!(adas.status, Status::Created);
     assert_ne!(adas.id, bobs.id);
     assert_eq!(o.read(&o.cleo, bobs.id).unwrap(), b"bob's minutes");
-    assert!(matches!(o.withdraw(&o.ada, bobs.id), Err(Error::NotYours)));
     assert!(matches!(o.withdraw(&o.cleo, bobs.id), Err(Error::NotYours)));
     assert!(matches!(o.withdraw(&o.dan, bobs.id), Err(Error::NotFound)));
     let takeover = o

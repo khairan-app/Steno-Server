@@ -60,6 +60,9 @@ pub(crate) enum Action {
     AdministratorRemovedByGroup,
     ProjectCreated,
     ProjectRenamed,
+    ProjectArchived,
+    ProjectReopened,
+    ProjectDeleted,
     RoleGranted,
     RoleChanged,
     RoleRemoved,
@@ -68,6 +71,8 @@ pub(crate) enum Action {
     /// The same bytes shared again.
     MeetingUnchanged,
     MeetingWithdrawn,
+    /// An owner removed what someone else had shared.
+    MeetingRemoved,
     FileFetched,
     EventsDeleted,
     /// The data directory was filled from a backup.
@@ -88,6 +93,9 @@ impl Action {
             Self::AdministratorRemovedByGroup => "administrator_removed_by_group",
             Self::ProjectCreated => "project_created",
             Self::ProjectRenamed => "project_renamed",
+            Self::ProjectArchived => "project_archived",
+            Self::ProjectReopened => "project_reopened",
+            Self::ProjectDeleted => "project_deleted",
             Self::RoleGranted => "role_granted",
             Self::RoleChanged => "role_changed",
             Self::RoleRemoved => "role_removed",
@@ -95,6 +103,7 @@ impl Action {
             Self::MeetingUpdated => "meeting_updated",
             Self::MeetingUnchanged => "meeting_unchanged",
             Self::MeetingWithdrawn => "meeting_withdrawn",
+            Self::MeetingRemoved => "meeting_removed",
             Self::FileFetched => "file_fetched",
             Self::EventsDeleted => "events_deleted",
             Self::Restored => "restored",

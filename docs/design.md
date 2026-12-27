@@ -226,7 +226,8 @@ start. Then every device is signed out, and the audit log gets `restored` with t
 
 **What a restore brings back**, printed by the command: this is the server as it was at the backup.
 People removed from a project since then can read it again, accounts closed since then are open
-again, and meetings withdrawn since then are back (G8): the owners have to look. The audit events
+again, meetings withdrawn or removed since then and projects deleted since then are back, and a
+project archived since then takes meetings again (G8): the owners have to look. The audit events
 written since the backup are gone, unless they were exported.
 
 What a person sees after it (contract, sync):
@@ -236,7 +237,7 @@ What a person sees after it (contract, sync):
 | Nothing changed | The app is signed out and asks to sign in; nothing is deleted, and the copies go on being updated |
 | A meeting was shared | Not listed any more: their copy is **deleted** at the next sync, after they sign in again. Who shared it shares it again, as a new entry |
 | A meeting was updated | The earlier version is listed again, and the app fetches it |
-| A meeting was withdrawn, or they unsubscribed or were removed | It is listed again and fetched again |
+| A meeting was withdrawn or removed, its project deleted, or they unsubscribed or were removed | It is listed again and fetched again |
 | Their account was closed before the backup | The app is still told it is closed, and deletes its copies |
 | Their account was closed since | The account is open again until it is closed again |
 | They signed in for the first time since | The server does not know them: a new person, with another `person_id`, so the app deletes nothing and the old copies stay |
@@ -283,6 +284,12 @@ serves calls in the order they come (`queue.rs`), and nothing waits for more tha
 this size therefore ends, in minutes, without errors. **If that is too slow** (not measured on a Linux
 server), the proposal is to commit the events of the reads that are waiting together, one transaction
 for several events, each read still answered after its commit; the log itself would not change.
+
+**Deleting a project** of 2,000 meetings with files of 50 kB, on the same machine, holds the connection
+for **0.3 s**, once: 5 ms up to the commit, the rest removing the files. They go before the connection
+is let go, as after a withdrawal: otherwise a share of the same bytes could name a file a moment before
+it is removed. A crash between the commit and the last file leaves unused files, which the next start
+removes.
 
 ### Data model (Proposal)
 
@@ -456,15 +463,27 @@ Project roles (a person's role is the highest of their own grant and their group
   Authors keep their originals, and the page says all of this before asking for a confirmation. An
   administrator deletes a project only when no owner with an open account is left, on an explicit action
   written to the audit log, without seeing any content.
+  - Archived is checked in the transaction that writes, after the role. The members, their roles and the
+    project's name still change. Archiving, reopening and deleting are the pages' only, never the app's.
+    The page asks for the name; the route takes the id alone, and refuses a query or a body.
+  - An administrator is refused (`has_owner`) while an owner has an open account, however long ago
+    that owner last signed in. This is asked in the transaction that deletes, so an owner named meanwhile
+    stops it. An administrator can first take the owners away, in so many words, or close their accounts,
+    then delete: every step is in the log, and the threat model says it.
+  - A deleted project has no page left, and the log holds no name. It keeps `project_deleted` (who, and
+    whether as an administrator) and the earlier events of the project, with the ids of its meetings and
+    of who shared them, for as long as the log is kept: the deletion writes no event per meeting.
 - **A project keeps an owner whose account is open**, unless an administrator says explicitly that
   it may be left without one. Closing an account is never held back by this.
 - **Anybody may leave** a project, whatever their role, the last owner excepted.
 - **Members are shown** with their role, who gave it and when, and a mark when an administrator gave
   them a role at any time since they joined, themselves included. Changing the role later does not
   remove the mark.
-- **The history of a project's members** is for its owners and for administrators: who was added,
-  changed or removed, by whom, as an owner or as an administrator, newest first. It is read from the
-  audit log, which holds ids; names are put in when it is shown.
+- **The history of a project** is for its owners and for administrators: who was added, changed or
+  removed, its renaming, archiving and reopening, and the meetings an owner removed, with who had shared
+  them and never a title; by whom, as an owner or as an administrator, newest first. It is read from the
+  audit log, which holds ids; names are put in when it is shown. An index of those actions alone serves
+  it, so that a page does not take longer as the log grows with every file fetched.
 - **The directory** is not public. Only who may manage a project can search it, for that project:
   three characters at least, against names and the part of the address before the `@` (the domain is
   in every address), twenty answers at most, open accounts only, 30 searches a minute and 200 a day
@@ -666,7 +685,8 @@ the table it reserves, `[company_ai]`; its own policies (transcripts allowed, sy
 
 - Events: sign-in and sign-out, device created or revoked; meeting shared, updated, moved, withdrawn, taken over by an owner; account closed; data restored from a backup;
   file fetched by the app; meeting opened in the web view; MCP tool call returning content; AI
-  question and the meetings it used; project archived, reopened or deleted; role granted or removed;
+  question and the meetings it used; project archived, reopened or deleted; meeting removed by an owner
+  (with who had shared it); role granted or removed;
   role gained or lost through a group;
   policy and team settings changed;
   link between meetings made or undone; administrator actions.
@@ -940,7 +960,9 @@ Before any first release this section is reviewed again with the implemented cod
 | The operator (host, database, backups) | Reads all stored content | Out of scope: the company hosts its own data. Documented in `SECURITY.md`; disk encryption and backup protection are the operator's |
 | A contributor, or a forged client | Uploads audio, a confidential meeting, a transcript that was not ticked | Upload checks G1, G3, G4; a refused file is never stored |
 | A contributor, or a forged client | Uploads a malicious file (zip bomb, huge fields, path tricks, invalid UTF-8) | The app's bounded reader (sizes, entries, decompressed size, field limits); only listed entries read; entry names never used as paths; files stored by hash |
-| A contributor | Replaces or withdraws someone else's meeting | Only the person who shared an entry updates, withdraws or moves it, except a project owner once they have left |
+| A contributor | Replaces or withdraws someone else's meeting | Only the person who shared an entry updates or moves it, except a project owner once they have left; a project owner may also remove it, and the log says whose it was |
+| An owner, or whoever holds their session | Removes what others shared, or deletes the project | Owners only, the deletion from the pages only, with the CSRF token; each is an event. Those who shared keep their own meetings. Residual: no undo but restoring a backup |
+| An administrator | Destroys a project that is not theirs | Only one with no owner whose account is open. Residual: they can close the owners' accounts or take their role away first, and then delete; the log holds each step, as an administrator |
 | A contributor holding a copy of someone else's file | Shares it before them, to claim the meeting or to block them (#85) | Each person has their own entry of a share id: nobody is blocked, and the copy is « shared by » the one who sent it. Residual: a changed copy can be shared, under the name of who changed it |
 | A reader | Shares a fetched copy into another project | The app does not send fetched copies, nor what was merged from them. Residual: a forged client, or an export opened elsewhere; the entry and the audit log name who shared it |
 | A contributor | Fakes the name of who shared | `shared_by` comes from the authenticated person, never from the file's free-text `sender` |

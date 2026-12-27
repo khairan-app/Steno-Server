@@ -57,6 +57,9 @@ and this section completed, before any first release. In short:
   closes their account.
 - A person reads a project only as one of its members (reader, contributor or owner). Being an
   administrator of the server gives **no access to content**.
+- A project's owners remove what others shared into it, never change it, and they archive or delete
+  it. An administrator deletes only a project that no owner with an open account is left to delete, but
+  can close the owners' accounts or take their role away first: the audit log holds each step.
 - Every read and every share is written to an audit log (who, what, when, through which
   interface), with ids only and no IP address. Its events are chained by hashes, which shows a
   change, a removal or a cut end, but not a log rewritten whole by someone with access to the host:

@@ -13,7 +13,7 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{AppendHeaders, IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
-use khairan_server_store::{Actor, Administration, Error, History, Id, Member, Named, Proof, Right, Role, Time, Tx};
+use khairan_server_store::{Actor, Administration, Error, History, Id, Member, Named, Project, Proof, Right, Role, Time, Tx};
 use serde_json::{Value, json};
 
 use super::{Refusal, create, id, may_create_projects, ok, role};
@@ -90,12 +90,15 @@ pub(super) fn routes(web: Arc<Web>) -> Router {
         .route("/web/api/sessions/{id}", delete(end_session))
         .route("/web/api/devices/{id}", delete(revoke_device))
         .route("/web/api/projects", get(projects).post(create_project))
-        .route("/web/api/projects/{id}", get(project).patch(rename_project))
+        .route("/web/api/projects/{id}", get(project).patch(rename_project).delete(delete_project))
+        .route("/web/api/projects/{id}/archive", post(archive))
+        .route("/web/api/projects/{id}/reopen", post(reopen))
         .route("/web/api/projects/{id}/members/{person}", put(give_role).delete(remove_member))
         .route("/web/api/projects/{id}/history", get(history))
         .route("/web/api/people", get(people))
         .route("/web/api/admin/people", get(all_people))
         .route("/web/api/admin/projects", get(all_projects))
+        .route("/web/api/admin/projects/{id}", delete(delete_unowned_project))
         .route("/web/api/admin/people/{id}/close", post(close_account))
         .route("/web/api/admin/people/{id}/revoke-devices", post(revoke_devices))
         .with_state(web)
@@ -266,9 +269,14 @@ async fn revoke_device(State(web): State<Arc<Web>>, Extension(actor): Extension<
     Ok(done())
 }
 
+/// A project as its member's pages see it.
+fn listed(project: &Project) -> Value {
+    json!({ "id": project.id.to_string(), "name": project.name, "role": role(project.role), "archived": project.archived })
+}
+
 async fn projects(State(web): State<Arc<Web>>, Extension(actor): Extension<Actor>) -> Answer {
     let projects = web.run(move |tx| tx.member_projects(&actor)?.iter().map(Proof::info).collect::<Result<Vec<_>, _>>()).await?;
-    let projects: Vec<Value> = projects.iter().map(|p| json!({ "id": p.id.to_string(), "name": p.name, "role": role(p.role) })).collect();
+    let projects: Vec<Value> = projects.iter().map(listed).collect();
     Ok(ok(&json!({ "projects": projects })))
 }
 
@@ -276,8 +284,7 @@ async fn create_project(State(web): State<Arc<Web>>, Extension(actor): Extension
     let name = field(&body, "name")?;
     let everyone = web.everyone_creates_projects;
     let project = web.run(move |tx| create(tx, everyone, &actor, &name)).await?;
-    let body = json!({ "id": project.id.to_string(), "name": project.name, "role": role(project.role) });
-    Ok((StatusCode::CREATED, [(header::CONTENT_TYPE, "application/json")], body.to_string()).into_response())
+    Ok((StatusCode::CREATED, [(header::CONTENT_TYPE, "application/json")], listed(&project).to_string()).into_response())
 }
 
 /// Whether the person has the administrator role.
@@ -320,17 +327,18 @@ fn member(m: &Member) -> Value {
 
 async fn project(State(web): State<Arc<Web>>, Extension(actor): Extension<Actor>, Path(project): Path<String>) -> Answer {
     let project = path_id(&project)?;
-    let (name, mine, may_manage, members) = web
+    let (name, mine, archived, may_manage, members) = web
         .run(move |tx| match tx.authorize(&actor, project, Right::Read) {
             Ok(proof) => {
                 let info = proof.info()?;
                 let may_manage = info.role == Role::Owner || administers(tx, &actor)?;
-                Ok((info.name, Some(info.role), may_manage, proof.members()?))
+                Ok((info.name, Some(info.role), info.archived, may_manage, proof.members()?))
             }
             // Not a member: the name and the members are the administrator's to see, no more.
             Err(Error::NotFound) if administers(tx, &actor)? => {
                 let administration = tx.administrator(&actor)?;
-                Ok((administration.project_name(project)?, None, true, administration.members(project)?))
+                let (name, archived) = administration.project_summary(project)?;
+                Ok((name, None, archived, true, administration.members(project)?))
             }
             Err(why) => Err(why),
         })
@@ -339,6 +347,7 @@ async fn project(State(web): State<Arc<Web>>, Extension(actor): Extension<Actor>
         "id": project.to_string(),
         "name": name,
         "role": mine.map(role),
+        "archived": archived,
         "may_manage": may_manage,
         "members": members.iter().map(member).collect::<Vec<_>>(),
     })))
@@ -356,6 +365,53 @@ async fn rename_project(
         Manager::Administrator(administration) => administration.rename(project, &name),
     })
     .await?;
+    Ok(done())
+}
+
+async fn archive(State(web): State<Arc<Web>>, Extension(actor): Extension<Actor>, Path(project): Path<String>) -> Answer {
+    let project = path_id(&project)?;
+    web.run(move |tx| tx.authorize(&actor, project, Right::Manage)?.archive()).await?;
+    Ok(done())
+}
+
+async fn reopen(State(web): State<Arc<Web>>, Extension(actor): Extension<Actor>, Path(project): Path<String>) -> Answer {
+    let project = path_id(&project)?;
+    web.run(move |tx| tx.authorize(&actor, project, Right::Manage)?.reopen()).await?;
+    Ok(done())
+}
+
+/// A deletion is the path and nothing else: a query or a body would be somebody asking for
+/// something that this does not do.
+fn nothing_else(query: Option<&str>, body: &Bytes) -> Result<(), Denied> {
+    if query.is_some() || !body.is_empty() {
+        return Err(unreadable("a deletion takes the id only"));
+    }
+    Ok(())
+}
+
+async fn delete_project(
+    State(web): State<Arc<Web>>,
+    Extension(actor): Extension<Actor>,
+    Path(project): Path<String>,
+    RawQuery(raw): RawQuery,
+    body: Bytes,
+) -> Answer {
+    let project = path_id(&project)?;
+    nothing_else(raw.as_deref(), &body)?;
+    web.run(move |tx| tx.authorize(&actor, project, Right::Manage)?.delete()).await?;
+    Ok(done())
+}
+
+async fn delete_unowned_project(
+    State(web): State<Arc<Web>>,
+    Extension(actor): Extension<Actor>,
+    Path(project): Path<String>,
+    RawQuery(raw): RawQuery,
+    body: Bytes,
+) -> Answer {
+    let project = path_id(&project)?;
+    nothing_else(raw.as_deref(), &body)?;
+    web.run(move |tx| tx.administrator(&actor)?.delete_project(project)).await?;
     Ok(done())
 }
 
@@ -478,7 +534,10 @@ async fn all_projects(State(web): State<Arc<Web>>, Extension(actor): Extension<A
     let projects = web.run(move |tx| tx.administrator(&actor)?.projects()).await?;
     let projects: Vec<Value> = projects
         .iter()
-        .map(|p| json!({ "id": p.id.to_string(), "name": p.name, "members": p.members, "owners": p.owners, "meetings": p.meetings }))
+        .map(|p| {
+            json!({ "id": p.id.to_string(), "name": p.name, "members": p.members, "owners": p.owners, "meetings": p.meetings,
+                    "archived": p.archived })
+        })
         .collect();
     Ok(ok(&json!({ "projects": projects })))
 }

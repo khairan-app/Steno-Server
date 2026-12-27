@@ -171,7 +171,7 @@ impl World {
         for (name, value) in headers {
             request.push_str(&format!("{name}: {value}\r\n"));
         }
-        if ["POST", "PUT", "PATCH"].contains(&method) {
+        if ["POST", "PUT", "PATCH"].contains(&method) || !body.is_empty() {
             request.push_str(&format!("Content-Length: {}\r\n", body.len()));
         }
         request.push_str("\r\n");

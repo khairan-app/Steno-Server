@@ -130,6 +130,9 @@ impl IntoResponse for Refusal {
             Error::Conflict | Error::LastOwner => (StatusCode::CONFLICT, "conflict", "conflicts with what the server holds"),
             Error::Outdated => (StatusCode::CONFLICT, "outdated", "not later than the stored version"),
             Error::LimitReached => (StatusCode::CONFLICT, "limit_reached", "a limit is reached"),
+            Error::Archived => (StatusCode::CONFLICT, "archived", "the project is archived"),
+            Error::HasOwner => (StatusCode::CONFLICT, "has_owner", "the project has an owner"),
+            Error::NotShared => (StatusCode::PRECONDITION_FAILED, "not_shared", "no entry to replace"),
             Error::InvalidInput(_) => (StatusCode::BAD_REQUEST, "invalid_request", "the request cannot be read"),
             fault => return server_fault(fault),
         };
@@ -212,7 +215,8 @@ fn role(role: Role) -> &'static str {
 }
 
 fn project_json(project: &Project) -> Value {
-    json!({ "id": project.id.to_string(), "name": project.name, "role": role(project.role), "subscribed": project.subscribed })
+    json!({ "id": project.id.to_string(), "name": project.name, "role": role(project.role), "subscribed": project.subscribed,
+            "archived": project.archived })
 }
 
 async fn projects(State(api): State<Arc<Api>>, Extension(actor): Extension<Actor>) -> Result<Response, Refusal> {
@@ -436,6 +440,14 @@ async fn sync(State(api): State<Arc<Api>>, Extension(actor): Extension<Actor>, h
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What the routes that share will answer: the store decides, this maps it.
+    #[test]
+    fn a_share_refused_by_an_archived_project_or_a_missing_entry_has_its_status() {
+        for (error, status) in [(Error::Archived, 409), (Error::NotShared, 412), (Error::HasOwner, 409)] {
+            assert_eq!(Refusal(error).into_response().status(), status);
+        }
+    }
 
     #[test]
     fn a_device_is_let_through_once_a_minute_and_then_forgotten() {

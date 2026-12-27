@@ -58,7 +58,8 @@ CREATE TABLE project (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
     created_by TEXT NOT NULL REFERENCES person (id),
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    archived_at INTEGER
 ) STRICT;
 
 CREATE TABLE project_grant (

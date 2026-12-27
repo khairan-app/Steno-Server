@@ -32,6 +32,8 @@ struct World {
     store: Store,
     people: Vec<Actor>,
     entries: Vec<Id>,
+    owner: Actor,
+    project: Id,
 }
 
 /// One project of [`MEETINGS`] meetings, each with a file of its own of `size` bytes, and
@@ -88,7 +90,7 @@ fn world(size: usize) -> World {
         })
         .unwrap();
     let entries = entries.into_iter().map(|(id, _)| id).collect();
-    World { root, store, people, entries }
+    World { root, store, people, entries, owner, project }
 }
 
 /// One read as the API makes it, with the time it waited for the write lock.
@@ -215,4 +217,23 @@ fn how_long_the_server_waits_while_it_is_backed_up() {
     println!("without a backup: 99th percentile {p99:?}, longest {max:?}");
     let (took, (p99, max)) = longest(true);
     println!("during a backup of {MEETINGS} files of 50 kB, which took {took:?}: 99th percentile {p99:?}, longest {max:?}");
+}
+
+#[test]
+#[ignore = "a measure, run by hand in a release build"]
+fn how_long_a_project_of_two_thousand_meetings_takes_to_delete() {
+    let world = world(50_000);
+    let start = Instant::now();
+    let mut committed = Duration::ZERO;
+    world
+        .store
+        .transaction(Time::now(), |tx| {
+            tx.authorize(&world.owner, world.project, Right::Manage)?.delete()?;
+            committed = start.elapsed();
+            Ok(())
+        })
+        .unwrap();
+    let took = start.elapsed();
+    println!("deleting {MEETINGS} files of 50 kB: {took:?} on the connection, {committed:?} of it before the commit");
+    assert_eq!(fs::read_dir(world.root.0.join("data").join("files")).unwrap().count(), 0);
 }

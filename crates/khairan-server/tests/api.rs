@@ -158,6 +158,26 @@ impl World {
             .unwrap();
     }
 
+    /// Zoe takes a role in the project, as an administrator.
+    async fn join(&self, role: Role) {
+        let (zoe, project) = (self.zoe.actor, self.project);
+        self.data
+            .run(move |store| store.transaction(Time::now(), |tx| tx.administrator(&zoe)?.grant(project, zoe.person, role, false)))
+            .await
+            .unwrap();
+    }
+
+    async fn close(&self, who: &Person) {
+        let (zoe, gone) = (self.zoe.actor, who.actor.person);
+        self.data.run(move |store| store.transaction(Time::now(), |tx| tx.administrator(&zoe)?.close_account(gone))).await.unwrap();
+    }
+
+    /// As the pages do it, for Ada.
+    async fn as_ada(&self, work: impl FnOnce(khairan_server_store::Proof<'_>) -> Result<(), khairan_server_store::Error> + Send + 'static) {
+        let (ada, project) = (self.ada.actor, self.project);
+        self.data.run(move |store| store.transaction(Time::now(), |tx| work(tx.authorize(&ada, project, Right::Manage)?))).await.unwrap();
+    }
+
     fn file(&self) -> String {
         format!("/api/v1/meetings/{}/file", self.entry)
     }
@@ -266,7 +286,7 @@ async fn projects_are_listed_to_members_and_created_with_their_creator_as_owner(
     let listed = world.call(&world.cleo, "GET", "/api/v1/projects").await.json();
     assert_eq!(
         listed,
-        json!({ "projects": [{ "id": world.project.to_string(), "name": "Tamarin API", "role": "reader", "subscribed": false }] })
+        json!({ "projects": [{ "id": world.project.to_string(), "name": "Tamarin API", "role": "reader", "subscribed": false, "archived": false }] })
     );
     let dan = bearer(world.dan.token());
     let post = |body: &'static str| world.send("POST", "/api/v1/projects", &dan, body);
@@ -457,15 +477,89 @@ async fn a_revoked_device_and_a_closed_account_are_unauthorized() {
 async fn a_meeting_is_withdrawn_by_who_shared_it() {
     let world = World::new().await;
     let path = format!("/api/v1/meetings/{}", world.entry);
-    for who in [&world.ada, &world.cleo] {
-        assert_eq!(world.call(who, "DELETE", &path).await.refusal(), (403, "not_yours".to_owned()));
-    }
+    assert_eq!(world.call(&world.cleo, "DELETE", &path).await.refusal(), (403, "not_yours".to_owned()));
     assert_eq!(world.call(&world.dan, "DELETE", &path).await.refusal(), not_found());
     let answer = world.call(&world.bob, "DELETE", &path).await;
     assert_eq!((answer.status, answer.body.as_str()), (204, ""));
     assert_eq!(std::fs::read_dir(world.folder.0.join("data").join("files")).unwrap().count(), 0);
     assert_eq!(world.call(&world.bob, "DELETE", &path).await.refusal(), not_found());
-    assert_eq!(world.logged("meeting_withdrawn"), 1);
+    assert_eq!((world.logged("meeting_withdrawn"), world.logged("meeting_removed")), (1, 0));
+}
+
+#[tokio::test]
+async fn an_owner_removes_what_another_shared_and_no_administrator_does_without_being_one() {
+    let world = World::new().await;
+    let path = format!("/api/v1/meetings/{}", world.entry);
+    assert_eq!(world.call(&world.zoe, "DELETE", &path).await.refusal(), not_found());
+    world.join(Role::Reader).await;
+    assert_eq!(world.call(&world.zoe, "DELETE", &path).await.refusal(), (403, "not_yours".to_owned()));
+    world.join(Role::Contributor).await;
+    assert_eq!(world.call(&world.zoe, "DELETE", &path).await.refusal(), (403, "not_yours".to_owned()));
+    let answer = world.call(&world.ada, "DELETE", &path).await;
+    assert_eq!((answer.status, answer.body.as_str()), (204, ""));
+    assert_eq!((world.logged("meeting_withdrawn"), world.logged("meeting_removed")), (0, 1));
+    for who in [&world.ada, &world.bob, &world.cleo] {
+        assert_eq!(world.call(who, "GET", &world.file()).await.refusal(), not_found());
+    }
+}
+
+#[tokio::test]
+async fn an_owner_removes_what_a_person_who_left_had_shared() {
+    let world = World::new().await;
+    world.close(&world.bob).await;
+    let path = format!("/api/v1/meetings/{}", world.entry);
+    assert_eq!(world.call(&world.cleo, "DELETE", &path).await.refusal(), (403, "not_yours".to_owned()));
+    world.join(Role::Owner).await;
+    assert_eq!(world.call(&world.zoe, "DELETE", &path).await.status, 204);
+    assert_eq!(world.logged("meeting_removed"), 1);
+}
+
+#[tokio::test]
+async fn an_archived_project_is_read_and_synced_as_before_and_still_emptied() {
+    let world = World::new().await;
+    world.as_ada(|project| project.archive()).await;
+    let listed = world.call(&world.cleo, "GET", "/api/v1/projects").await.json();
+    assert_eq!(listed["projects"][0]["archived"], true);
+    world.subscribe(&world.cleo).await;
+    assert_eq!(world.sync("cleo").await["projects"][0]["meetings"][0]["id"], world.entry.to_string());
+    assert_eq!(world.call(&world.cleo, "GET", &world.file()).await.status, 200);
+    assert_eq!(world.call(&world.cleo, "DELETE", &format!("/api/v1/subscriptions/{}", world.project)).await.status, 204);
+    assert_eq!(world.call(&world.bob, "DELETE", &format!("/api/v1/meetings/{}", world.entry)).await.status, 204);
+}
+
+#[tokio::test]
+async fn a_deleted_project_is_found_by_no_route() {
+    let world = World::new().await;
+    world.subscribe(&world.cleo).await;
+    let (project, entry) = (world.project, world.entry);
+    world.as_ada(|project| project.delete()).await;
+    for who in [&world.ada, &world.bob, &world.cleo] {
+        for (method, path) in [
+            ("GET", world.file()),
+            ("DELETE", format!("/api/v1/meetings/{entry}")),
+            ("PUT", format!("/api/v1/subscriptions/{project}")),
+            ("DELETE", format!("/api/v1/subscriptions/{project}")),
+        ] {
+            assert_eq!(world.call(who, method, &path).await.refusal(), not_found(), "{method} {path}");
+        }
+        assert_eq!(world.call(who, "GET", "/api/v1/projects").await.json(), json!({ "projects": [] }));
+    }
+    assert_eq!(world.sync("cleo").await["projects"], json!([]));
+    assert_eq!(std::fs::read_dir(world.folder.0.join("data").join("files")).unwrap().count(), 0);
+}
+
+/// The pages end a project, never the app.
+#[tokio::test]
+async fn the_app_cannot_end_a_project() {
+    let world = World::new().await;
+    let id = world.project;
+    for (method, path) in [("DELETE", format!("/api/v1/projects/{id}")), ("POST", format!("/api/v1/projects/{id}/archive"))] {
+        assert_eq!(world.call(&world.ada, method, &path).await.status, 404, "{path}");
+    }
+    for path in [format!("/web/api/projects/{id}"), format!("/web/api/admin/projects/{id}")] {
+        assert_eq!(world.call(&world.ada, "DELETE", &path).await.status, 401, "{path}");
+    }
+    assert_eq!((world.logged("project_deleted"), world.logged("project_archived")), (0, 0));
 }
 
 #[tokio::test]
@@ -484,7 +578,7 @@ async fn a_manifest_past_the_contract_limits_is_an_error_and_never_a_part() {
     db.execute_batch(&format!(
         "BEGIN;
          WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 26)
-         INSERT INTO project SELECT printf('00000000-0000-4000-8000-%012d', i), 'Made-up', '{ada}', 0 FROM n;
+         INSERT INTO project SELECT printf('00000000-0000-4000-8000-%012d', i), 'Made-up', '{ada}', 0, NULL FROM n;
          INSERT INTO project_grant SELECT id, '{ada}', 'owner', '{ada}', 0, 0 FROM project WHERE name = 'Made-up';
          INSERT INTO subscription SELECT '{ada}', id FROM project WHERE name = 'Made-up';
          WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 50000)

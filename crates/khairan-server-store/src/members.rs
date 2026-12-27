@@ -95,6 +95,7 @@ pub struct AdminProject {
     pub members: i64,
     pub owners: i64,
     pub meetings: i64,
+    pub archived: bool,
 }
 
 // Names stay out: what is printed may end up in a log.
@@ -261,10 +262,10 @@ impl Administration<'_> {
         self.tx.find_people(query)
     }
 
-    /// The project's name, for an administrator who is not a member.
-    pub fn project_name(&self, project: Id) -> Result<String, Error> {
-        let sql = "SELECT name FROM project WHERE id = ?1";
-        self.tx.db.query_row(sql, [project], |r| r.get(0)).optional()?.ok_or(Error::NotFound)
+    /// The project's name, and whether it is archived, for an administrator who is not a member.
+    pub fn project_summary(&self, project: Id) -> Result<(String, bool), Error> {
+        let sql = "SELECT name, archived_at IS NOT NULL FROM project WHERE id = ?1";
+        self.tx.db.query_row(sql, [project], |r| Ok((r.get(0)?, r.get(1)?))).optional()?.ok_or(Error::NotFound)
     }
 
     /// Everybody who ever signed in.
@@ -282,14 +283,22 @@ impl Administration<'_> {
                      (SELECT count(*) FROM project_grant g WHERE g.project_id = p.id),
                      (SELECT count(*) FROM project_grant g JOIN person o ON o.id = g.person_id
                       WHERE g.project_id = p.id AND g.role = 'owner' AND o.closed_at IS NULL),
-                     (SELECT count(*) FROM shared_meeting m WHERE m.project_id = p.id)
+                     (SELECT count(*) FROM shared_meeting m WHERE m.project_id = p.id),
+                     p.archived_at IS NOT NULL
                    FROM project p ORDER BY p.name, p.id";
         let projects = self
             .tx
             .db
             .prepare(sql)?
             .query_map([], |r| {
-                Ok(AdminProject { id: r.get(0)?, name: r.get(1)?, members: r.get(2)?, owners: r.get(3)?, meetings: r.get(4)? })
+                Ok(AdminProject {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    members: r.get(2)?,
+                    owners: r.get(3)?,
+                    meetings: r.get(4)?,
+                    archived: r.get(5)?,
+                })
             })?
             .collect::<Result<_, _>>()?;
         Ok(projects)

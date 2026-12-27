@@ -17,6 +17,12 @@ pub enum Error {
     LimitReached,
     /// The project would be left without an owner whose account is open.
     LastOwner,
+    /// The project is archived: it takes nothing new.
+    Archived,
+    /// Only a replacement was asked, and the person has no such entry any more.
+    NotShared,
+    /// An owner whose account is open is left: deleting the project is theirs.
+    HasOwner,
     InvalidInput(&'static str),
     /// Another process holds the data directory.
     InUse,
@@ -62,6 +68,9 @@ impl std::fmt::Display for Error {
             Self::Outdated => "not later than the stored version",
             Self::LimitReached => "limit reached",
             Self::LastOwner => "the project would have no owner left",
+            Self::Archived => "the project is archived",
+            Self::NotShared => "no entry to replace",
+            Self::HasOwner => "the project has an owner",
             Self::InvalidInput(what) => return write!(f, "invalid input: {what}"),
             Self::InUse => "the data directory is in use by another process",
             Self::UnsafeDirectory => "the data directory can be reached by others than its owner (expected mode 700)",

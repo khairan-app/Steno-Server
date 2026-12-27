@@ -14,7 +14,8 @@ use crate::value::Id;
 /// index again.
 macro_rules! history_actions {
     () => {
-        "('project_created', 'project_renamed', 'role_granted', 'role_changed', 'role_removed')"
+        "('project_created', 'project_renamed', 'project_archived', 'project_reopened', 'role_granted', \
+          'role_changed', 'role_removed', 'meeting_removed')"
     };
 }
 pub(crate) use history_actions;
