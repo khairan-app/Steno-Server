@@ -27,6 +27,7 @@ fn info() -> Info {
         name: "Orbis".to_owned(),
         public_url: ORIGIN.to_owned(),
         policy: Policy { transcripts_allowed: true, min_sync_interval_s: 1800, max_file_bytes: 33_554_432 },
+        team_settings: None,
     }
 }
 

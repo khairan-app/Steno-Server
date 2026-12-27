@@ -9,11 +9,13 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use aws_lc_rs::digest::{SHA256, digest};
 use common::Folder;
 use khairan_server::api::app;
 use khairan_server::config::Policy;
 use khairan_server::data::Data;
 use khairan_server::http::{Info, Limits, Log, serve};
+use khairan_server::team_settings::{TeamSettings, load};
 use khairan_server_store::{Actor, CheckedMeeting, Id, MeetingFacts, Operator, Right, Role, SignIn, Store, Time, Tokens, Verification};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -77,7 +79,12 @@ const MINUTES: &[u8] = b"made-up minutes of the made-up company";
 
 impl World {
     async fn new() -> Self {
+        Self::with_team_settings(None).await
+    }
+
+    async fn with_team_settings(text: Option<&str>) -> Self {
         let folder = Folder::new();
+        let team_settings = text.map(|text| team_file(&folder, text));
         let dir = folder.0.join("data");
         let store = Store::open(&dir).unwrap();
         let [ada, bob, cleo, dan, zoe] = ["ada", "bob", "cleo", "dan", "zoe"].map(|name| sign_in(&store, name));
@@ -100,37 +107,27 @@ impl World {
             })
             .unwrap();
 
-        let info = Info {
-            everyone_creates_projects: true,
-            old_after_days: None,
-            server_id: store.server_id().to_string(),
-            name: "Orbis".to_owned(),
-            public_url: "https://khairan.orbis.example".to_owned(),
-            policy: Policy { transcripts_allowed: true, min_sync_interval_s: 3600, max_file_bytes: 33_554_432 },
-        };
+        let server_id = store.server_id().to_string();
         let data = Data::new(store);
         let lines = Arc::new(Mutex::new(Vec::new()));
-        let sink = lines.clone();
-        let log: Log = Arc::new(move |line| sink.lock().unwrap().push(line.to_string()));
-        let limits = Limits::default();
-        let router = app(&info, data.clone(), axum::Router::new(), Arc::new(SystemTime::now), &limits, log, Default::default());
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        tokio::spawn(serve(listener, router, None, limits, std::future::pending()));
+        let address = listening(server_id, data.clone(), lines.clone(), team_settings).await;
         let etag = format!("\"sha256:{}\"", shared.file);
         Self { address, data, lines, project, entry: shared.id, etag, ada, bob, cleo, dan, zoe, folder }
     }
 
+    /// The server started once more over the same store, with these team settings.
+    async fn restarted(&self, team_settings: Option<&str>) -> SocketAddr {
+        let server_id = self.data.run(|store| Ok(store.server_id().to_string())).await.unwrap();
+        let team_settings = team_settings.map(|text| self.team_file(text));
+        listening(server_id, self.data.clone(), self.lines.clone(), team_settings).await
+    }
+
+    fn team_file(&self, text: &str) -> Arc<TeamSettings> {
+        team_file(&self.folder, text)
+    }
+
     async fn send(&self, method: &str, path: &str, headers: &str, body: &str) -> Answer {
-        let mut stream = TcpStream::connect(self.address).await.unwrap();
-        let length = if body.is_empty() { String::new() } else { format!("Content-Length: {}\r\n", body.len()) };
-        let request =
-            format!("{method} {path} HTTP/1.1\r\nHost: khairan.orbis.example\r\nConnection: close\r\n{headers}{length}\r\n{body}");
-        // The server may refuse and close before everything is written.
-        let _ = stream.write_all(request.as_bytes()).await;
-        let mut all = Vec::new();
-        let _ = tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut all)).await.unwrap();
-        Answer::read(&all)
+        send_to(self.address, method, path, headers, body).await
     }
 
     async fn call(&self, who: &Person, method: &str, path: &str) -> Answer {
@@ -149,6 +146,12 @@ impl World {
     fn logged(&self, action: &str) -> i64 {
         let db = rusqlite::Connection::open(self.folder.0.join("data").join("server.db")).unwrap();
         db.query_row("SELECT count(*) FROM audit_event WHERE action = ?1", [action], |r| r.get(0)).unwrap()
+    }
+
+    /// How many events the log holds.
+    fn events(&self) -> i64 {
+        let db = rusqlite::Connection::open(self.folder.0.join("data").join("server.db")).unwrap();
+        db.query_row("SELECT count(*) FROM audit_event", [], |r| r.get(0)).unwrap()
     }
 
     async fn subscribe(&self, who: &Person) {
@@ -187,6 +190,43 @@ impl World {
     fn file(&self) -> String {
         format!("/api/v1/meetings/{}/file", self.entry)
     }
+}
+
+fn team_file(folder: &Folder, text: &str) -> Arc<TeamSettings> {
+    let file = folder.0.join("team.toml");
+    std::fs::write(&file, text).unwrap();
+    Arc::new(load(&file).unwrap())
+}
+
+/// The real service over this store, on a loopback port.
+async fn listening(server_id: String, data: Data, lines: Arc<Mutex<Vec<String>>>, team_settings: Option<Arc<TeamSettings>>) -> SocketAddr {
+    let info = Info {
+        everyone_creates_projects: true,
+        old_after_days: None,
+        server_id,
+        name: "Orbis".to_owned(),
+        public_url: "https://khairan.orbis.example".to_owned(),
+        policy: Policy { transcripts_allowed: true, min_sync_interval_s: 3600, max_file_bytes: 33_554_432 },
+        team_settings,
+    };
+    let log: Log = Arc::new(move |line| lines.lock().unwrap().push(line.to_string()));
+    let limits = Limits::default();
+    let router = app(&info, data, axum::Router::new(), Arc::new(SystemTime::now), &limits, log, Default::default());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(serve(listener, router, None, limits, std::future::pending()));
+    address
+}
+
+async fn send_to(address: SocketAddr, method: &str, path: &str, headers: &str, body: &str) -> Answer {
+    let mut stream = TcpStream::connect(address).await.unwrap();
+    let length = if body.is_empty() { String::new() } else { format!("Content-Length: {}\r\n", body.len()) };
+    let request = format!("{method} {path} HTTP/1.1\r\nHost: khairan.orbis.example\r\nConnection: close\r\n{headers}{length}\r\n{body}");
+    // The server may refuse and close before everything is written.
+    let _ = stream.write_all(request.as_bytes()).await;
+    let mut all = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut all)).await.unwrap();
+    Answer::read(&all)
 }
 
 fn bearer(token: &str) -> String {
@@ -614,10 +654,95 @@ async fn the_app_cannot_end_a_project() {
     assert_eq!((world.logged("project_deleted"), world.logged("project_archived")), (0, 0));
 }
 
+const ORBIS: &str = include_str!("team-settings.toml");
+
+fn sha256(body: &str) -> String {
+    let hash = digest(&SHA256, body.as_bytes());
+    format!("sha256:{}", hash.as_ref().iter().map(|b| format!("{b:02x}")).collect::<String>())
+}
+
 #[tokio::test]
-async fn there_are_no_team_settings_yet() {
+async fn without_a_file_there_are_no_team_settings() {
     let world = World::new().await;
-    assert_eq!(world.call(&world.ada, "GET", "/api/v1/team-settings?format=1").await.refusal(), not_found());
+    for path in ["/api/v1/team-settings?format=1", "/api/v1/team-settings"] {
+        assert_eq!(world.call(&world.ada, "GET", path).await.refusal(), not_found(), "{path}");
+    }
+    assert_eq!(world.sync("ada").await["team_settings_etag"], Value::Null);
+}
+
+#[tokio::test]
+async fn anyone_signed_in_is_handed_the_team_settings_without_comments_or_retention() {
+    let world = World::with_team_settings(Some(ORBIS)).await;
+    let path = "/api/v1/team-settings?format=1";
+    assert_eq!(world.send("GET", path, "", "").await.refusal(), (401, "unauthorized".to_owned()));
+    let events = world.events();
+    let answer = world.call(&world.dan, "GET", path).await;
+    assert_eq!((answer.status, answer.header("content-type")), (200, Some("application/toml")));
+    assert_eq!(answer.header("etag"), Some(format!("\"{}\"", sha256(&answer.body)).as_str()));
+    let handed: toml::Table = answer.body.parse().unwrap();
+    let mut expected: toml::Table = ORBIS.parse().unwrap();
+    let privacy = expected["privacy"].as_table_mut().unwrap();
+    privacy.remove("transcript_retention_days");
+    privacy.remove("audio_retention_days");
+    assert_eq!(handed, expected);
+    assert!(!answer.body.contains('#') && !answer.body.contains("retention"), "{}", answer.body);
+    assert_eq!(world.events(), events);
+
+    for query in ["format=2", "other=a&format=1", "format=1&other"] {
+        assert_eq!(world.call(&world.ada, "GET", &format!("/api/v1/team-settings?{query}")).await.body, answer.body, "{query}");
+    }
+    for query in [
+        "",
+        "?",
+        "?format",
+        "?format=",
+        "?format=0",
+        "?format=abc",
+        "?format=-1",
+        "?format=%2B1",
+        "?format=+1",
+        "?format=99999999999999999999",
+        "?format=1&format=1",
+        "?format=1&format=2",
+        "?Format=1",
+    ] {
+        let refused = world.call(&world.ada, "GET", &format!("/api/v1/team-settings{query}")).await;
+        assert_eq!(refused.refusal(), (400, "invalid_request".to_owned()), "{query}");
+    }
+
+    let tag = answer.header("etag").unwrap();
+    let headers = format!("{}If-None-Match: {tag}\r\n", bearer(world.ada.token()));
+    let unchanged = world.send("GET", path, &headers, "").await;
+    assert_eq!((unchanged.status, unchanged.body.as_str(), unchanged.header("etag")), (304, "", Some(tag)));
+}
+
+#[tokio::test]
+async fn the_manifest_changes_with_the_team_settings_and_a_computer_that_was_up_to_date_sees_it() {
+    let manifest = async |text: Option<&str>, etag: &str| {
+        let world = World::with_team_settings(text).await;
+        let headers = format!("{}If-None-Match: {etag}\r\n", bearer(world.ada.token()));
+        let answer = world.send("GET", "/api/v1/sync", &headers, "").await;
+        (world, answer)
+    };
+    // One server, restarted with another file: the store is kept, what is handed out is not.
+    let (world, first) = manifest(Some(ORBIS), "\"none\"").await;
+    let settings = world.call(&world.ada, "GET", "/api/v1/team-settings?format=1").await;
+    assert_eq!(first.json()["team_settings_etag"], sha256(&settings.body));
+    let held = first.header("etag").unwrap().to_owned();
+    let computer = async |text: Option<&str>| {
+        let address = world.restarted(text).await;
+        let another = world.data.run(|store| Ok(sign_in(store, "ada"))).await.unwrap();
+        let headers = format!("{}If-None-Match: {held}\r\n", bearer(another.token()));
+        send_to(address, "GET", "/api/v1/sync", &headers, "").await
+    };
+    assert_eq!(computer(Some(ORBIS)).await.status, 304);
+    assert_eq!(computer(Some(&ORBIS.replace("ask ada", "ask bob"))).await.status, 304);
+    for text in [Some(ORBIS.replace("Brindille", "Glycine")), None] {
+        let answer = computer(text.as_deref()).await;
+        assert_eq!(answer.status, 200);
+        assert_ne!(answer.header("etag"), Some(held.as_str()));
+        assert_eq!(answer.json()["team_settings_etag"] == Value::Null, text.is_none());
+    }
 }
 
 /// A project that grows after people subscribed can take a manifest past what the app accepts:

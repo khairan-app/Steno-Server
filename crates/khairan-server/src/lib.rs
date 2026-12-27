@@ -11,4 +11,5 @@ pub mod metrics;
 pub mod oauth;
 pub mod pages;
 pub mod sign_in;
+pub mod team_settings;
 pub mod version;

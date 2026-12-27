@@ -15,6 +15,7 @@ use khairan_server::http::{Info, Limits, Line, Log, panic_report, serve, stop_si
 use khairan_server::metrics::{self, Metrics};
 use khairan_server::oauth;
 use khairan_server::sign_in::{Provider, outbound};
+use khairan_server::team_settings::{self, TeamSettings};
 use khairan_server::version;
 use khairan_server_outbound::ask_own_health;
 use khairan_server_store::{Creators, Id, Operator, Person, Rules, ServedBy, Store, Time, Verification, check_backup, restore};
@@ -175,12 +176,14 @@ fn load(file: PathBuf) -> Option<Config> {
 /// Serves until the stop signal. The store opens before the port does: nothing listens for a
 /// server that cannot keep what it is sent.
 fn start(config: Config) -> Result<(), String> {
+    let team_settings = team_settings_of(&config)?.map(Arc::new);
     let store = Store::open(&config.data_dir).map_err(|e| format!("cannot open the data directory: {e}"))?;
     let info = Info {
         server_id: store.server_id().to_string(),
         name: config.name.clone(),
         public_url: config.public_url.clone(),
         policy: config.policy,
+        team_settings,
         everyone_creates_projects: config.project_creators.is_none(),
         old_after_days: config.old_after_days,
     };
@@ -202,6 +205,9 @@ async fn listen(config: Config, info: Info, data: Data, updated: bool) -> Result
         let kept = "the database is kept as it was for 30 days, as server.db.before-update in the data directory";
         log(Line::info("database_updated").said("why", kept));
     }
+    if let Some(why) = info.team_settings.as_deref().and_then(TeamSettings::left_out) {
+        log(Line::warn("team_settings_left_out").said("why", &why));
+    }
     let metrics = Arc::new(Metrics::default());
     let limits = Limits::default();
     if let Some(at) = config.metrics {
@@ -219,7 +225,7 @@ async fn listen(config: Config, info: Info, data: Data, updated: bool) -> Result
     let app = app(&info, data.clone(), sign_in, clock, &limits, log.clone(), metrics.clone());
     // Last of what can fail, so that the log says what the server served with, and before the
     // retention deletes anything.
-    let rules = rules(&config);
+    let rules = rules(&config, info.team_settings.as_deref());
     data.run(move |store| store.keep_rules(Time::now(), &rules)).await.map_err(|e| format!("cannot keep the policy: {e}"))?;
     tokio::spawn(maintain_daily(data, config.audit_retention_days, log, metrics));
     serve(listener, app, config.tls.map(TlsAcceptor::from), limits, stop).await;
@@ -227,7 +233,7 @@ async fn listen(config: Config, info: Info, data: Data, updated: bool) -> Result
 }
 
 /// What of the configuration the log says when it changes.
-fn rules(config: &Config) -> Rules {
+fn rules(config: &Config, team_settings: Option<&TeamSettings>) -> Rules {
     Rules {
         transcripts_allowed: config.policy.transcripts_allowed,
         min_sync_interval_s: config.policy.min_sync_interval_s,
@@ -241,7 +247,19 @@ fn rules(config: &Config) -> Rules {
         max_file_bytes: config.policy.max_file_bytes,
         allowed_groups: config.allowed_groups.clone(),
         admin_group: config.admin_group.clone(),
+        team_settings: team_settings.map(TeamSettings::digest),
     }
+}
+
+fn team_settings_of(config: &Config) -> Result<Option<TeamSettings>, String> {
+    config.team_settings_file.as_deref().map(team_settings::load).transpose()
+}
+
+fn check_config(config: &Config) -> Result<(), String> {
+    if let Some(why) = team_settings_of(config)?.as_ref().and_then(TeamSettings::left_out) {
+        print(format_args!("{why}"))?;
+    }
+    print(format_args!("the configuration is valid"))
 }
 
 /// The handle of the operator's commands on the data directory of this configuration.
@@ -381,10 +399,7 @@ fn main() -> ExitCode {
     match parse(&args) {
         Ok(Command::Version) => println!("{}", version::line()),
         Ok(Command::Help) => println!("{USAGE}"),
-        Ok(Command::CheckConfig(file)) => match load(file) {
-            Some(_) => println!("the configuration is valid"),
-            None => return ExitCode::FAILURE,
-        },
+        Ok(Command::CheckConfig(file)) => return with(file, |config| check_config(&config)),
         Ok(Command::Serve(file)) => return start_from(file),
         Ok(Command::ListPeople(file)) => return with(file, |config| list_people(&config)),
         Ok(Command::Bootstrap(person, file)) => return with(file, |config| bootstrap(&config, person)),

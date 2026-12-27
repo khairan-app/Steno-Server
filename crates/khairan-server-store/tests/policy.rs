@@ -17,6 +17,7 @@ fn rules() -> Rules {
         max_file_bytes: 33_554_432,
         allowed_groups: None,
         admin_group: None,
+        team_settings: None,
     }
 }
 
@@ -54,6 +55,7 @@ fn the_first_start_writes_none_and_a_change_is_written_once() {
         max_file_bytes: 1_000_000,
         allowed_groups: Some(vec!["orbis-staff".to_owned()]),
         admin_group: Some("orbis-admins".to_owned()),
+        team_settings: Some("ab".repeat(32)),
     };
     start_with(&store, &changed);
     start_with(&store, &changed);
@@ -68,6 +70,7 @@ fn the_first_start_writes_none_and_a_change_is_written_once() {
             ("max_file_bytes", "33554432", "1000000"),
             ("allowed_groups", "everyone", "some_groups"),
             ("admin_group", "none", "one_group"),
+            ("team_settings", "none", "some"),
         ])
     );
 }
@@ -133,4 +136,18 @@ fn a_restored_server_says_what_differs_from_the_backup() {
     let store = Store::open(&restored).unwrap();
     start_with(&store, &Rules { sign_in_days: 30, ..rules() });
     assert_eq!(changes(&store), said(&[("sign_in_days", "7", "30")]));
+}
+
+#[test]
+fn team_settings_added_changed_and_removed_are_each_an_event() {
+    let tmp = TempDir::new();
+    let store = Store::open(&tmp.data()).unwrap();
+    let with = |digest: Option<&str>| Rules { team_settings: digest.map(|d| d.repeat(32)), ..rules() };
+    for digest in [None, Some("ab"), Some("ab"), Some("cd"), None] {
+        start_with(&store, &with(digest));
+    }
+    assert_eq!(
+        changes(&store),
+        said(&[("team_settings", "none", "some"), ("team_settings", "some", "some"), ("team_settings", "some", "none")])
+    );
 }

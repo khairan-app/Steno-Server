@@ -11,7 +11,7 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::{Extension, Path, Request, State};
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, put};
@@ -30,6 +30,7 @@ use crate::limits::{Limited, Reached};
 use crate::metrics::Metrics;
 use crate::oauth::Clock;
 use crate::pages::{BUILT, pages};
+use crate::team_settings::{self, TeamSettings};
 
 /// The contract's bounds on the time between two periodic fetches, in seconds.
 const SYNC_INTERVAL: (u64, u64) = (1_800, 86_400);
@@ -48,6 +49,7 @@ struct Api {
     data: Data,
     server_id: String,
     min_interval_s: u64,
+    team_settings: Option<Arc<TeamSettings>>,
     clock: Clock,
     limited: Arc<Limited>,
 }
@@ -85,6 +87,7 @@ pub fn app(
         data: data.clone(),
         server_id: info.server_id.clone(),
         min_interval_s: info.policy.min_sync_interval_s.clamp(SYNC_INTERVAL.0, SYNC_INTERVAL.1),
+        team_settings: info.team_settings.clone(),
         clock: clock.clone(),
         limited: limited.clone(),
     });
@@ -95,8 +98,7 @@ pub fn app(
         .route("/api/v1/meetings/{entry}", delete(withdraw))
         .route("/api/v1/meetings/{entry}/file", get(meeting_file))
         .route("/api/v1/sync", get(sync))
-        // There are none yet, which is what the contract's `not_found` says.
-        .route("/api/v1/team-settings", get(|| async { Refusal(Error::NotFound) }))
+        .route("/api/v1/team-settings", get(team_settings))
         .with_state(api.clone());
     // The layer goes over all of them: a router merged after it would bring a fallback of its own,
     // and unknown paths under `/api/v1` would be answered without a token.
@@ -399,6 +401,29 @@ async fn meeting_file(
         .into_response())
 }
 
+/// The one `format` of the query, the highest the app reads: a whole number of 1 or more.
+fn highest_read(query: Option<&str>) -> Option<u64> {
+    let pairs = query.unwrap_or_default().split('&').map(|pair| pair.split_once('=').unwrap_or((pair, "")));
+    let mut given = pairs.filter_map(|(key, value)| (key == "format").then_some(value));
+    let (Some(value), None) = (given.next(), given.next()) else { return None };
+    value.bytes().all(|b| b.is_ascii_digit()).then(|| value.parse().ok()).flatten().filter(|format| *format >= 1)
+}
+
+/// The company's settings, the same for everybody who is signed in. They hold no meeting: reading
+/// them is no event.
+async fn team_settings(State(api): State<Arc<Api>>, uri: Uri, headers: HeaderMap) -> Result<Response, Refusal> {
+    let Some(team) = &api.team_settings else { return Err(Refusal(Error::NotFound)) };
+    let Some(highest) = highest_read(uri.query()) else { return Err(Refusal(Error::InvalidInput("format"))) };
+    if highest < u64::from(team_settings::FORMAT) {
+        return Ok(http::refusal(StatusCode::UNPROCESSABLE_ENTITY, "unsupported_format", "the app reads an older format"));
+    }
+    let tag = etag(team.hash);
+    if holds(&headers, &tag) {
+        return Ok((StatusCode::NOT_MODIFIED, [(header::ETAG, tag)]).into_response());
+    }
+    Ok((StatusCode::OK, [(header::CONTENT_TYPE, "application/toml".to_owned()), (header::ETAG, tag)], team.body.clone()).into_response())
+}
+
 struct Listed {
     person: Id,
     projects: Vec<(Project, Vec<Meeting>)>,
@@ -427,7 +452,7 @@ fn manifest(store: &Store, actor: &Actor) -> Result<Option<Listed>, Error> {
 
 impl Listed {
     /// Projects and entries come in the order of their ids: unchanged, the bytes are the same.
-    fn write(&self, server_id: &str, min_interval_s: u64) -> String {
+    fn write(&self, server_id: &str, min_interval_s: u64, team_settings_etag: Option<&str>) -> String {
         let projects: Vec<Value> = self
             .projects
             .iter()
@@ -444,7 +469,7 @@ impl Listed {
                         "meetings": meetings })
             })
             .collect();
-        json!({ "server_id": server_id, "person_id": self.person.to_string(), "projects": projects, "team_settings_etag": null,
+        json!({ "server_id": server_id, "person_id": self.person.to_string(), "projects": projects, "team_settings_etag": team_settings_etag,
                 "min_interval_s": min_interval_s })
         .to_string()
     }
@@ -467,11 +492,12 @@ async fn sync(State(api): State<Arc<Api>>, Extension(actor): Extension<Actor>, h
         return Ok(limited.answer());
     }
     let (server_id, min_interval_s) = (api.server_id.clone(), api.min_interval_s);
+    let team = api.team_settings.as_ref().map(|team| format!("sha256:{}", team.hash));
     // Written off the async threads too: it can be megabytes.
     let written = api
         .data
         .run(move |store| {
-            let body = manifest(store, &actor)?.map(|listed| listed.write(&server_id, min_interval_s));
+            let body = manifest(store, &actor)?.map(|listed| listed.write(&server_id, min_interval_s, team.as_deref()));
             let body = body.filter(|body| body.len() <= MANIFEST_BYTES);
             Ok(body.map(|body| (etag(FileHash::of(body.as_bytes())), body)))
         })

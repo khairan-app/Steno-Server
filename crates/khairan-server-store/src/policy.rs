@@ -22,6 +22,8 @@ pub struct Rules {
     pub allowed_groups: Option<Vec<String>>,
     /// The group whose members administer; `None` when no group does.
     pub admin_group: Option<String>,
+    /// The digest of the team settings handed out; `None` when there are none.
+    pub team_settings: Option<String>,
 }
 
 /// Who may create a project besides the administrators.
@@ -46,7 +48,7 @@ pub(crate) enum Said {
     Word(&'static str),
 }
 
-const WORDS: [&str; 7] = ["yes", "no", "everyone", "administrators", "some_groups", "none", "one_group"];
+const WORDS: [&str; 8] = ["yes", "no", "everyone", "administrators", "some_groups", "none", "one_group", "some"];
 
 impl Said {
     pub(crate) fn text(self) -> String {
@@ -56,7 +58,7 @@ impl Said {
         }
     }
 
-    /// What was kept, without what only tells two groups or lists of groups apart.
+    /// What was kept, without the digest that only tells two values of one word apart.
     fn kept(kept: &str) -> Result<Self, Error> {
         let said = kept.split_once(':').map_or(kept, |(word, _)| word);
         let word = WORDS.into_iter().find(|word| *word == said).map(Self::Word);
@@ -66,7 +68,7 @@ impl Said {
 
 impl Rules {
     /// Each rule: its name, what an event says of it, and what is kept to see that it changed.
-    fn each(&self) -> [(&'static str, Said, String); 8] {
+    fn each(&self) -> [(&'static str, Said, String); 9] {
         let plain = |rule, said: Said| (rule, said, said.text());
         let creators = match &self.project_creators {
             Creators::Everyone => plain("project_creators", Said::Word("everyone")),
@@ -81,6 +83,13 @@ impl Rules {
             None => plain("admin_group", Said::Word("none")),
             Some(group) => listed("admin_group", "one_group", std::slice::from_ref(group)),
         };
+        let team_settings = match &self.team_settings {
+            None => plain("team_settings", Said::Word("none")),
+            Some(digest) => {
+                let (rule, said, _) = plain("team_settings", Said::Word("some"));
+                (rule, said, format!("some:{digest}"))
+            }
+        };
         [
             plain("transcripts_allowed", Said::Word(if self.transcripts_allowed { "yes" } else { "no" })),
             plain("min_sync_interval_s", Said::Number(self.min_sync_interval_s)),
@@ -90,6 +99,7 @@ impl Rules {
             plain("max_file_bytes", Said::Number(self.max_file_bytes)),
             allowed,
             admin,
+            team_settings,
         ]
     }
 }

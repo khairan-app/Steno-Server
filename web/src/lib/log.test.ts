@@ -70,7 +70,7 @@ describe('the audit log, said', () => {
   it('says every rule the server keeps, and what it was', () => {
     const rules = readFileSync(new URL('../../../crates/khairan-server-store/src/policy.rs', import.meta.url), 'utf8');
     const named = [...new Set([...rules.matchAll(/(?:plain|listed)\(\s*"([a-z_]+)"/g)].map((found) => found[1]))];
-    expect(named).toHaveLength(8);
+    expect(named).toHaveLength(9);
     const said = (policy: string, policy_was: string, policy_now: string) =>
       sentence(event('policy_changed', { by: null, interface: 'admin', policy, policy_was, policy_now }));
     for (const rule of named) expect(said(rule, '7', '30'), rule).not.toBe(said('not_a_rule', '7', '30'));
@@ -82,6 +82,9 @@ describe('the audit log, said', () => {
     expect(said('admin_group', 'one_group', 'one_group')).toContain('c’est désormais un autre');
     expect(said('admin_group', 'none', 'one_group')).toContain('a désigné un groupe');
     expect(said('admin_group', 'one_group', 'none')).toContain('a retiré le groupe');
+    expect(said('team_settings', 'none', 'some')).toContain('a ajouté des réglages d’équipe');
+    expect(said('team_settings', 'some', 'some')).toContain('a changé les réglages d’équipe');
+    expect(said('team_settings', 'some', 'none')).toContain('a retiré les réglages d’équipe');
   });
 
   it('says oneself and another apart', () => {

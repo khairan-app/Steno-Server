@@ -43,6 +43,8 @@ pub struct Config {
     /// everyone, an empty list only the administrators.
     pub project_creators: Option<Vec<String>>,
     pub policy: Policy,
+    /// Read by `serve` and `check-config` only, so that a broken file stops no other command.
+    pub team_settings_file: Option<PathBuf>,
     pub audit_retention_days: u32,
     /// How long a sign-in of the app lasts before the person goes through the provider again.
     pub sign_in_days: u32,
@@ -216,6 +218,7 @@ fn read_config(table: Table, secret_variable: Option<OsString>) -> Result<Config
     let transcripts_allowed = policy.boolean(p, "transcripts_allowed").unwrap_or(true);
     let min_sync_interval_s = policy.number(p, "min_sync_interval_s", 1800, 86_400).unwrap_or(1800);
     let max_file_bytes = policy.number(p, "max_file_bytes", 1, LARGEST_FILE).unwrap_or(LARGEST_FILE);
+    let team_settings_file = policy.string(p, "team_settings_file").map(PathBuf::from);
     policy.finish(p);
 
     let mut audit = root.section(p, "audit_log").unwrap_or_else(|| Section::empty("audit_log"));
@@ -266,6 +269,7 @@ fn read_config(table: Table, secret_variable: Option<OsString>) -> Result<Config
         allowed_groups,
         project_creators,
         policy: Policy { transcripts_allowed, min_sync_interval_s, max_file_bytes },
+        team_settings_file,
         audit_retention_days,
         sign_in_days,
         metrics,
@@ -470,7 +474,7 @@ fn text_of(bytes: Vec<u8>) -> Result<String, String> {
 
 /// Reads a regular file of `most` bytes at most. A `private` one is refused when anybody but its
 /// owner can read or change it.
-fn read_file(path: &Path, most: u64, private: bool) -> Result<Vec<u8>, String> {
+pub(crate) fn read_file(path: &Path, most: u64, private: bool) -> Result<Vec<u8>, String> {
     let unreadable = |error: std::io::Error| format!("cannot be read: {error}");
     if !path.is_absolute() {
         return Err("must be an absolute path".to_owned());

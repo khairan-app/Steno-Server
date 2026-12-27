@@ -73,6 +73,11 @@ function policy(by: string, { policy, policy_was, policy_now }: LogEvent): strin
       return policy_was === 'none'
         ? t('{by} a désigné un groupe de l’annuaire pour administrer le serveur.', vars)
         : t('{by} a changé le groupe qui administre le serveur : c’est désormais un autre.', vars);
+    case 'team_settings':
+      if (policy_was === policy_now) return t('{by} a changé les réglages d’équipe envoyés aux applications.', vars);
+      return policy_now === 'some'
+        ? t('{by} a ajouté des réglages d’équipe, désormais envoyés aux applications.', vars)
+        : t('{by} a retiré les réglages d’équipe : le serveur n’en envoie plus.', vars);
     case 'project_creators':
       if (policy_was === policy_now) return t('{by} a changé la liste des groupes qui peuvent créer des projets.', vars);
       return t('{by} a changé qui peut créer des projets : {was} avant, {now} maintenant.', { by, was: creators(policy_was), now: creators(policy_now) });

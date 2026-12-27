@@ -224,6 +224,7 @@ async fn serve_for_browsers() {
         name: config.name.clone(),
         public_url: config.public_url.clone(),
         policy: config.policy,
+        team_settings: None,
         everyone_creates_projects: true,
         old_after_days: None,
     };
