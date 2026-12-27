@@ -26,6 +26,51 @@ Any OpenID Connect provider. Create a **confidential client** (authorization cod
 Keep the client id and the secret. To manage the server by group, create one, here
 `meetings-admins`, and send it in the claim. Some providers send no group: see section 4.
 
+## Check what you download
+
+From the first release on, each one holds an archive per architecture, `SHA256SUMS` and its
+signature `SHA256SUMS.sig`. Check them **before** installing anything, with the public key of
+[`release-signers`](../release-signers), taken from the `main` branch of this repository and not
+from the release. It is the release key of the Khairan application: its fingerprint is
+`SHA256:cVy45Aj++geRYY+SECDc0QWkd3WQQ6H+nBMPjKV9+PY`, which
+[the application's repository](https://github.com/khairan-app/khairan/blob/main/crates/khairan-core/release-signers)
+shows too.
+
+In the folder that holds the downloaded files:
+
+```sh
+ssh-keygen -Y verify -f release-signers -I contact@getsteno.app -n khairan-server-release \
+  -s SHA256SUMS.sig < SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS
+```
+
+The first line must say `Good "khairan-server-release" signature`, the second `OK` for each file you
+downloaded. Stop otherwise.
+
+**The image** is checked by its digest, which the same signed file gives on its last line:
+
+```sh
+grep ' ghcr.io/khairan-app/khairan-server:' SHA256SUMS
+```
+
+Write it, and not a tag, wherever you name the image: a tag can be moved, a digest names one image
+and Docker refuses any other. In `compose.yaml`:
+
+```yaml
+    image: ghcr.io/khairan-app/khairan-server@sha256:<the 64 characters of that line>
+```
+
+Each file, and the image, also has a GitHub attestation saying which workflow run built it from
+which tag. With the GitHub CLI:
+
+```sh
+gh attestation verify khairan-server-<version>-linux-amd64.tar.gz --repo khairan-app/khairan-server \
+  --signer-workflow khairan-app/khairan-server/.github/workflows/release.yml
+```
+
+The build is reproducible: `scripts/release/build.sh` on the tag, with the compiler and the Node.js
+of the workflow, gives the binary of the archive.
+
 ## 2. Install
 
 One server per data directory, on a local disk. The server leaves 1 GiB of it free. Build from the
@@ -73,6 +118,11 @@ no `/tmp`. Its data is in the volume `khairan_data`. The image has no shell: eve
 binary itself.
 
 ### The binary alone
+
+From the first release on, the archive of your architecture holds the binary,
+`config.example.toml`, the systemd unit `khairan-server.service`, the licence and the notices: unpack
+it, and take those files in the commands below. The unit goes to `/etc/systemd/system/`, then
+`sudo systemctl enable --now khairan-server` replaces the last command.
 
 The host needs its certificate authorities (the `ca-certificates` package of most systems): without
 them, and without `identity_provider.ca_file`, the server does not start.
@@ -158,7 +208,23 @@ chain, and `audit export` prints it as JSON lines, for your own log system.
 
 ## 6. Update
 
-Back up first. Then, with the new source:
+Back up first.
+
+**With a released image**, check the new release as in [Check what you download](#check-what-you-download),
+note the digest your `compose.yaml` names today, write the new one in its place, then:
+
+```sh
+docker compose pull server
+docker compose up -d
+docker compose logs --tail 5 server
+```
+
+To undo it, write the previous digest back **and restore the backup made before the update**.
+
+**With the released binary**, check the new archive the same way, stop the server, install the new
+binary and the unit, start it.
+
+**Built from the source**:
 
 ```sh
 docker tag khairan-server khairan-server:previous

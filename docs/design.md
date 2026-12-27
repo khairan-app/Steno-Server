@@ -952,6 +952,25 @@ image is published; `ca_file` alone would leave the operator to collect the publ
 
 The binary is called `khairan-server`.
 
+### Releases
+
+[`RELEASING.md`](../RELEASING.md) has the steps. A signed tag makes a workflow build a **draft**;
+the maintainer's computer signs and publishes it.
+
+- **Nothing reaches a registry before the signature.** An image can be pulled as soon as it is
+  pushed, so the workflow keeps it as an OCI archive among the draft's files. The signing script
+  checks it (both architectures, the archives' binaries and nothing else), signs `SHA256SUMS`, which
+  holds its digest, and only then pushes it, by that digest, and tags it. A staging name in the
+  registry was not retained: it would be public all the same.
+- **The same commit gives the same binary.** Paths and dates are fixed (`scripts/release/build.sh`);
+  the workflow builds each binary on two machines, in two folders, and stops when they differ, and
+  builds the image twice. This holds for one compiler, one Node.js and one runner image: `musl`, its
+  compiler and the linker are the runner's packages, which GitHub updates, so an old release may not
+  be rebuilt bit for bit later. Pinning them would take a build image named by its digest.
+- **What is in it** is listed (CycloneDX) from `cargo metadata` and `npm sbom`, without another tool.
+- **The key** is the application's; the namespace `khairan-server-release` keeps a file signed for
+  one program from passing for the other (`release-signers`).
+
 ### Stack (decided, Q6)
 
 Two aims decide it: **as secure as possible, and as few resources as possible**.
