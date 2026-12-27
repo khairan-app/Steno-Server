@@ -1,0 +1,272 @@
+//! People, their devices and the server's own tokens.
+//!
+//! A refresh token is `r.<device>.<secret>.<signature>`: signed with a key kept beside the
+//! database, it names its device long after it was replaced (docs/design.md, section 7). An access
+//! token is `a.<secret>`. Of both, only the SHA-256 is stored.
+
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
+use std::time::Duration;
+
+use hmac::{Hmac, KeyInit, Mac};
+use rusqlite::{OptionalExtension, params};
+use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
+
+use crate::value::{Time, hex, random, unhex};
+use crate::{Error, Id, Store, Tx};
+
+/// How long an access token is good for.
+pub const ACCESS_LIFETIME: Duration = Duration::from_secs(15 * 60);
+
+/// Longer than any token this server makes, so that nothing longer is even read.
+const LONGEST_TOKEN: usize = 200;
+
+/// The key that signs refresh tokens. It is never printed.
+pub(crate) struct Key([u8; 32]);
+
+impl std::fmt::Debug for Key {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Key")
+    }
+}
+
+impl Key {
+    /// Reads the key, or makes it for a database that was never used. A used database without its
+    /// key is refused: a new one would silently stop telling closed accounts apart.
+    pub(crate) fn open(path: &Path, new_database: bool) -> Result<Self, Error> {
+        match fs::read(path) {
+            Ok(bytes) => match <[u8; 32]>::try_from(bytes) {
+                Ok(key) => return Ok(Self(key)),
+                // A crash while the very first key was written.
+                Err(_) if new_database => {}
+                Err(_) => return Err(Error::MissingKey),
+            },
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
+            Err(_) if !new_database => return Err(Error::MissingKey),
+            Err(_) => {}
+        }
+        let key = random()?;
+        // Nothing was signed yet, so a partial file is simply written again.
+        let mut file = OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path)?;
+        file.write_all(&key)?;
+        file.sync_all()?;
+        Ok(Self(key))
+    }
+
+    fn mac(&self, device: &str, secret: &str) -> Result<Hmac<Sha256>, Error> {
+        let Ok(mut mac) = Hmac::<Sha256>::new_from_slice(&self.0) else { return Err(Error::MissingKey) };
+        // Both parts have a fixed length, so where one ends is not ambiguous.
+        mac.update(b"khairan-refresh-token");
+        mac.update(device.as_bytes());
+        mac.update(secret.as_bytes());
+        Ok(mac)
+    }
+
+    fn refresh_token(&self, device: Id) -> Result<String, Error> {
+        let (device, secret) = (device.to_string(), hex(&random::<32>()?));
+        let signature = hex(&self.mac(&device, &secret)?.finalize().into_bytes());
+        Ok(format!("r.{device}.{secret}.{signature}"))
+    }
+
+    /// The device a refresh token names, when this server signed it.
+    fn signed_device(&self, token: &str) -> Option<Id> {
+        if token.len() > LONGEST_TOKEN {
+            return None;
+        }
+        let ["r", device, secret, signature] = token.split('.').collect::<Vec<_>>()[..] else { return None };
+        let id = Id::parse(device)?;
+        let signature = unhex::<32>(signature)?;
+        // `verify_slice` compares in constant time.
+        self.mac(device, secret).ok()?.verify_slice(&signature).ok()?;
+        Some(id)
+    }
+}
+
+/// Who asks: a person, and the device or session they use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Actor {
+    pub person: Id,
+    pub device: Option<Id>,
+}
+
+/// What the identity provider said at a sign-in, and the name the app gave its device.
+#[derive(Debug, Clone, Copy)]
+pub struct SignIn<'a> {
+    pub issuer: &'a str,
+    pub subject: &'a str,
+    pub name: &'a str,
+    pub email: Option<&'a str>,
+    pub device_name: &'a str,
+}
+
+/// A pair just made. The only time the server holds the tokens themselves.
+pub struct Tokens {
+    pub access_token: String,
+    pub refresh_token: String,
+    pub device: Id,
+}
+
+impl std::fmt::Debug for Tokens {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Tokens").field("device", &self.device).finish_non_exhaustive()
+    }
+}
+
+/// The answer to a refresh token.
+#[derive(Debug)]
+pub enum Refresh {
+    Rotated(Tokens),
+    /// Forged, expired, reused or revoked: the app signs in again and deletes nothing.
+    Refused,
+    /// The one refusal that makes the app delete its copies.
+    AccountClosed {
+        server_id: Id,
+        person_id: Id,
+    },
+}
+
+/// Text shown to people: one line, cut at the 200 characters the app shows.
+fn one_line(text: &str) -> String {
+    text.chars().filter(|c| !c.is_control()).take(200).collect()
+}
+
+fn token_hash(token: &str) -> [u8; 32] {
+    Sha256::digest(token.as_bytes()).into()
+}
+
+impl Store {
+    /// Records a sign-in the identity provider vouched for: the person, a new device, and its
+    /// tokens. The refresh token and those that replace it stop `lifetime` after this moment.
+    pub fn sign_in(&self, now: Time, who: &SignIn<'_>, lifetime: Duration) -> Result<(Id, Tokens), Error> {
+        // OpenID Connect limits a subject to 255 characters.
+        if !(1..=2048).contains(&who.issuer.len()) || !(1..=255).contains(&who.subject.len()) {
+            return Err(Error::InvalidInput("issuer or subject"));
+        }
+        self.transaction(now, |tx| {
+            tx.change(|| {
+                let known: Option<(Id, Option<Time>)> = tx
+                    .db
+                    .query_row("SELECT id, closed_at FROM person WHERE issuer = ?1 AND subject = ?2", [who.issuer, who.subject], |r| {
+                        Ok((r.get(0)?, r.get(1)?))
+                    })
+                    .optional()?;
+                let (name, email) = (one_line(who.name), who.email.map(one_line));
+                let person = match known {
+                    Some((_, Some(_))) => return Err(Error::AccountClosed),
+                    Some((id, None)) => {
+                        tx.db.execute("UPDATE person SET name = ?2, email = ?3 WHERE id = ?1", params![id, name, email])?;
+                        id
+                    }
+                    None => {
+                        let id = Id::random()?;
+                        tx.db.execute(
+                            "INSERT INTO person (id, issuer, subject, name, email) VALUES (?1, ?2, ?3, ?4, ?5)",
+                            params![id, who.issuer, who.subject, name, email],
+                        )?;
+                        id
+                    }
+                };
+                let device = Id::random()?;
+                tx.db.execute(
+                    "INSERT INTO device (id, person_id, name, created_at, last_seen_at) VALUES (?1, ?2, ?3, ?4, ?4)",
+                    params![device, person, one_line(who.device_name), now],
+                )?;
+                Ok((person, tx.new_tokens(device, now.plus(lifetime))?))
+            })
+        })
+    }
+
+    /// Who an access token belongs to, if it still opens anything.
+    pub fn authenticate(&self, now: Time, access_token: &str) -> Result<Actor, Error> {
+        if access_token.len() > LONGEST_TOKEN {
+            return Err(Error::Unauthorized);
+        }
+        self.transaction(now, |tx| {
+            // Found by the hash of 256 random bits: how long the search takes says nothing of use.
+            tx.db
+                .query_row(
+                    "SELECT d.person_id, d.id FROM token t JOIN device d ON d.id = t.device_id JOIN person p ON p.id = d.person_id
+                     WHERE t.hash = ?1 AND t.kind = 'access' AND t.expires_at > ?2 AND d.revoked_at IS NULL AND p.closed_at IS NULL",
+                    params![token_hash(access_token), now],
+                    |r| Ok(Actor { person: r.get(0)?, device: Some(r.get(1)?) }),
+                )
+                .optional()?
+                .ok_or(Error::Unauthorized)
+        })
+    }
+
+    /// Replaces a refresh token. A token that was replaced before revokes its device: two holders
+    /// of one token cannot both go on.
+    pub fn refresh(&self, now: Time, refresh_token: &str) -> Result<Refresh, Error> {
+        let Some(device) = self.key.signed_device(refresh_token) else { return Ok(Refresh::Refused) };
+        // A refusal is a value, not an error, so that the revocation it causes is committed.
+        self.transaction(now, |tx| {
+            tx.change(|| {
+                let known: Option<(Id, bool, bool)> = tx
+                    .db
+                    .query_row(
+                        "SELECT p.id, p.closed_at IS NOT NULL, d.revoked_at IS NOT NULL
+                         FROM device d JOIN person p ON p.id = d.person_id WHERE d.id = ?1",
+                        [device],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    )
+                    .optional()?;
+                let Some((person, closed, revoked)) = known else { return Ok(Refresh::Refused) };
+                if closed {
+                    return Ok(Refresh::AccountClosed { server_id: self.server_id, person_id: person });
+                }
+                if revoked {
+                    return Ok(Refresh::Refused);
+                }
+                let (hash, expires_at): (Vec<u8>, Time) =
+                    tx.db.query_row("SELECT hash, expires_at FROM token WHERE device_id = ?1 AND kind = 'refresh'", [device], |r| {
+                        Ok((r.get(0)?, r.get(1)?))
+                    })?;
+                if !bool::from(hash.ct_eq(&token_hash(refresh_token))) {
+                    tx.revoke(device)?;
+                    return Ok(Refresh::Refused);
+                }
+                if expires_at <= now {
+                    return Ok(Refresh::Refused);
+                }
+                tx.db.execute("UPDATE device SET last_seen_at = ?2 WHERE id = ?1", params![device, now])?;
+                // The same end as the token it replaces: rotating never makes a sign-in last longer.
+                Ok(Refresh::Rotated(tx.new_tokens(device, expires_at)?))
+            })
+        })
+    }
+
+    /// Signs a device out (RFC 7009). A token this server did not sign changes nothing.
+    pub fn revoke_token(&self, now: Time, refresh_token: &str) -> Result<(), Error> {
+        let Some(device) = self.key.signed_device(refresh_token) else { return Ok(()) };
+        self.transaction(now, |tx| tx.change(|| tx.revoke(device).map(|_| ())))
+    }
+}
+
+impl Tx<'_> {
+    fn new_tokens(&self, device: Id, refresh_ends: Time) -> Result<Tokens, Error> {
+        let tokens =
+            Tokens { access_token: format!("a.{}", hex(&random::<32>()?)), refresh_token: self.store.key.refresh_token(device)?, device };
+        for (kind, token, ends) in [
+            ("access", &tokens.access_token, self.now.plus(ACCESS_LIFETIME).min(refresh_ends)),
+            ("refresh", &tokens.refresh_token, refresh_ends),
+        ] {
+            self.db.execute(
+                "INSERT OR REPLACE INTO token (device_id, kind, hash, expires_at) VALUES (?1, ?2, ?3, ?4)",
+                params![device, kind, token_hash(token), ends],
+            )?;
+        }
+        Ok(tokens)
+    }
+
+    /// Whether this call is the one that revoked the device.
+    fn revoke(&self, device: Id) -> Result<bool, Error> {
+        let revoked =
+            self.db.execute("UPDATE device SET revoked_at = ?2 WHERE id = ?1 AND revoked_at IS NULL", params![device, self.now])?;
+        self.db.execute("DELETE FROM token WHERE device_id = ?1", [device])?;
+        Ok(revoked == 1)
+    }
+}

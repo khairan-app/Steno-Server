@@ -1,0 +1,130 @@
+//! Everything a Khairan company server keeps: the database, the shared files, the audit log, and
+//! who may read a project. It knows nothing of HTTP.
+
+mod db;
+mod error;
+mod files;
+mod tokens;
+mod value;
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
+use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::io;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::path::Path;
+use std::sync::{Mutex, PoisonError};
+
+use rusqlite::{Connection, TransactionBehavior};
+
+pub use error::Error;
+pub use tokens::{ACCESS_LIFETIME, Actor, Refresh, SignIn, Tokens};
+pub use value::{FileHash, Id, Time};
+
+use files::Files;
+
+/// The data directory of one server, held by one process. Every operation goes through one
+/// connection, one at a time: writes are small, and nothing can change between a check and what it
+/// allows.
+#[derive(Debug)]
+pub struct Store {
+    db: Mutex<Connection>,
+    files: Files,
+    key: tokens::Key,
+    server_id: Id,
+    _lock: File,
+}
+
+impl Store {
+    /// Opens the data directory, creating what is missing.
+    pub fn open(dir: &Path) -> Result<Self, Error> {
+        match DirBuilder::new().mode(0o700).create(dir) {
+            Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e.into()),
+            _ => {}
+        }
+        if fs::metadata(dir)?.permissions().mode() & 0o077 != 0 {
+            return Err(Error::UnsafeDirectory);
+        }
+        let lock = private_file(&dir.join("lock"))?;
+        lock.try_lock().map_err(|e| match e {
+            fs::TryLockError::WouldBlock => Error::InUse,
+            fs::TryLockError::Error(e) => e.into(),
+        })?;
+
+        let path = dir.join("server.db");
+        // SQLite gives its log files the mode of the database: create it first.
+        private_file(&path)?;
+        let mut db = db::connect(&path)?;
+        let version = db::version(&db)?;
+        let key = tokens::Key::open(&dir.join("token.key"), version == 0)?;
+        db::configure(&db)?;
+        db::migrate(&mut db)?;
+        let server_id = db.query_row("SELECT server_id FROM server", [], |row| row.get(0))?;
+
+        let files = Files::open(dir.join("files"))?;
+        let used =
+            db.prepare("SELECT file_hash FROM shared_meeting")?.query_map([], |row| row.get(0))?.collect::<Result<HashSet<_>, _>>()?;
+        files.sweep(&used)?;
+        File::open(dir)?.sync_all()?;
+        Ok(Self { db: Mutex::new(db), files, key, server_id, _lock: lock })
+    }
+
+    /// Made with the database, and never changed: an emptied server has another one.
+    pub fn server_id(&self) -> Id {
+        self.server_id
+    }
+
+    /// Runs `work` in one transaction: all of it is kept, or none. What `work` returns reaches the
+    /// caller only once the commit is on disk.
+    pub fn transaction<T>(&self, now: Time, work: impl FnOnce(&Tx<'_>) -> Result<T, Error>) -> Result<T, Error> {
+        // A panic while the lock was held rolled its transaction back: the connection is sound.
+        let mut db = self.db.lock().unwrap_or_else(PoisonError::into_inner);
+        let inner = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = Tx { db: inner, store: self, now, failed: Cell::new(false), files: RefCell::default() };
+        let result = work(&tx);
+        let (result, files) = tx.end(result);
+        // Committed or rolled back: a file that was written or let go, and that nothing names, goes.
+        for hash in files {
+            let used: bool = db.query_row("SELECT EXISTS (SELECT 1 FROM shared_meeting WHERE file_hash = ?1)", [hash], |r| r.get(0))?;
+            if !used {
+                self.files.remove(hash);
+            }
+        }
+        result
+    }
+}
+
+/// One open transaction. It is only reached through [`Store::transaction`].
+#[derive(Debug)]
+pub struct Tx<'a> {
+    db: rusqlite::Transaction<'a>,
+    store: &'a Store,
+    now: Time,
+    failed: Cell<bool>,
+    /// Files this transaction wrote or stopped naming, to look at when it ends.
+    files: RefCell<Vec<FileHash>>,
+}
+
+impl Tx<'_> {
+    /// Commits when `result` is a value, rolls back otherwise. Gives back the files to look at.
+    fn end<T>(self, result: Result<T, Error>) -> (Result<T, Error>, Vec<FileHash>) {
+        let result = result.and_then(|value| {
+            // A change that failed half way is not kept, even if the work went on.
+            if self.failed.get() {
+                return Err(Error::Corrupt("a change failed inside this transaction"));
+            }
+            self.db.commit()?;
+            Ok(value)
+        });
+        (result, self.files.into_inner())
+    }
+
+    /// Every change runs through here, so that one that failed is never committed in part.
+    fn change<T>(&self, change: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
+        change().inspect_err(|_| self.failed.set(true))
+    }
+}
+
+fn private_file(path: &Path) -> Result<File, Error> {
+    Ok(OpenOptions::new().read(true).write(true).create(true).truncate(false).mode(0o600).open(path)?)
+}
