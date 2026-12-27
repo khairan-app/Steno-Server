@@ -23,8 +23,9 @@ listen = "127.0.0.1:8080"
 
 # A reverse proxy ends TLS in front of the server. Remove this table to end TLS here with [tls].
 [reverse_proxy]
-# The addresses the proxy connects from. A forwarded client address is believed from those only;
-# without them, forwarded addresses are ignored.
+# The addresses the proxy connects from, IPv4 and IPv6, each on its own (no range). With them, the
+# server serves those only (this computer keeps /healthz and /readyz), and believes a forwarded client
+# address from them. Without them it serves whoever reaches it, and ignores forwarded addresses.
 addresses = ["127.0.0.1"]
 
 # TLS ended by the server itself (PEM files). The key must be readable by its owner only. Both are

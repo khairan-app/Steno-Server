@@ -13,7 +13,8 @@ services:
       - caddy-data:/data
     networks:
       inside:
-        # The one address the server believes about who calls: [reverse_proxy] in config.toml.
+        # The one address the server serves, and believes about who calls: [reverse_proxy] in
+        # config.toml.
         ipv4_address: 172.30.57.250
 
   server:

@@ -1387,8 +1387,20 @@ start when:
 - the client secret or the TLS key can be reached by others than its owner, or the configuration
   file can be written by everyone.
 
-`[reverse_proxy].addresses` lists where the proxy connects from: a forwarded client address is to be
-believed from those only, which the rate limits rest on.
+`[reverse_proxy].addresses` lists where the proxy connects from: a forwarded client address is
+believed from those only, which the rate limits rest on, **and with addresses listed, nobody else is
+served** (**decided on 2026-12-27**, Q50):
+
+- a connection from another address is closed as soon as it is accepted: nothing of it is read and
+  nothing is written to it;
+- a connection from this computer (a loopback address) that is not listed gets `/healthz` and
+  `/readyz`, which the `health` command and the image's health check need, and `403` for the rest.
+  A proxy on this computer is listed, as in the example file;
+- the log says `connection_refused`, without the address, once a minute at most;
+- an address is compared as it is, IPv4-mapped IPv6 as IPv4. No range: a proxy whose address changes,
+  as on a container network, is given a fixed one (`deploy/compose.yaml`);
+- the metrics have a listener of their own, which this does not touch;
+- without addresses, everybody is served and no forwarded address is believed.
 
 HTTP/1.1 only, TLS 1.2 and 1.3 with `aws-lc-rs`. Before a handler runs:
 
@@ -1540,7 +1552,7 @@ has reviewed the server. That changes the day somebody does: `SECURITY.md` then 
 
 | Actor | Threat | Mitigation | Held by |
 |---|---|---|---|
-| Anyone on the network | Reads or changes traffic | HTTPS, ended by the server (TLS 1.2 at least) or by a proxy the operator declares; plain HTTP otherwise only on a loopback address; HSTS when the public address is HTTPS. A `[reverse_proxy]` table lets the server listen in plain HTTP on any address: keeping others off that port is the operator's | `tls_ends_here_with_version_1_2_at_least`, `plain_http_outside_the_loopback_needs_a_declared_proxy`, `plain_http_in_the_public_url_is_for_development_on_the_loopback_only`, `hsts_is_sent_only_when_served_over_https`, `a_proxy_without_addresses_is_declared_and_believed_by_nobody` |
+| Anyone on the network | Reads or changes traffic | HTTPS, ended by the server (TLS 1.2 at least) or by a proxy the operator declares; plain HTTP otherwise only on a loopback address; HSTS when the public address is HTTPS. A `[reverse_proxy]` table lets the server listen in plain HTTP on any address: with the proxy's addresses listed, a connection from another one is closed, and this computer gets the health routes only. Residual: what passes between the proxy and the server is in clear, and without addresses keeping others off that port is the operator's | `tls_ends_here_with_version_1_2_at_least`, `plain_http_outside_the_loopback_needs_a_declared_proxy`, `plain_http_in_the_public_url_is_for_development_on_the_loopback_only`, `hsts_is_sent_only_when_served_over_https`, `a_proxy_without_addresses_is_declared_and_believed_by_nobody`, `with_a_declared_proxy_this_computer_gets_its_health_checks_and_nothing_else`, `who_gets_what_with_and_without_a_declared_proxy` |
 | Anyone on the network | Signs in as someone else, steals a session | OIDC with PKCE, `state` and `nonce`; the identity token checked for signature, issuer, audience and dates; no passwords; access tokens of fifteen minutes; rotating refresh tokens with reuse detection; `__Host-` cookies; sign-ins counted by client address | `a_token_that_is_not_signed_by_the_provider_is_refused`, `a_token_signed_with_another_algorithm_than_its_keys_is_refused`, `a_key_published_for_encryption_checks_no_signature`, `a_token_that_is_not_for_this_server_from_this_provider_is_refused`, `a_token_out_of_its_time_is_refused_with_a_minute_of_tolerance`, `a_return_with_another_state_is_refused_before_the_code_is_used`, `only_the_browser_that_started_a_sign_in_ends_it`, `a_reused_refresh_token_revokes_the_device`, `two_requests_with_one_refresh_token_cannot_both_succeed`, `starting_sign_ins_is_limited_for_each_client_address` |
 | Somebody who sees or forges the address a sign-in returns to | Takes the code, or has it delivered elsewhere | Codes go only to the app's loopback addresses; a code serves once, for a minute, to who holds the verifier; presented again within that minute, what it gave is revoked. After a sign-in the browser is sent to a path of this server only. Residual: whoever sees a code can spend it first and fail the sign-in, and gets nothing | `a_client_or_a_redirect_address_that_is_not_the_apps_is_never_redirected_to`, `a_code_is_worthless_without_its_verifier_its_address_and_its_client`, `a_code_serves_once_and_a_second_use_revokes_what_the_first_gave`, `a_code_presented_twice_at_once_leaves_no_computer_that_is_not_answered_for`, `a_code_lasts_one_minute`, `only_a_path_of_this_server_is_followed_after_a_sign_in` |
 | Another program on the person's own computer | Signs in as the app, through the session the browser has at the company's provider | The server asks no consent of its own, and the app is a public client (RFC 8252). The computer shows in the list of the person's computers, and the sign-in in the log. Residual: a program that runs as the person can get a token of theirs | — |

@@ -684,7 +684,7 @@ fn how_much_a_year_of_hourly_backups_adds() {
     let now = Time::now();
     for hour in 0..24 * 365 {
         let at = Time::from_millis(now.millis() + hour * 3_600_000);
-        crate::audit::append_alone(&mut db, at, Action::BackupMade).unwrap();
+        audit::append_alone(&mut db, at, Action::BackupMade).unwrap();
     }
     drop(db);
     let added = size() - before;

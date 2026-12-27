@@ -236,11 +236,20 @@ restart (`docker compose restart server`).
 **TLS** ends in one of two places:
 
 - **at a reverse proxy**, as in the Compose example: `[reverse_proxy].addresses` lists where the proxy
-  connects from, so that the server knows who calls. If your network already uses
-  `172.30.57.0/24`, change the subnet in `compose.yaml` and that address together;
+  connects from, so that the server knows who calls, **and serves nobody else**. If your network already
+  uses `172.30.57.0/24`, change the subnet in `compose.yaml` and that address together;
 - **at the server**, with `[tls]` and no `[reverse_proxy]`.
 
 Certificates are read at start: restart after renewing them.
+
+**With addresses in `[reverse_proxy]`**, list every address the proxy connects from, IPv4 and IPv6, each
+on its own (no range). A connection from another address is closed without an answer, the proxy shows
+`502`, and the log says `connection_refused`. In a container network, give the proxy a fixed address, as
+`compose.yaml` does: a proxy whose address changes is refused until the new one is listed. From the
+computer itself (`127.0.0.1`, `::1`), an address that is not listed gets `/healthz` and `/readyz` only, so
+a proxy on the same computer is listed too. A check made from elsewhere (a load balancer, a probe of an
+orchestrator) goes through the proxy, comes from a listed address, or runs `khairan-server health` inside.
+The metrics port is not concerned. Without `addresses` the server serves whoever reaches it.
 
 **Certificate authorities**, to trust the identity provider's certificate. The image has none. The
 Compose example mounts the host's bundle, `/etc/ssl/certs/ca-certificates.crt` (on Red Hat and its
@@ -459,6 +468,7 @@ title or a token. The server keeps no log file: keeping and rotating them is you
 | `sign_in_ended` | The provider's refusal, or its silence for a day, ended a device or a browser's session |
 | `sign_in_refused` | Somebody came back from the provider to a sign-in their browser did not start, or too late |
 | `limit_reached` | Somebody, or a script, went past `limit` (one line a window): `person` or `device` says who. One person often: look at their computers. `sign_in_starts` from a whole company: the proxy is not declared |
+| `connection_refused` | With `reverse_proxy.addresses`, something that is not listed connected (`family`: `ipv4` or `ipv6`). If nobody can reach the server, it is your proxy: list its address, in that family (section 3). One line a minute at most |
 | `forwarded_address_ignored` | A proxy that is not in `reverse_proxy.addresses` sent `X-Forwarded-For`. Put its address there; until then everybody behind it shares one sign-in limit |
 | `database_updated` | An update changed the schema (section 6) |
 | `update_copy_removed` | 30 days passed since an update |
@@ -478,7 +488,7 @@ each. Lowering `retention_days` is written before the older events are deleted.
 - `GET /healthz` answers `ok` while the process answers. The image's health check asks it:
   `docker compose ps` says `unhealthy` when it does not.
 - `GET /readyz` answers `ok` when the server can also work (database, shared files, free room), and
-  `503` when it cannot. Point your monitoring at it. Do not let a proxy stop sending requests on a
+  `503` when it cannot. Point your monitoring at it, through the proxy or from the computer itself. Do not let a proxy stop sending requests on a
   `503`: a server short of room still serves reads.
 
 Metrics are off by default. To have them, add to the configuration:

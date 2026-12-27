@@ -139,8 +139,10 @@ The company that hosts the server is responsible for the host, its disk encrypti
 TLS in front of the server or its certificate, the identity provider's configuration, who can write
 the configuration file, and applying updates. In particular:
 
-- **Behind a proxy**, the server listens in plain HTTP and serves whoever reaches that port: let only
-  the proxy reach it. Declare the proxy's addresses, or every client shares the sign-in limit of one.
+- **Behind a proxy**, the server listens in plain HTTP. Declare the proxy's addresses: it then closes a
+  connection from any other, and this computer gets the health routes only. Without them it serves
+  whoever reaches that port, and every client shares the sign-in limit of one. In both cases what
+  passes between the proxy and the server is in clear: keep that network yours.
 - **The metrics port** asks for no sign-in: keep it where only your monitoring reaches it.
 - **The configuration, the client secret and the folders that hold them** must be writable by you
   alone. The server refuses a configuration file that anybody can write; it accepts one its group can

@@ -66,6 +66,16 @@ echo "GET /, the web application that the binary holds:"
 curl --fail --silent --show-error --cacert "$work/tls/certificate.pem" \
     --connect-to "meetings.orbis.example:443:127.0.0.1:${port##*:}" https://meetings.orbis.example/ | grep -q '<div id="app">'
 
+# Another container of the same network is not the proxy: the server closes its connection (Q50). The
+# proxy's own image has the client, and is here already.
+echo "GET /api/v1/server, from another address than the proxy's:"
+if docker run --rm --network khairan-image-test_inside --entrypoint wget caddy:2.10-alpine \
+    -q -T 5 -O - http://server:8080/api/v1/server; then
+    echo "the server answered somebody who is not its proxy"
+    exit 1
+fi
+docker logs "$id" 2>&1 | grep -q '"event":"connection_refused"'
+
 exec_server() { docker exec "$id" /khairan-server "$@" --config /etc/khairan-server/config.toml; }
 exec_server backup /backup/first
 exec_server check /backup/first
