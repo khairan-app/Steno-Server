@@ -1,8 +1,9 @@
 # Steno-Server design
 
-**Status: only the configuration file, the frame of the HTTP service and what the server keeps are
-implemented** (section 12, Configuration and HTTP service; `crates/khairan-server-store`: sections 4,
-6, 7 for tokens, and 9); the two are not wired yet. What the maintainer decided (decision D-009 of the app
+**Status: only the configuration file, the frame of the HTTP service (section 12), what the server
+keeps (`crates/khairan-server-store`: sections 4, 6, 7 for tokens, and 9) and the checks of a sign-in
+with the identity provider (section 5) are implemented**; they are not wired yet, and no route signs
+anybody in. What the maintainer decided (decision D-009 of the app
 repository, the design validated on 2026-12-12, the answers of 2026-12-26 and 2026-12-27) is marked
 **Decided** or **answered**; everything else is a **Proposal** and may change. The questions that came
 before any code were answered on 2026-12-27, so the first slice (section 14) can be built. The
@@ -228,10 +229,38 @@ directory (OIDC first, then automatic provisioning).
 - **The MCP endpoint** follows the MCP authorization specification: the server is the OAuth
   authorization server, with read-only scopes and the same device and token model as the app.
 - **Administrators** are the members of a group named in the configuration, plus a first
-  administrator set by a command-line bootstrap (so that a fresh server is never open).
+  administrator set by a command-line bootstrap (so that a fresh server is never open). The group is
+  optional: some providers send no group, and the first administrator of such a server is named on
+  the command line, among the people who already signed in.
 - **Small teams**: "adding people by hand" means granting project roles to people who signed in at
   least once, or inviting an email that is matched at first sign-in (its limits are #133). There are
   **no local password accounts** (**decided**, Q8).
+
+### Signing in with the provider
+
+What the server asks of the provider, and what it accepts from it (`sign_in.rs`):
+
+- A confidential client, registered with the redirect address `<public_url>/oauth/callback`. The
+  secret is sent as HTTP Basic, or in the form when the provider takes it no other way. Scopes
+  `openid profile email`, and `groups` when the discovery document lists it.
+- `state`, `nonce` and the PKCE verifier are 256 random bits each, fresh for each trip, and serve
+  once. The routes that start and end a trip (#36) must also tie it to the browser that started it:
+  `state` alone does not stop someone from having another person finish their sign-in.
+- The discovery document and the keys are read at the first sign-in, kept one hour, and read again
+  for an unknown key id at most once a minute. A provider that is down fails the sign-in, not the
+  server.
+- The identity token: signature RS, PS, ES or EdDSA with a published key; issuer exactly the
+  configured one; audience this client and no other; `azp`, when there, this client; `exp` and `iat`
+  present, a minute of tolerance; the trip's nonce.
+- A person is the issuer and the subject. Name and e-mail address are for display, cleaned to one
+  line; nothing is decided from the address (#133).
+- Groups come from the configured claim, a list or a single string. A provider that left them out
+  for being too many (`_claim_names`, `hasgroups`) fails the sign-in with a message in the log, so
+  that nobody silently loses their rights. Groups are not fetched from anywhere else (no UserInfo
+  nor directory API), and a claim nested inside another is not read.
+- `access.allowed_groups` refuses who is in none of them.
+- The browser is told only that signing in did not work; the log names the cause, without a token,
+  a code, a name or an address of anybody.
 
 ## 6. Rights
 
@@ -511,7 +540,7 @@ Two aims decide it: **as secure as possible, and as few resources as possible**.
 | HTTP | `axum` (on `hyper` and `tokio`) | The most used and most reviewed HTTP stack in Rust; body limits and timeouts as standard middleware |
 | TLS | `rustls` with `aws-lc-rs`, or the company's reverse proxy in front | No OpenSSL; `ring` has no post-quantum key exchange |
 | Database | SQLite embedded in the process (`rusqlite`, WAL, FTS5 for search) | No extra process, port or credentials; one directory to back up |
-| Sign-in | The `openidconnect` crate; the server's own tokens are opaque random values, stored hashed | No JWT to validate: revocation is immediate and a whole class of token flaws is absent |
+| Sign-in | With the identity provider, the flow written here and `jsonwebtoken` on `aws-lc-rs` for its signature; the server's own tokens are opaque random values, stored hashed | No JWT of our own to validate: revocation is immediate and a whole class of token flaws is absent. `openidconnect`, first chosen, brings `rsa` (RUSTSEC-2023-0071) and `chrono` (unmaintained), which the advisory check refuses |
 | Web application | Svelte 5 and TypeScript, built with Vite to static files, embedded in the binary | The app's interface stack, so its design language and components carry over; the framework compiles away, so pages are small; nothing to run on the server |
 | Delivery | One static binary (musl); a container image `FROM scratch`, non-root, read-only file system | No shell and no system packages to patch in the image |
 
@@ -570,6 +599,25 @@ HTTP/1.1 only, TLS 1.2 and 1.3 with `aws-lc-rs`. Before a handler runs:
 pattern, status and duration, nothing the client wrote. A refusal made before a request is read
 (unreadable or too long headers) is the HTTP library's bare `400` or `431`, without the headers the
 other answers carry, and is not logged.
+
+### The only way out
+
+`crates/khairan-server-outbound` is the one crate that opens a connection (G9). Its tests fail when
+another crate depends on an HTTP client or opens a socket of its own, and `deny.toml` refuses the
+ready-made clients.
+
+- It reaches the issuer's host and port and those of `identity_provider.other_hosts`, checked on
+  every request before any name is looked up. A discovery document that names another host is
+  refused, with the host and the key to add.
+- HTTPS only, the certificate checked against the system's authorities and those of
+  `identity_provider.ca_file` (#98). **No option turns the check off.**
+- No redirect followed, no cookie, 5 s to connect, 15 s and 1 MB for an answer, `User-Agent:
+  khairan-server` and nothing else about the server.
+- **Limit: no proxy.** It connects straight to the host; `HTTPS_PROXY` and the like are not read. A
+  company that lets nothing out without a proxy cannot reach a provider outside its network yet.
+- The system's authorities are read at start, where the usual TLS libraries look (`SSL_CERT_FILE`
+  and `SSL_CERT_DIR` change that place). A container image made from nothing has none: it needs
+  them mounted, or `ca_file`.
 
 ### Knowing that a fix exists (Proposal)
 

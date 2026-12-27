@@ -25,12 +25,14 @@ Where things are:
 - `crates/khairan-server`: the binary an operator starts. Each part comes with the pull request that
   needs it, a crate of its own only when another crate must not see what it holds;
 - `crates/khairan-server-store`: everything the server keeps (database, shared files, audit log,
-  tokens, who may read a project). It knows nothing of HTTP.
+  tokens, who may read a project). It knows nothing of HTTP;
+- `crates/khairan-server-outbound`: the only crate that opens a connection (guarantee G9).
 
-**Status**: the configuration, the frame of the HTTP service and the storage crate; the two are not
-wired, so `serve` stops after checking the configuration. The maintainer answered the questions that
-came before any code on 2026-12-27: the first slice (`docs/design.md`, section 14) can be built. A
-part whose question is still open waits for its answer.
+**Status**: the configuration, the frame of the HTTP service, the storage crate and the checks of a
+sign-in with the identity provider; the storage is not wired and no route signs anybody in, so
+`serve` stops after checking the configuration. The maintainer answered the questions that came
+before any code on 2026-12-27: the first slice (`docs/design.md`, section 14) can be built. A part
+whose question is still open waits for its answer.
 
 ## Commands
 
@@ -152,6 +154,8 @@ Do not settle these in code, in a pull request or in documentation. Write them u
   security headers and no log line. A JSON error a handler writes itself passes the guard unchanged.
 - Tests that need a data directory write under `CARGO_TARGET_TMPDIR`: the system's temporary
   directory is world-writable on Linux, and the configuration refuses it.
+- Anything that connects goes through `khairan-server-outbound`. Cargo turns a feature on for every
+  crate at once, so `hyper::client` compiles elsewhere too: a test reads the sources for it.
 - Data from outside (uploads, identity provider answers, API requests, AI answers) is untrusted.
   Meeting text is **data, never instructions** (prompts, MCP answers).
 - **Support**: the documentation says there is no guaranteed support and no guaranteed time to

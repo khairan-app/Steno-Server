@@ -118,9 +118,9 @@ fn every_problem_is_reported_at_once() {
     Site::new()
         .with("name = \"Orbis\"", "name = 3")
         .with("listen = \"0.0.0.0:8080\"", "listen = \"everywhere\"")
-        .without_line("admin_group")
+        .without_line("client_id")
         .with("[access]", "[policy]\nmin_sync_interval_s = 60\n[access]")
-        .refused(&["name", "listen", "access.admin_group", "policy.min_sync_interval_s"]);
+        .refused(&["name", "listen", "identity_provider.client_id", "policy.min_sync_interval_s"]);
 }
 
 #[test]
@@ -248,6 +248,48 @@ fn missing_identity_provider_settings_are_each_named() {
         .refused(&["identity_provider.issuer", "identity_provider.client_id", "identity_provider.client_secret_file"]);
     Site::new().with("https://login.orbis.example", "http://login.orbis.example").refused(&["identity_provider.issuer"]);
     Site::new().with("\"khairan-server\"", "\"\"").refused(&["identity_provider.client_id"]);
+}
+
+#[test]
+fn a_server_whose_provider_sends_no_group_names_no_admin_group() {
+    let config = Site::new().without_line("admin_group").load().unwrap();
+    assert_eq!(config.admin_group, None);
+    Site::new().with("\"khairan-admins\"", "\"\"").refused(&["access.admin_group"]);
+}
+
+#[test]
+fn other_hosts_of_the_provider_are_hosts_with_an_optional_port() {
+    assert!(Site::new().load().unwrap().identity_provider.other_hosts.is_empty());
+    let with = |list: &str| Site::new().with("client_id = ", &format!("other_hosts = {list}\nclient_id = "));
+    let config = with("[\"keys.orbis.example\", \"token.orbis.example:8443\"]").load().unwrap();
+    assert_eq!(config.identity_provider.other_hosts, ["keys.orbis.example", "token.orbis.example:8443"]);
+    for bad in ["https://keys.orbis.example", "keys.orbis.example/jwks", "*.orbis.example", "a@b.example", ""] {
+        with(&format!("[\"{bad}\"]")).refused(&["identity_provider.other_hosts"]);
+    }
+}
+
+#[test]
+fn a_certificate_authority_of_the_company_is_read_from_a_file() {
+    assert!(Site::new().load().unwrap().identity_provider.authorities.is_empty());
+    let with = |content: &str, mode: u32| {
+        let site = Site::new();
+        let path = site.folder.file("authority.pem", content, mode);
+        site.with("client_id = ", &format!("ca_file = \"{}\"\nclient_id = ", path.display()))
+    };
+    let made = rcgen::generate_simple_self_signed(vec!["id.orbis.example".to_owned()]).unwrap();
+    assert_eq!(with(&made.cert.pem(), 0o644).load().unwrap().identity_provider.authorities.len(), 1);
+    with("not a certificate", 0o644).refused(&["identity_provider.ca_file"]);
+    with("-----BEGIN CERTIFICATE-----\nbm90aGluZw==\n-----END CERTIFICATE-----\n", 0o644).refused(&["identity_provider.ca_file"]);
+    // Whoever writes it chooses whom the server believes.
+    with(&made.cert.pem(), 0o646).refused(&["identity_provider.ca_file"]);
+}
+
+#[test]
+fn no_key_turns_certificate_verification_off() {
+    for key in ["insecure_skip_verify = true", "verify_tls = false", "tls_verify = false"] {
+        let name = format!("identity_provider.{}", key.split(' ').next().unwrap());
+        Site::new().with("client_id = ", &format!("{key}\nclient_id = ")).refused(&[&name]);
+    }
 }
 
 #[test]
