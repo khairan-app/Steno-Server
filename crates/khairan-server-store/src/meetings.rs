@@ -68,6 +68,9 @@ pub struct Project {
     pub role: Role,
     pub subscribed: bool,
     pub archived: bool,
+    /// When the person stops being a member, if nothing changes: their own role has an end, and no
+    /// group gives them one here.
+    pub ends_at: Option<Time>,
 }
 
 /// Names stay out: what is printed may end up in a log.
@@ -184,13 +187,16 @@ impl<'t> Tx<'t> {
 impl Proof<'_> {
     /// The project's name and the person's place in it.
     pub fn info(&self) -> Result<Project, Error> {
-        let (name, subscribed, archived) = self.tx.db.query_row(
-            "SELECT name, EXISTS (SELECT 1 FROM subscription WHERE project_id = ?1 AND person_id = ?2), archived_at IS NOT NULL
+        let (name, subscribed, archived, ends_at) = self.tx.db.query_row(
+            "SELECT name, EXISTS (SELECT 1 FROM subscription WHERE project_id = ?1 AND person_id = ?2), archived_at IS NOT NULL,
+                 (SELECT g.ends_at FROM project_grant g WHERE g.project_id = ?1 AND g.person_id = ?2
+                  AND NOT EXISTS (SELECT 1 FROM group_grant x JOIN group_member m ON m.group_id = x.group_id
+                                  WHERE x.project_id = ?1 AND m.person_id = ?2))
              FROM project WHERE id = ?1",
             [self.project, self.actor.person],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )?;
-        Ok(Project { id: self.project, name, role: self.role, subscribed, archived })
+        Ok(Project { id: self.project, name, role: self.role, subscribed, archived, ends_at })
     }
 
     /// The entries of the project: ids, dates and who shared each, no content.

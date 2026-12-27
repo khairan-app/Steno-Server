@@ -382,7 +382,8 @@ async fn revoke_device(State(web): State<Arc<Web>>, Extension(actor): Extension<
 
 /// A project as its member's pages see it.
 fn listed(project: &Project) -> Value {
-    json!({ "id": project.id.to_string(), "name": project.name, "role": role(project.role), "archived": project.archived })
+    json!({ "id": project.id.to_string(), "name": project.name, "role": role(project.role), "archived": project.archived,
+            "ends_at": project.ends_at.map(Time::rfc3339) })
 }
 
 async fn projects(State(web): State<Arc<Web>>, Extension(actor): Extension<Actor>) -> Answer {
@@ -439,6 +440,7 @@ fn member(m: &Member) -> Value {
     json!({ "id": m.id.to_string(), "name": m.name, "role": role(m.role), "closed": m.closed,
             "own_role": own.map(|own| role(own.role)), "granted_by": own.map(|own| named(&own.granted_by)),
             "granted_at": own.map(|own| own.granted_at.rfc3339()), "by_administrator": m.by_administrator,
+            "ends_at": own.and_then(|own| own.ends_at).map(Time::rfc3339),
             "through": m.through.iter().map(ToString::to_string).collect::<Vec<_>>() })
 }
 
@@ -556,6 +558,14 @@ fn role_asked(body: &Bytes) -> Result<Role, Denied> {
     }
 }
 
+/// The end asked for a role, in milliseconds; none when the body names none.
+fn end_asked(body: &Bytes) -> Result<Option<Time>, Denied> {
+    let body = serde_json::from_slice::<Value>(body).map_err(|_refused| unreadable("the body"))?;
+    let Some(end) = body.get("ends_at") else { return Ok(None) };
+    let end = end.as_str().and_then(|end| end.parse().ok()).ok_or_else(|| unreadable("ends_at"))?;
+    Ok(Some(Time::from_millis(end)))
+}
+
 /// The groups that can be given a role in this project.
 async fn project_groups(State(web): State<Arc<Web>>, Extension(actor): Extension<Actor>, Path(project): Path<String>) -> Answer {
     let project = path_id(&project)?;
@@ -643,10 +653,12 @@ async fn give_role(
     body: Bytes,
 ) -> Answer {
     let (project, person, without) = (path_id(&project)?, path_id(&person)?, without_owner(raw)?);
-    let given = role_asked(&body)?;
-    web.run(move |tx| match manager(tx, &actor, project, without)? {
-        Manager::Owner(proof) => proof.grant(person, given),
-        Manager::Administrator(administration) => administration.grant(project, person, given, without),
+    let (given, ends) = (role_asked(&body)?, end_asked(&body)?);
+    web.run(move |tx| match (manager(tx, &actor, project, without)?, ends) {
+        (Manager::Owner(proof), None) => proof.grant(person, given),
+        (Manager::Owner(proof), Some(end)) => proof.grant_until(person, given, end),
+        (Manager::Administrator(administration), None) => administration.grant(project, person, given, without),
+        (Manager::Administrator(administration), Some(end)) => administration.grant_until(project, person, given, end, without),
     })
     .await?;
     Ok(done())
@@ -697,7 +709,7 @@ async fn history(
         .iter()
         .map(|e| {
             json!({ "at": e.at.rfc3339(), "action": e.action, "by": e.by.as_ref().map(named), "person": e.person.as_ref().map(named),
-                    "role": e.role, "by_administrator": e.by_administrator, "group": e.group.as_ref().map(named), "source": e.source })
+                    "role": e.role, "by_administrator": e.by_administrator, "group": e.group.as_ref().map(named), "source": e.source, "ends_at": e.ends_at.map(Time::rfc3339) })
         })
         .collect();
     Ok(ok(&json!({ "events": events, "next": next })))

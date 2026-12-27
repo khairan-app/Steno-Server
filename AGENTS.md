@@ -169,6 +169,9 @@ Do not settle these in code, in a pull request or in documentation. Write them u
 - **Who is in a project** is read from the view `project_role`, never from `project_grant` or
   `group_grant` alone: a role can come from a group. It groups nothing, so that filters reach the
   indexes; take the `max(rank)` or `DISTINCT` in the query.
+- **A role with an end** is removed by `Store::transaction` before the work (`end_due_roles`), so queries do
+  not know about dates. Read roles inside a transaction, never with `self.read`; a test in `rights.rs` lists
+  the files that may name the tables of roles.
 - **A new table** is listed as kept or emptied in `backup.rs`: whatever opens a session, a token, a
   code or their hashes, is emptied from every copy of the database. A test fails until it is listed.
 - **A new write into a project** asks `Proof::takes_new` in its transaction, after the role: an

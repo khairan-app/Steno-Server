@@ -1,5 +1,6 @@
 import { i18n, t } from '../from-app/i18n.svelte';
 import { sameName, sentence } from './projects';
+import { dateValue, endOf, endOfDay, endsAsked, lastDay } from './ends';
 import { describe, expect, it } from 'vitest';
 import { failureOf, explain } from './failure';
 import { matches } from './filter';
@@ -75,7 +76,7 @@ describe('a name typed to confirm', () => {
 
 describe('the history of a project', () => {
   it('names what happens to the project and its meetings', () => {
-    const event = { at: '', by: { id: '1', name: 'Léa Martin' }, person: { id: '2', name: 'Bruno Petit' }, role: null, by_administrator: false, group: null, source: null };
+    const event = { at: '', by: { id: '1', name: 'Léa Martin' }, person: { id: '2', name: 'Bruno Petit' }, role: null, by_administrator: false, group: null, source: null, ends_at: null };
     const said = (action: string) => sentence({ ...event, action }).replaceAll('\u00a0', ' ');
     expect(said('project_archived')).toBe('Léa Martin a archivé le projet.');
     expect(said('project_reopened')).toBe('Léa Martin a rouvert le projet.');
@@ -105,5 +106,23 @@ describe('a French « de » before a name', () => {
     } finally {
       i18n.lang = 'fr';
     }
+  });
+});
+
+describe('the end of a role', () => {
+  const end = (date: string) => new Date(endOfDay(date)).toISOString();
+
+  it('is the instant the day chosen ends here, and reads back as that day', () => {
+    for (const date of ['2027-01-31', '2027-03-28', '2027-12-31']) {
+      expect(dateValue(lastDay(end(date))), date).toBe(date);
+    }
+  });
+
+  it('keeps the instant of a day left as it was, chosen perhaps in another time zone', () => {
+    const was = '2027-01-31T11:00:00Z';
+    expect(endsAsked(endOf(was), 'reader')).toEqual({ ends_at: String(Date.parse(was)) });
+    expect(endsAsked(endOf(was), 'owner')).toEqual({});
+    expect(endsAsked(endOf(null), 'reader')).toEqual({});
+    expect(endsAsked({ on: true, date: '2027-02-01', was }, 'reader')).toEqual({ ends_at: String(endOfDay('2027-02-01')) });
   });
 });

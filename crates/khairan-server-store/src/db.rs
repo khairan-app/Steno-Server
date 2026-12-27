@@ -15,7 +15,7 @@ use crate::value::Id;
 macro_rules! history_actions {
     () => {
         "('project_created', 'project_renamed', 'project_archived', 'project_reopened', 'role_granted', \
-          'role_changed', 'role_removed', 'meeting_removed', \
+          'role_changed', 'role_removed', 'role_end_changed', 'role_ended', 'meeting_removed', \
           'group_role_granted', 'group_role_changed', 'group_role_removed', 'role_gained_by_group', \
           'role_changed_by_group', 'role_lost_by_group')"
     };

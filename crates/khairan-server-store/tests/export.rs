@@ -8,7 +8,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use common::*;
-use khairan_server_store::{Damage, Error, Exported, FileHash, Id, Operator, Right, ServedBy};
+use khairan_server_store::{Damage, Error, Exported, FileHash, Id, Operator, Right, Role, ServedBy};
 
 const SERVER: ServedBy<'static> = ServedBy { name: "Orbis", version: "0.0.0-test" };
 
@@ -147,4 +147,36 @@ fn it_takes_a_new_folder_outside_the_data_directory() {
     assert_eq!(events(&o.store).len(), before);
     // Beside a running server: `o.store` holds the directory all along.
     assert!(o.may(&o.ada, Right::Read).is_ok());
+}
+
+/// The export is read from a copy, where nothing has removed what ended since the server was last
+/// asked anything.
+#[test]
+fn a_role_that_ended_is_not_in_it_and_one_that_has_not_says_when_it_will() {
+    let o = Orbis::new();
+    o.store
+        .transaction(at(10), |tx| {
+            tx.authorize(&o.ada, o.project, Right::Manage)?.grant_until(o.bob.person, Role::Contributor, at(500))?;
+            tx.authorize(&o.ada, o.project, Right::Manage)?.grant_until(o.cleo.person, Role::Reader, at(50))
+        })
+        .unwrap();
+
+    let (to, done) = export(&o);
+
+    done.unwrap();
+    let listed = std::fs::read_to_string(to.join("export.json")).unwrap();
+    assert!(!listed.contains(&o.cleo.person.to_string()), "{listed}");
+    let bob = format!("\"direct_role\":\"contributor\",\"ends_at\":\"{}\"", at(500).rfc3339());
+    assert!(listed.contains(&bob), "{listed}");
+    assert!(listed.contains("\"direct_role\":\"owner\",\"ends_at\":null"), "{listed}");
+
+    // The server's own data is as it was: it removes the role itself, and says so.
+    let rows: i64 = raw(&o.tmp.data())
+        .query_row("SELECT count(*) FROM project_grant WHERE person_id = ?1", [o.cleo.person.to_string()], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 1);
+    let ended = || events(&o.store).iter().filter(|line| line.contains("\"action\":\"role_ended\"")).count();
+    assert_eq!(ended(), 0);
+    o.store.transaction(at(101), |_| Ok(())).unwrap();
+    assert_eq!(ended(), 1);
 }

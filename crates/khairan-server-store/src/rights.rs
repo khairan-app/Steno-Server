@@ -8,9 +8,10 @@
 //! What it gives back is a [`Proof`], and what gives content or changes a project is a method of it.
 //! An interface cannot forget to ask: there is nothing to call without one.
 
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::audit::{Action, Record};
+use crate::value::Time;
 use crate::{Actor, Error, Id, Interface, Tx, cleaned};
 
 /// A person's role in a project.
@@ -51,6 +52,20 @@ impl Role {
 }
 
 const EFFECTIVE: &str = "SELECT max(rank) FROM project_role WHERE project_id = ?1 AND person_id = ?2";
+
+/// Whether a role's end has passed: asked before anything else, so it reads an index alone.
+pub(crate) const DUE: &str = "SELECT EXISTS (SELECT 1 FROM project_grant WHERE ends_at <= ?1)";
+
+/// Takes the roles whose end has passed out of a copy of the database that nobody serves, so that what
+/// is read from it lists nobody who has left. It writes no event: the server does, for its own data, at
+/// its next transaction.
+pub(crate) fn forget_ended_roles(copy: &Connection, now: Time) -> Result<(), Error> {
+    copy.execute("DELETE FROM project_grant WHERE ends_at <= ?1", [now])?;
+    Ok(())
+}
+
+/// The furthest end a role takes: five years, with the days and time zones around them.
+const FURTHEST_END_MILLIS: i64 = (5 * 366 + 2) * 24 * 3600 * 1000;
 
 /// What is asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,13 +134,38 @@ impl<'t> Tx<'t> {
         rank.map(Role::ranked).transpose()
     }
 
-    /// The role given to the person themself, groups aside: what is changed or removed by name.
-    fn own_role(&self, person: Id, project: Id) -> Result<Option<Role>, Error> {
-        let name: Option<String> = self
+    /// The role given to the person themself, groups aside, and its end: what is changed or removed
+    /// by name.
+    fn own_grant(&self, person: Id, project: Id) -> Result<Option<(Role, Option<Time>)>, Error> {
+        let sql = "SELECT role, ends_at FROM project_grant WHERE project_id = ?1 AND person_id = ?2";
+        let found: Option<(String, Option<Time>)> = self.db.query_row(sql, [project, person], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+        found.map(|(name, ends)| Ok((Role::named(&name)?, ends))).transpose()
+    }
+
+    /// Removes every role whose end has passed, with its subscription when nothing else opens the
+    /// project, and writes each at the hour it ended.
+    pub(crate) fn end_roles(&self) -> Result<(), Error> {
+        let sql = "SELECT project_id, person_id, role, ends_at FROM project_grant WHERE ends_at <= ?1 ORDER BY ends_at";
+        let due = self
             .db
-            .query_row("SELECT role FROM project_grant WHERE project_id = ?1 AND person_id = ?2", [project, person], |r| r.get(0))
-            .optional()?;
-        name.map(|n| Role::named(&n)).transpose()
+            .prepare(sql)?
+            .query_map([self.now], |r| Ok((r.get::<_, Id>(0)?, r.get::<_, Id>(1)?, r.get::<_, String>(2)?, r.get::<_, Time>(3)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        self.change(|| {
+            for (project, person, role, ends) in due {
+                self.db.execute("DELETE FROM project_grant WHERE project_id = ?1 AND person_id = ?2", [project, person])?;
+                self.drop_stale_subscriptions(project)?;
+                let record = Record {
+                    project: Some(project),
+                    person: Some(person),
+                    role: Some(Role::named(&role)?),
+                    ends_at: Some(ends),
+                    ..Record::new(Action::RoleEnded, Interface::Admin)
+                };
+                self.record_at(ends, &record)?;
+            }
+            Ok(())
+        })
     }
 
     /// May this person read, contribute to, or manage this project now? A project they may not
@@ -171,20 +211,28 @@ impl<'t> Tx<'t> {
                 "INSERT INTO project (id, name, created_by, created_at) VALUES (?1, ?2, ?3, ?4)",
                 params![project, name, actor.person, self.now],
             )?;
-            self.write_grant(project, actor.person, Role::Owner, actor.person, false)?;
+            self.write_grant(project, actor.person, (Role::Owner, None), actor.person, false)?;
             self.record(&Record { project: Some(project), role: Some(Role::Owner), ..Record::by(Action::ProjectCreated, actor) })
         })?;
         self.authorize(actor, project, Right::Manage)
     }
 
-    fn write_grant(&self, project: Id, person: Id, role: Role, by: Id, by_administrator: bool) -> Result<(), Error> {
+    fn write_grant(
+        &self,
+        project: Id,
+        person: Id,
+        (role, ends): (Role, Option<Time>),
+        by: Id,
+        by_administrator: bool,
+    ) -> Result<(), Error> {
         // That an administrator stepped in stays shown until the person is removed.
         self.db.execute(
-            "INSERT INTO project_grant (project_id, person_id, role, granted_by, granted_at, by_administrator)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            "INSERT INTO project_grant (project_id, person_id, role, granted_by, granted_at, by_administrator, ends_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
              ON CONFLICT (project_id, person_id) DO UPDATE SET role = excluded.role, granted_by = excluded.granted_by,
-                 granted_at = excluded.granted_at, by_administrator = by_administrator OR excluded.by_administrator",
-            params![project, person, role.name(), by, self.now, by_administrator],
+                 granted_at = excluded.granted_at, by_administrator = by_administrator OR excluded.by_administrator,
+                 ends_at = excluded.ends_at",
+            params![project, person, role.name(), by, self.now, by_administrator, ends],
         )?;
         Ok(())
     }
@@ -222,40 +270,49 @@ impl<'t> Tx<'t> {
         Ok(())
     }
 
-    /// Gives or changes a role (`Some`), or removes it (`None`). Every refusal comes before the
-    /// first change.
+    /// Gives or changes a role and its end (`Some`), or removes it (`None`). Every refusal comes
+    /// before the first change.
     pub(crate) fn set_role(
         &self,
         event: Record,
         by: Id,
         project: Id,
         person: Id,
-        role: Option<Role>,
+        given: Option<(Role, Option<Time>)>,
         may_be_ownerless: bool,
     ) -> Result<(), Error> {
+        if let Some((role, Some(ends))) = given {
+            if role == Role::Owner {
+                return Err(Error::InvalidInput("an owner's role has no end"));
+            }
+            if ends <= self.now || ends.millis() - self.now.millis() > FURTHEST_END_MILLIS {
+                return Err(Error::InvalidInput("a role ends later than now, within five years"));
+            }
+        }
         let open: bool =
             self.db.query_row("SELECT EXISTS (SELECT 1 FROM person WHERE id = ?1 AND closed_at IS NULL)", [person], |r| r.get(0))?;
-        let before = self.own_role(person, project)?;
+        let before = self.own_grant(person, project)?;
         // Removing what only a group gives would change nothing: said, rather than done for nothing.
-        if role.is_none() && before.is_none() && self.role(person, project)?.is_some() {
+        if given.is_none() && before.is_none() && self.role(person, project)?.is_some() {
             return Err(Error::ThroughGroup);
         }
         // A closed account is given nothing; it can still be removed.
-        if role.is_some() && !open || role.is_none() && before.is_none() {
+        if given.is_some() && !open || given.is_none() && before.is_none() {
             return Err(Error::NotFound);
         }
-        if role == before {
+        if given == before {
             return Ok(());
         }
-        let action = match (before, role) {
+        let action = match (before, given) {
             (None, _) => Action::RoleGranted,
+            (Some((was, _)), Some((is, _))) if was == is => Action::RoleEndChanged,
             (Some(_), Some(_)) => Action::RoleChanged,
             (Some(_), None) => Action::RoleRemoved,
         };
         self.change(|| {
             self.keeping_an_owner(project, may_be_ownerless, || {
-                match role {
-                    Some(role) => self.write_grant(project, person, role, by, event.as_administrator)?,
+                match given {
+                    Some(given) => self.write_grant(project, person, given, by, event.as_administrator)?,
                     None => {
                         self.db.execute("DELETE FROM project_grant WHERE project_id = ?1 AND person_id = ?2", [project, person])?;
                         self.drop_stale_subscriptions(project)?;
@@ -263,7 +320,9 @@ impl<'t> Tx<'t> {
                 }
                 Ok(())
             })?;
-            self.record(&Record { action, project: Some(project), person: Some(person), role: role.or(before), ..event })
+            let role = given.or(before).map(|(role, _)| role);
+            let ends_at = given.and_then(|(_, ends)| ends);
+            self.record(&Record { action, project: Some(project), person: Some(person), role, ends_at, ..event })
         })
     }
 
@@ -310,8 +369,17 @@ impl Proof<'_> {
 
     /// Gives or changes a role. The proof is used up: the change may be to one's own role.
     pub fn grant(self, person: Id, role: Role) -> Result<(), Error> {
+        self.give(person, (role, None))
+    }
+
+    /// As [`Proof::grant`], for a role that ends by itself at `ends`.
+    pub fn grant_until(self, person: Id, role: Role, ends: Time) -> Result<(), Error> {
+        self.give(person, (role, Some(ends)))
+    }
+
+    fn give(self, person: Id, given: (Role, Option<Time>)) -> Result<(), Error> {
         self.need(Right::Manage)?;
-        self.tx.set_role(Record::by(Action::RoleGranted, &self.actor), self.actor.person, self.project, person, Some(role), false)
+        self.tx.set_role(Record::by(Action::RoleGranted, &self.actor), self.actor.person, self.project, person, Some(given), false)
     }
 
     /// Removes a person and their subscription. The proof is used up.
@@ -326,18 +394,23 @@ impl Administration<'_> {
         Record { as_administrator: true, ..Record::by(action, &self.actor) }
     }
 
-    fn set_role(&self, project: Id, person: Id, role: Option<Role>, may_be_ownerless: bool) -> Result<(), Error> {
+    fn set_role(&self, project: Id, person: Id, given: Option<(Role, Option<Time>)>, may_be_ownerless: bool) -> Result<(), Error> {
         let exists: bool = self.tx.db.query_row("SELECT EXISTS (SELECT 1 FROM project WHERE id = ?1)", [project], |r| r.get(0))?;
         if !exists {
             return Err(Error::NotFound);
         }
-        self.tx.set_role(self.record(Action::RoleGranted), self.actor.person, project, person, role, may_be_ownerless)
+        self.tx.set_role(self.record(Action::RoleGranted), self.actor.person, project, person, given, may_be_ownerless)
     }
 
     /// Gives or changes a role, one's own included. `may_be_ownerless` says explicitly that the
     /// project may be left without an owner.
     pub fn grant(&self, project: Id, person: Id, role: Role, may_be_ownerless: bool) -> Result<(), Error> {
-        self.set_role(project, person, Some(role), may_be_ownerless)
+        self.set_role(project, person, Some((role, None)), may_be_ownerless)
+    }
+
+    /// As [`Administration::grant`], for a role that ends by itself at `ends`.
+    pub fn grant_until(&self, project: Id, person: Id, role: Role, ends: Time, may_be_ownerless: bool) -> Result<(), Error> {
+        self.set_role(project, person, Some((role, Some(ends))), may_be_ownerless)
     }
 
     pub fn remove(&self, project: Id, person: Id, may_be_ownerless: bool) -> Result<(), Error> {
@@ -434,5 +507,28 @@ mod tests {
         }
         assert!(plan.iter().filter(|step| step.starts_with("SEARCH")).count() >= 3, "{plan:?}");
         assert!(!plan.iter().any(|step| step.contains("TEMP B-TREE")), "{plan:?}");
+
+        // Asked before everything else: it reads the index of the ends, and no grant without one.
+        let mut statement = db.prepare(&format!("EXPLAIN QUERY PLAN {DUE}")).unwrap();
+        let plan: Vec<String> = statement.query_map(params![1], |r| r.get(3)).unwrap().collect::<Result<_, _>>().unwrap();
+        assert!(plan.iter().any(|step| step.contains("USING COVERING INDEX project_grant_end (ends_at<?)")), "{plan:?}");
+    }
+
+    /// The server looks at an end in one place: [`Store::transaction`] removes what is past before its
+    /// work starts. So a file that newly names the tables of the roles is looked at here: it reads them
+    /// inside a transaction, never through [`crate::Store::read`], or from a copy it first cleared with
+    /// [`forget_ended_roles`], as the export does. Anywhere else a role that ended would still stand.
+    #[test]
+    fn the_roles_are_read_only_where_the_past_ones_are_gone() {
+        const LOOKED_AT: [&str; 6] = ["backup.rs", "export.rs", "lifecycle.rs", "meetings.rs", "members.rs", "rights.rs"];
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        for file in std::fs::read_dir(src).unwrap() {
+            let file = file.unwrap().path();
+            let name = file.file_name().unwrap().to_string_lossy().into_owned();
+            let Ok(text) = std::fs::read_to_string(&file) else { continue };
+            let names = ["project_grant", "project_role"].iter().any(|table| text.contains(table));
+            assert!(!names || LOOKED_AT.contains(&name.as_str()), "{name} reads roles: is it inside a transaction?");
+            assert!(!(names && text.contains(concat!("self.", "read("))), "{name} reads roles outside a transaction");
+        }
     }
 }

@@ -26,6 +26,7 @@ const event = (action: string, more: Partial<LogEvent> = {}): LogEvent => ({
   backup_at: '2027-03-01T08:00:00Z',
   group: { id: '44444444-0000-4000-8000-000000000000', name: 'Engineers' },
   source: 'sign_in',
+  ends_at: '2027-04-01T22:00:00Z',
   policy: 'sign_in_days',
   policy_was: '7',
   policy_now: '30',

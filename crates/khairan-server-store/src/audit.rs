@@ -142,6 +142,10 @@ actions! {
     RoleGranted "role_granted" Projects,
     RoleChanged "role_changed" Projects,
     RoleRemoved "role_removed" Projects,
+    /// The end of a role was given, moved or taken away, the role staying what it was.
+    RoleEndChanged "role_end_changed" Projects,
+    /// The end of a role passed.
+    RoleEnded "role_ended" Projects,
     MeetingShared "meeting_shared" Sharing,
     MeetingUpdated "meeting_updated" Sharing,
     /// The same bytes shared again.
@@ -189,6 +193,8 @@ pub(crate) struct Record {
     pub(crate) source: Option<Source>,
     /// The rule that changed, what it was and what it is.
     pub(crate) policy: Option<PolicyChange>,
+    /// When the role the event is about ends, or ended.
+    pub(crate) ends_at: Option<Time>,
 }
 
 /// What told the server who is in a group.
@@ -218,6 +224,7 @@ impl Record {
             group: None,
             source: None,
             policy: None,
+            ends_at: None,
         }
     }
 
@@ -227,7 +234,7 @@ impl Record {
 }
 
 /// The columns that are hashed, in the order of the table. A new one goes at the end.
-const COLUMNS: [&str; 21] = [
+const COLUMNS: [&str; 22] = [
     "seq",
     "at",
     "actor",
@@ -249,6 +256,7 @@ const COLUMNS: [&str; 21] = [
     "policy",
     "policy_was",
     "policy_now",
+    "ends_at",
 ];
 
 fn select(filter: &str) -> String {
@@ -316,6 +324,7 @@ pub(crate) fn append(db: &Connection, now: Time, record: &Record) -> Result<(), 
         record.policy.map_or(Value::Null, |change| Value::Text(change.rule.to_owned())),
         record.policy.map_or(Value::Null, |change| Value::Text(change.was.text())),
         record.policy.map_or(Value::Null, |change| Value::Text(change.now.text())),
+        record.ends_at.map_or(Value::Null, |at| Value::Integer(at.millis())),
     ];
     let hash = chain(&prev, &values);
     values.extend([Value::Blob(prev), Value::Blob(hash.clone())]);
@@ -379,7 +388,7 @@ fn reader(database: &Path) -> Result<Connection, Error> {
 
 /// The names of the columns, as an export writes them.
 fn export_names(statement: &Statement<'_>) -> Vec<String> {
-    statement.column_names().map(|n| if n == "at" || n == "backup_at" { format!("{n}_ms") } else { n.into() }).collect()
+    statement.column_names().map(|n| if n == "at" || n == "backup_at" || n == "ends_at" { format!("{n}_ms") } else { n.into() }).collect()
 }
 
 /// One event as a line of JSON, its newline included.
@@ -506,7 +515,12 @@ impl Store {
 
 impl Tx<'_> {
     pub(crate) fn record(&self, record: &Record) -> Result<(), Error> {
-        self.change(|| append(&self.db, self.now, record))
+        self.record_at(self.now, record)
+    }
+
+    /// For what happened before anyone was there to write it.
+    pub(crate) fn record_at(&self, at: Time, record: &Record) -> Result<(), Error> {
+        self.change(|| append(&self.db, at, record))
     }
 
     fn prune(&self, cutoff: Time) -> Result<u64, Error> {

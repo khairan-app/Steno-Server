@@ -2,7 +2,7 @@
 
 import { t } from '../from-app/i18n.svelte';
 import { moment } from './dates';
-import { groupSentence, roleName, type Named, type Role, type Source } from './projects';
+import { groupSentence, roleSentence, roleName, type Named, type Role, type Source } from './projects';
 
 /** The server's kinds of event, in its order. */
 export const KINDS = ['sign_ins', 'projects', 'sharing', 'reading', 'administration', 'log'] as const;
@@ -33,6 +33,7 @@ export interface LogEvent {
   backup_at: string | null;
   group: Named | null;
   source: Source | null;
+  ends_at: string | null;
   policy: string | null;
   policy_was: string | null;
   policy_now: string | null;
@@ -127,10 +128,6 @@ export function sentence(event: LogEvent): string {
       return t('{by} a rouvert le projet.', vars);
     case 'project_deleted':
       return t('{by} a supprimé le projet.', vars);
-    case 'role_granted':
-      return self ? t('{by} a rejoint le projet, rôle : {role}.', vars) : t('{by} a ajouté {person}, rôle : {role}.', vars);
-    case 'role_changed':
-      return t('{by} a changé le rôle de {person} : {role}.', vars);
     case 'role_removed':
       return self ? t('{by} a quitté le projet.', vars) : t('{by} a retiré {person} du projet.', vars);
     case 'meeting_shared':
@@ -164,7 +161,7 @@ export function sentence(event: LogEvent): string {
     case 'group_removed':
       return t('{by} a retiré le groupe {group} de la liste.', { by, group });
     default:
-      return groupSentence(event, { ...vars, group }) ?? UNKNOWN();
+      return roleSentence(event, vars, self) ?? groupSentence(event, { ...vars, group }) ?? UNKNOWN();
   }
 }
 

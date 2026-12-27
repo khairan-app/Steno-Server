@@ -86,6 +86,8 @@ pub struct LogEvent {
     pub policy: Option<String>,
     pub policy_was: Option<String>,
     pub policy_now: Option<String>,
+    /// When the role the event is about ends, or ended.
+    pub ends_at: Option<Time>,
 }
 
 #[derive(Debug)]
@@ -106,7 +108,7 @@ enum Through {
 
 const COLUMNS: &str = "seq, at, action, interface, as_administrator, actor, person, role, project, entry, device, \
                        target_device, deleted_up_to, backup_at, group_id, source, \
-                       policy, policy_was, policy_now";
+                       policy, policy_was, policy_now, ends_at";
 
 /// The query of one walk, and its arguments but the last, the number of rows.
 fn walk(through: &Through, action: Action, wanted: &Wanted) -> (String, Vec<Value>) {
@@ -171,6 +173,7 @@ impl Tx<'_> {
                     policy: row.get(16)?,
                     policy_was: row.get(17)?,
                     policy_now: row.get(18)?,
+                    ends_at: row.get(19)?,
                 });
             }
         }

@@ -631,7 +631,7 @@ async fn a_manifest_past_the_contract_limits_is_an_error_and_never_a_part() {
         "BEGIN;
          WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 26)
          INSERT INTO project SELECT printf('00000000-0000-4000-8000-%012d', i), 'Made-up', '{ada}', 0, NULL FROM n;
-         INSERT INTO project_grant SELECT id, '{ada}', 'owner', '{ada}', 0, 0 FROM project WHERE name = 'Made-up';
+         INSERT INTO project_grant SELECT id, '{ada}', 'owner', '{ada}', 0, 0, NULL FROM project WHERE name = 'Made-up';
          INSERT INTO subscription SELECT '{ada}', id FROM project WHERE name = 'Made-up';
          WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 50000)
          INSERT INTO shared_meeting SELECT printf('10000000-0000-4000-8000-%012d', i), printf('20000000-0000-4000-8000-%012d', i), '{ada}',
@@ -666,4 +666,29 @@ async fn a_server_fault_says_nothing_to_the_client_and_one_line_to_the_log() {
     }
     assert!(matches!(world.data.run(|store| store.verify_audit()).await.unwrap(), Verification::Intact { .. }));
     assert_eq!(world.logged("file_fetched"), 0);
+}
+
+/// Guarantee G8: an end that passed is a removal, on every route of the app, with nothing run.
+#[tokio::test]
+async fn a_role_whose_end_passed_is_gone_from_the_app_at_once() {
+    let world = World::new().await;
+    world.subscribe(&world.cleo).await;
+    let ends_in = |seconds: i64| {
+        let (ada, cleo, project) = (world.ada.actor, world.cleo.actor.person, world.project);
+        // Given a while ago, so that it may already have passed.
+        let then = Time::from_millis(Time::now().millis() - 3_600_000);
+        let end = Time::from_millis(Time::now().millis() + seconds * 1000);
+        world.data.run(move |store| {
+            store.transaction(then, |tx| tx.authorize(&ada, project, Right::Manage)?.grant_until(cleo, Role::Reader, end))
+        })
+    };
+    ends_in(60).await.unwrap();
+    assert_eq!(world.call(&world.cleo, "GET", &world.file()).await.status, 200);
+    ends_in(-1).await.unwrap();
+    assert_eq!(world.call(&world.cleo, "GET", &world.file()).await.refusal(), not_found());
+    let subscription = format!("/api/v1/subscriptions/{}", world.project);
+    assert_eq!(world.call(&world.cleo, "PUT", &subscription).await.refusal(), not_found());
+    assert_eq!(world.call(&world.cleo, "GET", "/api/v1/projects").await.json()["projects"], json!([]));
+    assert_eq!(world.sync("cleo").await["projects"], json!([]));
+    assert_eq!(world.logged("role_ended"), 1);
 }

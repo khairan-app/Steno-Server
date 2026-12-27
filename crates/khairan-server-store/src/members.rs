@@ -20,7 +20,7 @@ const FOUND: usize = 20;
 
 /// One page of a project's history.
 const HISTORY: &str = concat!(
-    "SELECT e.seq, e.at, e.action, a.id, a.name, p.id, p.name, e.role, e.as_administrator, e.group_id, d.name, e.source
+    "SELECT e.seq, e.at, e.action, a.id, a.name, p.id, p.name, e.role, e.as_administrator, e.group_id, d.name, e.source, e.ends_at
      FROM audit_event e LEFT JOIN person a ON a.id = e.actor LEFT JOIN person p ON p.id = e.person
      LEFT JOIN directory_group d ON d.id = e.group_id
      WHERE e.project = ?1 AND e.seq < ?2 AND e.action IN ",
@@ -64,6 +64,7 @@ pub struct OwnRole {
     pub role: Role,
     pub granted_by: Named,
     pub granted_at: Time,
+    pub ends_at: Option<Time>,
 }
 
 /// What a search says of a person: enough to choose the right one.
@@ -87,6 +88,8 @@ pub struct Event {
     pub group: Option<Named>,
     /// `sign_in` or `directory`: what told the server who is in a group.
     pub source: Option<String>,
+    /// When the role the event is about ends, or ended.
+    pub ends_at: Option<Time>,
 }
 
 #[derive(Debug)]
@@ -170,7 +173,7 @@ impl Tx<'_> {
             through.entry(person).or_default().push((group, by_administrator));
         }
         let sql = "SELECT p.id, p.name, r.rank, p.closed_at IS NOT NULL,
-                          g.role, b.id, b.name, g.granted_at, g.by_administrator
+                          g.role, b.id, b.name, g.granted_at, g.by_administrator, g.ends_at
                    FROM (SELECT person_id, project_id, max(rank) AS rank FROM project_role WHERE project_id = ?1 GROUP BY person_id) r
                    JOIN person p ON p.id = r.person_id
                    LEFT JOIN project_grant g ON g.project_id = r.project_id AND g.person_id = r.person_id
@@ -184,7 +187,7 @@ impl Tx<'_> {
             let own = match r.get::<_, Option<String>>(4)? {
                 Some(role) => {
                     let by = Named { id: r.get(5)?, name: r.get(6)? };
-                    Some(OwnRole { role: Role::named(&role)?, granted_by: by, granted_at: r.get(7)? })
+                    Some(OwnRole { role: Role::named(&role)?, granted_by: by, granted_at: r.get(7)?, ends_at: r.get(9)? })
                 }
                 None => None,
             };
@@ -217,6 +220,7 @@ impl Tx<'_> {
                     by_administrator: r.get(8)?,
                     group: named(r, 9)?,
                     source: r.get(11)?,
+                    ends_at: r.get(12)?,
                 })
             })?
             .collect::<Result<_, _>>()?;

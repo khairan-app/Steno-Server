@@ -174,6 +174,7 @@ impl Store {
         let _turn = self.queue.wait();
         // A panic while the lock was held rolled its transaction back: the connection is sound.
         let mut db = self.db.lock().unwrap_or_else(PoisonError::into_inner);
+        self.end_due_roles(&mut db, now)?;
         let inner = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let tx = Tx { db: inner, store: self, now, failed: Cell::new(false), files: RefCell::default() };
         let result = work(&tx);
@@ -187,6 +188,19 @@ impl Store {
             }
         }
         result
+    }
+
+    /// Removes the roles whose end has passed, before anything asks who is in a project: this is the
+    /// one place that looks at an end, so that no query can forget it. It commits on its own, whether
+    /// or not what follows is allowed; if it cannot be written, nothing is answered.
+    fn end_due_roles(&self, db: &mut Connection, now: Time) -> Result<(), Error> {
+        if !db.query_row(rights::DUE, [now], |r| r.get::<_, bool>(0))? {
+            return Ok(());
+        }
+        let inner = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = Tx { db: inner, store: self, now, failed: Cell::new(false), files: RefCell::default() };
+        let result = tx.end_roles();
+        tx.end(result).0
     }
 }
 

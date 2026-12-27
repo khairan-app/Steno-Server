@@ -94,9 +94,13 @@ CREATE TABLE project_grant (
     granted_at INTEGER NOT NULL,
     -- Given by an administrator at some time since the person joined: shown to the members.
     by_administrator INTEGER NOT NULL CHECK (by_administrator IN (0, 1)),
+    -- From this moment the role is gone (rights.rs removes the row before anything else is asked).
+    -- An owner's has none, so that a date never leaves a project without one.
+    ends_at INTEGER CHECK (ends_at IS NULL OR role <> 'owner'),
     PRIMARY KEY (project_id, person_id)
 ) STRICT;
 CREATE INDEX project_grant_person ON project_grant (person_id);
+CREATE INDEX project_grant_end ON project_grant (ends_at) WHERE ends_at IS NOT NULL;
 
 -- The groups of the directory that an administrator chose: the only ones the server knows. `value`
 -- is what the provider sends, compared as it is.
@@ -187,6 +191,7 @@ CREATE TABLE audit_event (
     policy TEXT,
     policy_was TEXT,
     policy_now TEXT,
+    ends_at INTEGER,
     prev BLOB NOT NULL,
     hash BLOB NOT NULL
 ) STRICT;

@@ -1,6 +1,7 @@
 // Projects, roles and people, as the API gives them and as the pages say them.
 
 import { t } from '../from-app/i18n.svelte';
+import { until } from './dates';
 
 export type Role = 'reader' | 'contributor' | 'owner';
 export const ROLES: Role[] = ['reader', 'contributor', 'owner'];
@@ -19,6 +20,8 @@ export interface Member extends Named {
   granted_at: string | null;
   by_administrator: boolean;
   through: string[];
+  /** When the role given by name ends. */
+  ends_at: string | null;
 }
 
 /** The role a group of the directory has in a project. */
@@ -48,6 +51,7 @@ export interface HistoryEvent {
   by_administrator: boolean;
   group: Named | null;
   source: Source | null;
+  ends_at: string | null;
 }
 
 /** What told the server who is in a group. */
@@ -70,6 +74,29 @@ export function groupSentence(event: { action: string; source: Source | null }, 
       return t('{person} a maintenant le rôle « {role} » par le groupe {group}{learnt}.', said);
     case 'role_lost_by_group':
       return t('{person} n’a plus le rôle « {role} » avec le groupe {group}{learnt}.', said);
+    default:
+      return null;
+  }
+}
+
+/** A role given to a person, or its end: the history and the log say it alike. */
+export function roleSentence(
+  event: { action: string; ends_at: string | null },
+  vars: { by: string; person: string; role: string },
+  self: boolean,
+): string | null {
+  const ending = (said: string) => (event.ends_at ? `${said} ${t('Jusqu’au {date}.', { date: until(event.ends_at) })}` : said);
+  switch (event.action) {
+    case 'role_granted':
+      return ending(self ? t('{by} a rejoint le projet, rôle : {role}.', vars) : t('{by} a ajouté {person}, rôle : {role}.', vars));
+    case 'role_changed':
+      return ending(t('{by} a changé le rôle de {person} : {role}.', vars));
+    case 'role_end_changed':
+      return event.ends_at
+        ? ending(t('{by} a changé la fin du rôle de {person}.', vars))
+        : t('{by} a retiré la date de fin du rôle de {person}.', vars);
+    case 'role_ended':
+      return t('Le rôle de {person} a pris fin : {role}.', vars);
     default:
       return null;
   }
@@ -112,15 +139,11 @@ export function sentence(event: HistoryEvent): string {
       return t('{by} a archivé le projet.', vars);
     case 'project_reopened':
       return t('{by} a rouvert le projet.', vars);
-    case 'role_granted':
-      return event.by?.id === event.person?.id ? t('{by} a rejoint le projet, rôle : {role}.', vars) : t('{by} a ajouté {person}, rôle : {role}.', vars);
-    case 'role_changed':
-      return t('{by} a changé le rôle de {person} : {role}.', vars);
     case 'role_removed':
       return event.by?.id === event.person?.id ? t('{by} a quitté le projet.', vars) : t('{by} a retiré {person} du projet.', vars);
     case 'meeting_removed':
       return t('{by} a retiré une réunion partagée par {person}.', vars);
     default:
-      return groupSentence(event, { ...vars, group }) ?? t('Le projet a changé.');
+      return roleSentence(event, vars, event.by?.id === event.person?.id) ?? groupSentence(event, { ...vars, group }) ?? t('Le projet a changé.');
   }
 }
