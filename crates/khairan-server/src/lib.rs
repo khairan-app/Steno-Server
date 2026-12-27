@@ -5,4 +5,5 @@ pub mod config;
 pub mod data;
 pub mod http;
 pub mod oauth;
+pub mod pages;
 pub mod sign_in;

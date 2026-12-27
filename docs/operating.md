@@ -32,7 +32,11 @@ One server per data directory, on a local disk. The server leaves 1 GiB of it fr
 source, on Linux, with the compiler of `rust-version` in `Cargo.toml` and `musl-tools`
 (`aarch64-unknown-linux-musl` and `arm64` on an ARM host):
 
+The web pages go into the binary, so they are built first, with Node.js 22.12 or later (nothing of
+Node.js is needed to run the server):
+
 ```sh
+(cd web && npm ci && npm run build)
 rustup target add x86_64-unknown-linux-musl
 cargo build --locked --release --target x86_64-unknown-linux-musl
 ```

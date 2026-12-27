@@ -3,7 +3,7 @@
 **Status: the configuration, the HTTP service, what the server keeps (`crates/khairan-server-store`:
 sections 4, 6, 7 for tokens, and 9), the sign-in of the app (sections 5 and 7) and the reads it asks
 for, the browser's session and what the web interface will call for the people of a project are
-implemented**; nothing can be shared yet, and there are no pages. What the maintainer decided (decision D-009 of the app
+implemented**; nothing can be shared yet, and the web application is its sign-in page only. What the maintainer decided (decision D-009 of the app
 repository, the design validated on 2026-12-12, the answers of 2026-12-26 and 2026-12-27) is marked
 **Decided** or **answered**; everything else is a **Proposal** and may change. The questions that came
 before any code were answered on 2026-12-27, so the first slice (section 14) can be built. The
@@ -752,6 +752,24 @@ is its design language and its building blocks, not its screens.
   serves G9. The session cookie is `HttpOnly`: the page's code never holds a credential.
 - **Never to record**: the web application captures nothing and uploads no meeting. Sharing stays in
   the app, on the user's action.
+
+### How the pages are built and served
+
+The application is in `web/`. `npm run build` writes it to `web/dist`, and the server's `build.rs`
+puts those files in the binary (`pages.rs`): no path of the disk is made from a request.
+
+- **A debug build passes without them**, so that nobody needs Node.js to work on the server: the pages
+  answer `503`, saying they were not built. **A release build fails without them.** The profile is
+  what tells the two apart, not a variable that a build for installing could forget.
+- `index.html` answers every path that no route names, and is never cached. The other files are under
+  `/assets/` with a hash of their content in their name, kept a year. `/api/`, `/web/api/`,
+  `/oauth/`, `/healthz` and a missing asset are `404`, never the application.
+- Files are compressed (gzip) when the application is built; the server compresses nothing.
+- Their `Content-Security-Policy` is `default-src 'none'`, with scripts, styles, images, fonts,
+  connections and forms from the server's own origin, `base-uri 'none'` and `frame-ancestors 'none'`.
+  So no component sets a `style` attribute, and no file is inlined as a `data:` address.
+- The browser keeps the chosen language and theme (`khairan.language`, `khairan.theme`), only when
+  they differ from the system's, and nothing else.
 
 ## 12. Packaging and code reuse
 
