@@ -24,6 +24,8 @@ const event = (action: string, more: Partial<LogEvent> = {}): LogEvent => ({
   meeting: null,
   deleted_up_to: 12,
   backup_at: '2027-03-01T08:00:00Z',
+  group: { id: '44444444-0000-4000-8000-000000000000', name: 'Engineers' },
+  source: 'sign_in',
   ...more,
 });
 

@@ -78,6 +78,10 @@ pub struct LogEvent {
     pub target_device: Option<Id>,
     pub deleted_up_to: Option<i64>,
     pub backup_at: Option<Time>,
+    /// The group of the directory it is about. Its name is empty once it left the list.
+    pub group: Option<Named>,
+    /// `sign_in` or `directory`: what told the server who is in a group.
+    pub source: Option<String>,
 }
 
 #[derive(Debug)]
@@ -97,7 +101,7 @@ enum Through {
 }
 
 const COLUMNS: &str = "seq, at, action, interface, as_administrator, actor, person, role, project, entry, device, \
-                       target_device, deleted_up_to, backup_at";
+                       target_device, deleted_up_to, backup_at, group_id, source";
 
 /// The query of one walk, and its arguments but the last, the number of rows.
 fn walk(through: &Through, action: Action, wanted: &Wanted) -> (String, Vec<Value>) {
@@ -157,6 +161,8 @@ impl Tx<'_> {
                     target_device: row.get(11)?,
                     deleted_up_to: row.get(12)?,
                     backup_at: row.get(13)?,
+                    group: named(row.get(14)?),
+                    source: row.get(15)?,
                 });
             }
         }
@@ -172,6 +178,7 @@ impl Tx<'_> {
     fn name(&self, events: &mut [LogEvent]) -> Result<(), Error> {
         let mut people: HashMap<Id, String> = HashMap::new();
         let mut projects: HashMap<Id, String> = HashMap::new();
+        let mut groups: HashMap<Id, String> = HashMap::new();
         let mut sharers: HashMap<Id, Option<Id>> = HashMap::new();
         let found = |cache: &mut HashMap<Id, String>, sql: &str, id: Id| -> Result<String, Error> {
             if let Some(name) = cache.get(&id) {
@@ -188,6 +195,9 @@ impl Tx<'_> {
             }
             if let Some(project) = &mut event.project {
                 project.name = found(&mut projects, "SELECT name FROM project WHERE id = ?1", project.id)?;
+            }
+            if let Some(group) = &mut event.group {
+                group.name = found(&mut groups, "SELECT name FROM directory_group WHERE id = ?1", group.id)?;
             }
             if let Some(meeting) = &mut event.meeting {
                 let sharer = match sharers.get(&meeting.id) {

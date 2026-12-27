@@ -2,6 +2,8 @@
 //! what reads or changes a project is a method of a [`Proof`], or of the [`Administration`], which
 //! has nothing that gives a meeting.
 
+use std::collections::HashMap;
+
 use rusqlite::{OptionalExtension, Row, params};
 
 use crate::audit::{Action, Record};
@@ -18,8 +20,9 @@ const FOUND: usize = 20;
 
 /// One page of a project's history.
 const HISTORY: &str = concat!(
-    "SELECT e.seq, e.at, e.action, a.id, a.name, p.id, p.name, e.role, e.as_administrator
+    "SELECT e.seq, e.at, e.action, a.id, a.name, p.id, p.name, e.role, e.as_administrator, e.group_id, d.name, e.source
      FROM audit_event e LEFT JOIN person a ON a.id = e.actor LEFT JOIN person p ON p.id = e.person
+     LEFT JOIN directory_group d ON d.id = e.group_id
      WHERE e.project = ?1 AND e.seq < ?2 AND e.action IN ",
     history_actions!(),
     " ORDER BY e.seq DESC LIMIT ?3"
@@ -43,13 +46,24 @@ impl std::fmt::Debug for Named {
 pub struct Member {
     pub id: Id,
     pub name: String,
+    /// The highest of their own and of their groups'.
     pub role: Role,
     /// Their account is closed: they cannot sign in any more.
     pub closed: bool,
+    /// The role given to them by name, when one was.
+    pub own: Option<OwnRole>,
+    /// The groups that give them a role here.
+    pub through: Vec<Id>,
+    /// An administrator gave them, or one of those groups, a role here at some time since.
+    pub by_administrator: bool,
+}
+
+/// A role given to a person by name.
+#[derive(Debug)]
+pub struct OwnRole {
+    pub role: Role,
     pub granted_by: Named,
     pub granted_at: Time,
-    /// An administrator gave them a role here at some time since they joined, themselves included.
-    pub by_administrator: bool,
 }
 
 /// What a search says of a person: enough to choose the right one.
@@ -69,6 +83,10 @@ pub struct Event {
     pub person: Option<Named>,
     pub role: Option<String>,
     pub by_administrator: bool,
+    /// The group of the directory it is about. Its name is empty once it left the list.
+    pub group: Option<Named>,
+    /// `sign_in` or `directory`: what told the server who is in a group.
+    pub source: Option<String>,
 }
 
 #[derive(Debug)]
@@ -142,19 +160,46 @@ impl Tx<'_> {
     }
 
     fn members(&self, project: Id) -> Result<Vec<Member>, Error> {
-        let sql = "SELECT p.id, p.name, g.role, p.closed_at IS NOT NULL, b.id, b.name, g.granted_at, g.by_administrator
-                   FROM project_grant g JOIN person p ON p.id = g.person_id JOIN person b ON b.id = g.granted_by
-                   WHERE g.project_id = ?1 ORDER BY p.name, p.id";
+        let mut through: HashMap<Id, Vec<(Id, bool)>> = HashMap::new();
+        let sql = "SELECT m.person_id, g.group_id, g.by_administrator
+                   FROM group_grant g JOIN group_member m ON m.group_id = g.group_id JOIN directory_group d ON d.id = g.group_id
+                   WHERE g.project_id = ?1 ORDER BY d.name, d.id";
         let mut statement = self.db.prepare(sql)?;
-        let rows = statement.query_map([project], |r| {
-            let by = Named { id: r.get(4)?, name: r.get(5)? };
-            Ok((r.get(0)?, r.get(1)?, r.get::<_, String>(2)?, r.get(3)?, by, r.get(6)?, r.get(7)?))
-        })?;
-        rows.map(|row| {
-            let (id, name, role, closed, granted_by, granted_at, by_administrator) = row?;
-            Ok(Member { id, name, role: Role::named(&role)?, closed, granted_by, granted_at, by_administrator })
-        })
-        .collect()
+        for row in statement.query_map([project], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))? {
+            let (person, group, by_administrator) = row?;
+            through.entry(person).or_default().push((group, by_administrator));
+        }
+        let sql = "SELECT p.id, p.name, r.rank, p.closed_at IS NOT NULL,
+                          g.role, b.id, b.name, g.granted_at, g.by_administrator
+                   FROM (SELECT person_id, project_id, max(rank) AS rank FROM project_role WHERE project_id = ?1 GROUP BY person_id) r
+                   JOIN person p ON p.id = r.person_id
+                   LEFT JOIN project_grant g ON g.project_id = r.project_id AND g.person_id = r.person_id
+                   LEFT JOIN person b ON b.id = g.granted_by
+                   ORDER BY p.name, p.id";
+        let mut statement = self.db.prepare(sql)?;
+        let mut rows = statement.query([project])?;
+        let mut members = Vec::new();
+        while let Some(r) = rows.next()? {
+            let id: Id = r.get(0)?;
+            let own = match r.get::<_, Option<String>>(4)? {
+                Some(role) => {
+                    let by = Named { id: r.get(5)?, name: r.get(6)? };
+                    Some(OwnRole { role: Role::named(&role)?, granted_by: by, granted_at: r.get(7)? })
+                }
+                None => None,
+            };
+            let groups = through.remove(&id).unwrap_or_default();
+            members.push(Member {
+                id,
+                name: r.get(1)?,
+                role: Role::ranked(r.get(2)?)?,
+                closed: r.get(3)?,
+                own,
+                by_administrator: r.get::<_, Option<bool>>(8)? == Some(true) || groups.iter().any(|(_, by)| *by),
+                through: groups.into_iter().map(|(group, _)| group).collect(),
+            });
+        }
+        Ok(members)
     }
 
     fn history(&self, project: Id, before: Option<i64>) -> Result<History, Error> {
@@ -170,6 +215,8 @@ impl Tx<'_> {
                     person: named(r, 5)?,
                     role: r.get(7)?,
                     by_administrator: r.get(8)?,
+                    group: named(r, 9)?,
+                    source: r.get(11)?,
                 })
             })?
             .collect::<Result<_, _>>()?;
@@ -273,7 +320,7 @@ impl Administration<'_> {
     /// Everybody who ever signed in.
     pub fn people(&self) -> Result<Vec<AdminPerson>, Error> {
         let sql = "SELECT p.id, p.name, p.email, p.server_role <> 'member', p.closed_at IS NOT NULL,
-                     (SELECT count(*) FROM project_grant g WHERE g.person_id = p.id)
+                     (SELECT count(DISTINCT r.project_id) FROM project_role r WHERE r.person_id = p.id)
                    FROM person p ORDER BY p.name, p.id";
         let mut statement = self.tx.db.prepare(sql)?;
         let people = statement.query_map([], |r| {
@@ -285,9 +332,9 @@ impl Administration<'_> {
 
     pub fn projects(&self) -> Result<Vec<AdminProject>, Error> {
         let sql = "SELECT p.id, p.name,
-                     (SELECT count(*) FROM project_grant g WHERE g.project_id = p.id),
-                     (SELECT count(*) FROM project_grant g JOIN person o ON o.id = g.person_id
-                      WHERE g.project_id = p.id AND g.role = 'owner' AND o.closed_at IS NULL),
+                     (SELECT count(DISTINCT r.person_id) FROM project_role r WHERE r.project_id = p.id),
+                     (SELECT count(DISTINCT r.person_id) FROM project_role r JOIN person o ON o.id = r.person_id
+                      WHERE r.project_id = p.id AND r.rank = 3 AND o.closed_at IS NULL),
                      (SELECT count(*) FROM shared_meeting m WHERE m.project_id = p.id),
                      p.archived_at IS NOT NULL
                    FROM project p ORDER BY p.name, p.id";

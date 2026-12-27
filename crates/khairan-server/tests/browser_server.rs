@@ -58,6 +58,7 @@ impl Seed<'_> {
             device_name: "",
             administrator_by_group: Some(key == "lea"),
             project_creator: false,
+            groups: &[],
         };
         let opened = self.store.open_session(Time::now(), &who).unwrap();
         let actor = self.store.session(Time::now(), &opened.token).unwrap();
@@ -126,6 +127,7 @@ fn orbis(seed: &Seed<'_>) {
         device_name: "Khairan (macOS)",
         administrator_by_group: Some(true),
         project_creator: false,
+        groups: &[],
     };
     seed.store.sign_in(Time::now(), &app, Duration::from_secs(7 * 24 * 3600)).unwrap();
 }

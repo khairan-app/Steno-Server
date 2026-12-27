@@ -1005,6 +1005,7 @@ async fn what_an_administrator_reads_in_the_log_opens_nothing() {
             device_name: "Khairan (Linux)",
             administrator_by_group: None,
             project_creator: false,
+            groups: &[],
         };
         store.sign_in(Time::now(), &who, std::time::Duration::from_secs(3600))
     });
@@ -1282,4 +1283,78 @@ async fn the_notice_is_shown_to_a_person_until_they_say_they_read_it() {
     let elsewhere = world.browser("s-ada", "Ada", &[]).await;
     assert_eq!(read(&elsewhere.get("/web/api/me").await), Some(true));
     assert_eq!(read(&bob.get("/web/api/me").await), Some(false));
+}
+
+/// The group an administrator chose, by its value and the name people read.
+async fn chosen(zoe: &Browser<'_>, value: &str, name: &str) -> String {
+    let made = zoe.post("/web/api/admin/groups", json!({ "value": value, "name": name })).await;
+    assert_eq!(made.status, 201, "{}", made.body);
+    made.json()["id"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn an_owner_gives_a_chosen_group_a_role_and_its_members_read() {
+    let world = world_with(Setup { access: ADMINS, ..USUAL }).await;
+    let (ada, bob, _, _, zoe, project) = people(&world).await;
+    let engineers = chosen(&zoe, "orbis-engineers", "Engineers").await;
+    assert_eq!(code(&ada.post("/web/api/admin/groups", json!({ "value": "x", "name": "X" })).await), (403, "forbidden".to_owned()));
+    assert_eq!(code(&zoe.post("/web/api/admin/groups", json!({ "value": "orbis-engineers", "name": "Twice" })).await).0, 409);
+
+    let pickable = ada.get(&format!("/web/api/projects/{project}/groups")).await;
+    assert_eq!(pickable.json()["groups"], json!([{ "id": engineers, "name": "Engineers" }]), "{}", pickable.body);
+    assert_eq!(bob.get(&format!("/web/api/projects/{project}/groups")).await.status, 403);
+
+    let at = format!("/web/api/projects/{project}/groups/{engineers}");
+    assert_eq!(bob.send("PUT", &at, json!({ "role": "reader" })).await.status, 403);
+    assert_eq!(ada.send("PUT", &at, json!({ "role": "reader" })).await.status, 204);
+    let eve = world.browser("s-eve", "Eve", &["staff", "orbis-engineers", "orbis-unchosen"]).await;
+    let seen = eve.get(&format!("/web/api/projects/{project}")).await;
+    assert_eq!(seen.status, 200, "{}", seen.body);
+    let seen = seen.json();
+    assert_eq!(seen["role"], "reader");
+    assert_eq!((&seen["groups"][0]["name"], &seen["groups"][0]["role"]), (&json!("Engineers"), &json!("reader")));
+    let listed = seen["members"].as_array().unwrap().iter().find(|m| m["name"] == "Eve").unwrap();
+    assert_eq!((&listed["own_role"], &listed["through"]), (&Value::Null, &json!([engineers])), "{listed}");
+    assert_eq!(code(&eve.delete(&format!("/web/api/projects/{project}/members/{}", eve.id)).await), (409, "through_group".to_owned()));
+
+    let history = ada.get(&format!("/web/api/projects/{project}/history")).await.json();
+    let gave = history["events"].as_array().unwrap().iter().find(|e| e["action"] == "group_role_granted").unwrap();
+    assert_eq!(gave["group"]["name"], "Engineers", "{gave}");
+
+    let groups = zoe.get("/web/api/admin/groups").await.json();
+    assert_eq!(groups["groups"], json!([{ "id": engineers, "value": "orbis-engineers", "name": "Engineers", "known": 1, "projects": 1 }]));
+    let renamed = zoe.send("PATCH", &format!("/web/api/admin/groups/{engineers}"), json!({ "name": "Developers" })).await;
+    assert_eq!(renamed.status, 204, "{}", renamed.body);
+    assert_eq!(zoe.delete(&format!("/web/api/admin/groups/{engineers}")).await.status, 204);
+    assert_eq!(eve.get(&format!("/web/api/projects/{project}")).await.status, 404);
+}
+
+/// The app's sign-in keeps the chosen groups only, and one without the group takes the role away.
+#[tokio::test]
+async fn a_sign_in_of_the_app_follows_the_chosen_groups() {
+    let world = world_with(Setup { access: ADMINS, ..USUAL }).await;
+    let (ada, _, _, _, zoe, project) = people(&world).await;
+    let engineers = chosen(&zoe, "orbis-engineers", "Engineers").await;
+    let at = format!("/web/api/projects/{project}/groups/{engineers}");
+    assert_eq!(ada.send("PUT", &at, json!({ "role": "contributor" })).await.status, 204);
+
+    for (groups, known, roles) in
+        [(&["orbis-engineers", "orbis-unchosen"][..], vec!["Engineers"], vec![Role::Contributor]), (&[], vec![], vec![])]
+    {
+        world.who("s-eve", "Eve", groups);
+        let (access, _) = world.sign_in().await;
+        let (me, now) = (world.actor(&access).await.unwrap(), world.now());
+        let (names, mine) = world
+            .data
+            .run(move |store| {
+                store.transaction(now, |tx| {
+                    let names: Vec<String> = tx.my_groups(&me)?.into_iter().map(|g| g.name).collect();
+                    let mine = tx.member_projects(&me)?.iter().map(|p| p.info().map(|i| i.role)).collect::<Result<Vec<_>, _>>()?;
+                    Ok((names, mine))
+                })
+            })
+            .await
+            .unwrap();
+        assert_eq!((names, mine), (known.iter().map(|g| (*g).to_owned()).collect(), roles));
+    }
 }

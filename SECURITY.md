@@ -136,9 +136,11 @@ Anyone with administrative access to the host or its database can read the store
 about the people who run the machine.
 
 **Whoever administers the identity provider can open any project**: they decide who is in the groups
-that hold a role, and who a person is. A role gained through a group is shown to the project's owners;
+that hold a role, and who a person is. So does whoever can put people in such a group, whatever else they
+administer. A role gained through a group is shown to the project's owners, in its history and its log;
 signing in as someone else shows only in the provider's own log. Choose who administers a group that
-holds a role with as much care as who is in it.
+holds a role with as much care as who is in it. The server keeps only the groups an administrator chose,
+and nothing of the others a person is in.
 
 ### If the server is in the wrong hands
 

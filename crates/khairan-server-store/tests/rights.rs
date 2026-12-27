@@ -8,12 +8,13 @@ use khairan_server_store::{Actor, Error, Id, Interface, Operator, Right, Role};
 
 #[test]
 fn each_role_gives_its_rights_and_no_more() {
-    let o = Orbis::new();
-    for (who, read, contribute, manage) in [(o.ada, true, true, true), (o.bob, true, true, false), (o.cleo, true, false, false)] {
-        for (right, expected) in [(Right::Read, read), (Right::Contribute, contribute), (Right::Manage, manage)] {
-            match o.may(&who, right) {
-                Ok(()) => assert!(expected, "{right:?}"),
-                Err(e) => assert!(!expected && matches!(e, Error::Forbidden), "{right:?}: {e}"),
+    for o in Orbis::both() {
+        for (who, read, contribute, manage) in [(o.ada, true, true, true), (o.bob, true, true, false), (o.cleo, true, false, false)] {
+            for (right, expected) in [(Right::Read, read), (Right::Contribute, contribute), (Right::Manage, manage)] {
+                match o.may(&who, right) {
+                    Ok(()) => assert!(expected, "{right:?}"),
+                    Err(e) => assert!(!expected && matches!(e, Error::Forbidden), "{right:?}: {e}"),
+                }
             }
         }
     }
@@ -21,32 +22,34 @@ fn each_role_gives_its_rights_and_no_more() {
 
 #[test]
 fn a_project_one_may_not_read_is_as_one_that_does_not_exist() {
-    let o = Orbis::new();
-    for right in [Right::Read, Right::Contribute, Right::Manage] {
-        assert!(matches!(o.may(&o.dan, right), Err(Error::NotFound)));
-        assert!(matches!(o.may(&o.zoe, right), Err(Error::NotFound)));
-        let missing = o.store.transaction(at(2), |tx| tx.authorize(&o.ada, Id::random()?, right).map(|_| ()));
-        assert!(matches!(missing, Err(Error::NotFound)));
+    for o in Orbis::both() {
+        for right in [Right::Read, Right::Contribute, Right::Manage] {
+            assert!(matches!(o.may(&o.dan, right), Err(Error::NotFound)));
+            assert!(matches!(o.may(&o.zoe, right), Err(Error::NotFound)));
+            let missing = o.store.transaction(at(2), |tx| tx.authorize(&o.ada, Id::random()?, right).map(|_| ()));
+            assert!(matches!(missing, Err(Error::NotFound)));
+        }
     }
 }
 
 #[test]
 fn a_closed_account_a_revoked_device_and_an_unknown_person_have_no_right() {
-    let o = Orbis::new();
-    let unknown = Actor { person: Id::random().unwrap(), device: None, session: None, interface: Interface::Web };
-    // Someone else's device does not lend itself.
-    let borrowed = Actor { device: o.ada.device, ..o.bob };
-    for who in [unknown, borrowed] {
-        assert!(matches!(o.may(&who, Right::Read), Err(Error::Unauthorized)));
-    }
-    o.store.transaction(at(2), |tx| tx.revoke_device(&o.bob, o.bob.device.unwrap())).unwrap();
-    assert!(matches!(o.may(&o.bob, Right::Read), Err(Error::Unauthorized)));
-    o.close_account(&o.cleo);
-    assert!(matches!(o.may(&o.cleo, Right::Read), Err(Error::Unauthorized)));
-    // An answer with no project would tell the app to delete its copies: it is a refusal instead.
-    for who in [o.bob, o.cleo] {
-        let listed = o.store.transaction(at(2), |tx| tx.subscribed_projects(&who).map(|p| p.len()));
-        assert!(matches!(listed, Err(Error::Unauthorized)));
+    for o in Orbis::both() {
+        let unknown = Actor { person: Id::random().unwrap(), device: None, session: None, interface: Interface::Web };
+        // Someone else's device does not lend itself.
+        let borrowed = Actor { device: o.ada.device, ..o.bob };
+        for who in [unknown, borrowed] {
+            assert!(matches!(o.may(&who, Right::Read), Err(Error::Unauthorized)));
+        }
+        o.store.transaction(at(2), |tx| tx.revoke_device(&o.bob, o.bob.device.unwrap())).unwrap();
+        assert!(matches!(o.may(&o.bob, Right::Read), Err(Error::Unauthorized)));
+        o.close_account(&o.cleo);
+        assert!(matches!(o.may(&o.cleo, Right::Read), Err(Error::Unauthorized)));
+        // An answer with no project would tell the app to delete its copies: it is a refusal instead.
+        for who in [o.bob, o.cleo] {
+            let listed = o.store.transaction(at(2), |tx| tx.subscribed_projects(&who).map(|p| p.len()));
+            assert!(matches!(listed, Err(Error::Unauthorized)));
+        }
     }
 }
 

@@ -37,6 +37,7 @@ async fn nobody_of_a_company_is_refused_at_nine() {
                     device_name: "Khairan",
                     administrator_by_group: None,
                     project_creator: false,
+                    groups: &[],
                 };
                 Ok(store.sign_in(now, &who, Duration::from_secs(7 * 24 * 3600))?.1.refresh_token)
             })

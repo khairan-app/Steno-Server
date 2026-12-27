@@ -316,4 +316,28 @@ export default {
   'Le fichier n’a pas été téléchargé : vous avez fait trop de demandes en une minute. Réessayez dans une minute.': 'The file was not downloaded: you made too many requests in a minute. Try again in a minute.',
   'Le fichier n’a pas été téléchargé : votre connexion avait pris fin.': 'The file was not downloaded: your connection had ended.',
   'Le fichier n’a pas été téléchargé. Réessayez.': 'The file was not downloaded. Try again.',
+  ', appris à sa connexion':
+    ', learnt at their sign-in',
+  ', appris en redemandant à l’annuaire':
+    ', learnt by asking the directory again',
+  '{by} a donné au groupe {group} le rôle : {role}.':
+    '{by} gave the group {group} the role: {role}.',
+  '{by} a changé le rôle du groupe {group} : {role}.':
+    '{by} changed the role of the group {group}: {role}.',
+  '{by} a retiré son rôle au groupe {group}.':
+    '{by} removed the role of the group {group}.',
+  '{person} a reçu le rôle « {role} » par le groupe {group}{learnt}.':
+    '{person} got the role “{role}” through the group {group}{learnt}.',
+  '{person} a maintenant le rôle « {role} » par le groupe {group}{learnt}.':
+    '{person} now has the role “{role}” through the group {group}{learnt}.',
+  '{person} n’a plus le rôle « {role} » avec le groupe {group}{learnt}.':
+    '{person} no longer has the role “{role}” with the group {group}{learnt}.',
+  '{by} a ajouté le groupe {group} de l’annuaire.':
+    '{by} added the directory group {group}.',
+  '{by} a renommé le groupe {group}.':
+    '{by} renamed the group {group}.',
+  '{by} a retiré le groupe {group} de la liste.':
+    '{by} took the group {group} off the list.',
+  'Rôle reçu d’un groupe de l’annuaire':
+    'Role received from a directory group',
 } satisfies Record<string, string>;

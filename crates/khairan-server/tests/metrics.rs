@@ -37,6 +37,7 @@ async fn what_is_asked_and_refused_is_counted() {
             device_name: "Khairan",
             administrator_by_group: None,
             project_creator: false,
+            groups: &[],
         };
         store.sign_in(Time::now(), &who, Duration::from_secs(3600))
     });

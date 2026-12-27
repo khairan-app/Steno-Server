@@ -21,6 +21,7 @@ fn five_events(store: &Store) {
             device_name: "Ada's laptop",
             administrator_by_group: None,
             project_creator: false,
+            groups: &[],
         };
         store.sign_in(at(n * 100 * DAY), &who, WEEK).unwrap();
     }

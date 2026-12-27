@@ -17,6 +17,7 @@ fn sign_in(store: &Store, subject: &str, by_group: Option<bool>) -> (Id, bool) {
         device_name: "Khairan (Linux)",
         administrator_by_group: by_group,
         project_creator: false,
+        groups: &[],
     };
     let (person, tokens) = store.sign_in(at(0), &who, WEEK).unwrap();
     let actor = store.authenticate(at(1), &tokens.access_token).unwrap();

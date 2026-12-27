@@ -32,8 +32,20 @@ pub(crate) const RESTORING: &str = "restoring";
 /// a table that is in neither list, so that a new one is looked at.
 const CREDENTIALS: [&str; 3] = ["token", "session", "provider_token"];
 #[cfg(test)]
-const KEPT: [&str; 9] =
-    ["server", "person", "device", "project", "project_grant", "shared_meeting", "subscription", "audit_event", "audit_head"];
+const KEPT: [&str; 12] = [
+    "server",
+    "person",
+    "device",
+    "project",
+    "project_grant",
+    "directory_group",
+    "group_member",
+    "group_grant",
+    "shared_meeting",
+    "subscription",
+    "audit_event",
+    "audit_head",
+];
 
 /// The database as it was before the last update, in the data directory.
 const BEFORE_UPDATE: &str = "server.db.before-update";
@@ -532,6 +544,7 @@ mod tests {
                 device_name: "Khairan",
                 administrator_by_group: None,
                 project_creator: false,
+                groups: &[],
             };
             let (_, tokens) = store.sign_in(Time::now(), &who, Duration::from_secs(3600)).unwrap();
             let ada = store.authenticate(Time::now(), &tokens.access_token).unwrap();

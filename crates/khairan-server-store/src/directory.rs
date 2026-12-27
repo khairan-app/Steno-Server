@@ -10,7 +10,7 @@ use std::time::Duration;
 use aws_lc_rs::aead::{AES_256_GCM, Aad, NONCE_LEN, Nonce, RandomizedNonceKey};
 use rusqlite::{OptionalExtension as _, params};
 
-use crate::audit::{Action, Record};
+use crate::audit::{Action, Record, Source};
 use crate::value::{Time, random};
 use crate::{Actor, Error, Id, Store, Tx};
 
@@ -68,10 +68,10 @@ impl std::fmt::Debug for Due {
 }
 
 /// What came of asking.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Word {
     /// The provider vouched again: what it says of the groups.
-    Says { administrator_by_group: Option<bool>, project_creator: bool },
+    Says { administrator_by_group: Option<bool>, project_creator: bool, groups: Vec<String> },
     /// No answer, an answer that says nothing of the person, or nothing to ask with.
     Silent,
     /// The provider, or what this server checks, says no.
@@ -192,12 +192,13 @@ impl Store {
                     Held::Session(_) => "session",
                 };
                 match word {
-                    Word::Says { administrator_by_group, project_creator } => {
+                    Word::Says { administrator_by_group, project_creator, groups } => {
                         tx.db.execute(&format!("UPDATE {table} SET word_at = ?2, asked_at = ?2 WHERE id = ?1"), params![held.id(), now])?;
                         tx.db.execute("UPDATE person SET project_creator = ?2 WHERE id = ?1", params![person, project_creator])?;
                         if let Some(member) = administrator_by_group {
                             tx.follow_admin_group(person, member, held.actor(person).interface)?;
                         }
+                        tx.follow_groups(person, &groups, held.actor(person).interface, Source::Directory)?;
                         Ok(true)
                     }
                     Word::Silent if !stale(now, word_at, asked_at) => {

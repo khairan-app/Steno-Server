@@ -9,6 +9,7 @@ mod provider;
 #[path = "common/world.rs"]
 mod world;
 
+use khairan_server_store::{Right, Role};
 use provider::TokenEndpoint;
 use serde_json::json;
 use world::*;
@@ -293,4 +294,39 @@ async fn the_providers_token_is_in_no_log_and_not_readable_on_disk() {
         let bytes = std::fs::read(file.path()).unwrap();
         assert!(!bytes.windows(24).any(|w| w == b"made-up-provider-refresh"), "{:?}", file.file_name());
     }
+}
+
+#[tokio::test]
+async fn a_group_left_at_the_provider_takes_the_role_at_the_refresh_after_a_while() {
+    let world = asking().await;
+    world.fake.behave(|b| b.person["groups"] = json!(["khairan-admins", "orbis-engineers"]));
+    let mut tokens = world.sign_in().await;
+    let me = world.actor(&tokens.0).await.unwrap();
+    let at = world.now();
+    world
+        .data
+        .run(move |store| {
+            store.transaction(at, |tx| {
+                let project = tx.create_project(&me, "Tamarin API")?.project();
+                let group = tx.administrator(&me)?.add_group("orbis-engineers", "Engineers")?;
+                tx.authorize(&me, project, Right::Manage)?.grant_group(group, Role::Reader)
+            })
+        })
+        .await
+        .unwrap();
+    // Nothing was kept of the group before it was chosen: the next word of the provider brings it.
+    world.pass(LATER);
+    renew(&world, &mut tokens).await;
+    assert_eq!(logged(&world, "role_gained_by_group").await, 0, "they own the project");
+    assert_eq!(groups_of(&world, &tokens.0).await, ["Engineers"]);
+    world.fake.behave(|b| b.person["groups"] = json!(["khairan-admins"]));
+    world.pass(LATER);
+    renew(&world, &mut tokens).await;
+    assert_eq!(groups_of(&world, &tokens.0).await, Vec::<String>::new());
+}
+
+async fn groups_of(world: &World, access: &str) -> Vec<String> {
+    let (me, now) = (world.actor(access).await.unwrap(), world.now());
+    let groups = world.data.run(move |store| store.transaction(now, |tx| tx.my_groups(&me))).await.unwrap();
+    groups.into_iter().map(|g| g.name).collect()
 }

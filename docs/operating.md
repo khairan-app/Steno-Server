@@ -202,6 +202,18 @@ docker compose exec server /khairan-server admin bootstrap <person id> --config 
 
 It works only while nobody administers. An administrator reads no content by that role.
 
+### Groups that open projects
+
+An administrator chooses which groups of the directory the server knows, by the **value** the provider
+puts in the groups claim and a name people will read. Owners can then give a group a role in their
+project. The value is compared exactly: many providers send a name, Microsoft Entra ID sends the group's
+identifier unless configured otherwise. Who is in a chosen group is learnt at their next sign-in, or
+within 15 minutes for who is signed in with a refresh token. There is no page for this yet: the routes
+are under `/web/api/admin/groups`.
+
+**Who administers such a group matters as much as who is in it**: they can open every project the group
+has a role in, to themselves or anyone. The project's owners see that someone joined; nobody is asked.
+
 With the binary alone, write each command of this page as
 `sudo -u khairan khairan-server <command> --config /etc/khairan-server/config.toml`.
 

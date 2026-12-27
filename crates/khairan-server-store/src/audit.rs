@@ -122,6 +122,15 @@ actions! {
     AdministratorBootstrapped "administrator_bootstrapped" Administration,
     AdministratorGrantedByGroup "administrator_granted_by_group" Administration,
     AdministratorRemovedByGroup "administrator_removed_by_group" Administration,
+    GroupAdded "group_added" Administration,
+    GroupRenamed "group_renamed" Administration,
+    GroupRemoved "group_removed" Administration,
+    GroupRoleGranted "group_role_granted" Projects,
+    GroupRoleChanged "group_role_changed" Projects,
+    GroupRoleRemoved "group_role_removed" Projects,
+    RoleGainedByGroup "role_gained_by_group" Projects,
+    RoleChangedByGroup "role_changed_by_group" Projects,
+    RoleLostByGroup "role_lost_by_group" Projects,
     ProjectCreated "project_created" Projects,
     ProjectRenamed "project_renamed" Projects,
     ProjectArchived "project_archived" Projects,
@@ -169,6 +178,17 @@ pub(crate) struct Record {
     pub(crate) backup_at: Option<Time>,
     /// The browser's session that acted, or the one that was opened or ended.
     pub(crate) session: Option<Id>,
+    /// The group of the directory the event is about, or that a role came from.
+    pub(crate) group: Option<Id>,
+    /// Where it was learnt that someone is, or is no longer, in a group.
+    pub(crate) source: Option<Source>,
+}
+
+/// What told the server who is in a group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Source {
+    SignIn,
+    Directory,
 }
 
 impl Record {
@@ -188,6 +208,8 @@ impl Record {
             deleted_up_to: None,
             backup_at: None,
             session: None,
+            group: None,
+            source: None,
         }
     }
 
@@ -197,7 +219,7 @@ impl Record {
 }
 
 /// The columns that are hashed, in the order of the table. A new one goes at the end.
-const COLUMNS: [&str; 16] = [
+const COLUMNS: [&str; 18] = [
     "seq",
     "at",
     "actor",
@@ -214,6 +236,8 @@ const COLUMNS: [&str; 16] = [
     "deleted_up_to",
     "backup_at",
     "session",
+    "group_id",
+    "source",
 ];
 
 fn select(filter: &str) -> String {
@@ -271,6 +295,13 @@ pub(crate) fn append(db: &Connection, now: Time, record: &Record) -> Result<(), 
         record.deleted_up_to.map_or(Value::Null, Value::Integer),
         record.backup_at.map_or(Value::Null, |at| Value::Integer(at.millis())),
         id(record.session),
+        id(record.group),
+        record.source.map_or(Value::Null, |source| {
+            Value::Text(match source {
+                Source::SignIn => "sign_in".to_owned(),
+                Source::Directory => "directory".to_owned(),
+            })
+        }),
     ];
     let hash = chain(&prev, &values);
     values.extend([Value::Blob(prev), Value::Blob(hash.clone())]);

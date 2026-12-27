@@ -22,6 +22,7 @@ impl Tx<'_> {
                 "DELETE FROM shared_meeting WHERE project_id = ?1",
                 "DELETE FROM subscription WHERE project_id = ?1",
                 "DELETE FROM project_grant WHERE project_id = ?1",
+                "DELETE FROM group_grant WHERE project_id = ?1",
                 "DELETE FROM project WHERE id = ?1",
             ] {
                 self.db.execute(sql, [project])?;
@@ -73,13 +74,9 @@ impl Administration<'_> {
     /// Deletes a project that no owner with an open account is left to delete. An owner who has not
     /// signed in for long still has an open account.
     pub fn delete_project(&self, project: Id) -> Result<(), Error> {
-        let (exists, owned): (bool, bool) = self.tx.db.query_row(
-            "SELECT EXISTS (SELECT 1 FROM project WHERE id = ?1),
-               EXISTS (SELECT 1 FROM project_grant g JOIN person p ON p.id = g.person_id
-                       WHERE g.project_id = ?1 AND g.role = 'owner' AND p.closed_at IS NULL)",
-            [project],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
+        let sql = "SELECT EXISTS (SELECT 1 FROM project WHERE id = ?1)";
+        let exists: bool = self.tx.db.query_row(sql, [project], |r| r.get(0))?;
+        let owned = self.tx.has_owner(project)?;
         if !exists {
             return Err(Error::NotFound);
         }
