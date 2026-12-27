@@ -329,6 +329,11 @@ removes.
 | `team_settings` | scope (server or project), TOML text, updated by, at |
 | `audit_event` | time, actor, action, object ids, project, interface (`app`, `web`, `mcp`, `ai`, `admin`), device |
 
+**A name from outside** that the server shows (a person, a project, a computer) is kept as one line:
+control characters and runs of spaces become one space, and the characters that hide text or turn it
+around are removed. A project or a computer with nothing left is refused (`invalid_request`). The
+server's own name, in the configuration, is refused rather than cleaned.
+
 ## 5. Authentication
 
 **Decided**: sign-in through the company's identity provider; people and groups from its

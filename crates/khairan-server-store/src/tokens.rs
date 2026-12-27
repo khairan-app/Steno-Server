@@ -17,7 +17,7 @@ use subtle::ConstantTimeEq;
 
 use crate::audit::{Action, Record};
 use crate::value::{Time, hex, random, unhex};
-use crate::{Error, Id, Interface, Store, Tx};
+use crate::{Error, Id, Interface, Store, Tx, cleaned};
 
 /// How long an access token is good for.
 pub const ACCESS_LIFETIME: Duration = Duration::from_secs(15 * 60);
@@ -200,9 +200,9 @@ impl std::fmt::Debug for Account {
     }
 }
 
-/// Text shown to people: one line, cut at the 200 characters the app shows.
+/// Text shown to people: one clean line, cut at the 200 characters the app shows.
 fn one_line(text: &str) -> String {
-    text.chars().filter(|c| !c.is_control()).take(200).collect()
+    cleaned(text, 200)
 }
 
 fn token_hash(token: &str) -> [u8; 32] {

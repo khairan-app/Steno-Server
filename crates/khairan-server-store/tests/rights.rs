@@ -117,7 +117,7 @@ fn only_an_administrator_has_the_administrator_role() {
 #[test]
 fn an_unfit_project_name_or_grantee_is_refused() {
     let o = Orbis::new();
-    for name in ["", "   ", "two\nlines", &"x".repeat(121)] {
+    for name in ["", "   ", &"x".repeat(121)] {
         let result = o.store.transaction(at(2), |tx| tx.create_project(&o.dan, name).map(|_| ()));
         assert!(matches!(result, Err(Error::InvalidInput(_))), "{name:.20}");
     }
@@ -140,4 +140,23 @@ fn every_change_of_rights_is_audited() {
     assert_audited(&o.store, &[("action", "role_changed"), ("role", "reader")]);
     o.close_account(&o.cleo);
     assert_audited(&o.store, &[("action", "account_closed"), ("person", &o.cleo.person.to_string())]);
+}
+
+/// A name is shown to colleagues: nothing in it breaks the line or turns the text around, as for
+/// the name of a person.
+#[test]
+fn a_name_from_outside_holds_nothing_that_changes_how_it_reads() {
+    let o = Orbis::new();
+    let hidden = "\u{200b}\u{202e}\u{2066}\u{61c}\u{feff}";
+    let project = o.store.transaction(at(2), |tx| Ok(tx.create_project(&o.dan, "  Si\u{202e}fa\u{2069}ka\n\tAPI ")?.project())).unwrap();
+    let name = || raw(&o.tmp.data()).query_row("SELECT name FROM project WHERE id = ?1", [project.to_string()], |r| r.get::<_, String>(0));
+    assert_eq!(name().unwrap(), "Sifaka API");
+    let rename = |to: &str| o.store.transaction(at(3), |tx| tx.authorize(&o.dan, project, Right::Manage)?.rename(to));
+    for empty in [hidden, " \u{202e} "] {
+        assert!(matches!(rename(empty), Err(Error::InvalidInput(_))));
+        let made = o.store.transaction(at(3), |tx| tx.create_project(&o.dan, empty).map(|_| ()));
+        assert!(matches!(made, Err(Error::InvalidInput(_))));
+    }
+    rename("Tamarin\u{202d} web").unwrap();
+    assert_eq!(name().unwrap(), "Tamarin web");
 }

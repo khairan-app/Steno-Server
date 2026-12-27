@@ -815,3 +815,21 @@ async fn a_reopened_administrator_is_one_again_only_if_the_directory_says_so() {
     let yan = world.browser("s-yan", "Yan", &["khairan-admins"]).await;
     assert_eq!(yan.get("/web/api/me").await.json()["role"], "admin");
 }
+
+/// The name an application gives its computer is shown in a list: the same rule as any name.
+#[tokio::test]
+async fn a_devices_name_is_cleaned_and_one_with_nothing_left_is_refused() {
+    let world = world().await;
+    world.pass(SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs().saturating_sub(NOW));
+    let exchange = |code: String, name: &'static str| {
+        let world = &world;
+        async move { world.post("/oauth/token", &changed(exchange_of(&code), "device_name", name), &[]).await }
+    };
+    let code = world.code().await;
+    exchange(code.clone(), "\u{202e}\u{200b}").await.assert_oauth(400, "invalid_request");
+    // Refused before the code was looked at: it still opens.
+    assert_eq!(exchange(code, "Khairan \u{202e}(Linux)").await.status, 200);
+    let browser = world.browser("7f3a", "Léa", &["staff"]).await;
+    let listed = browser.get("/web/api/sessions").await.json();
+    assert_eq!(listed["devices"][0]["name"], "Khairan (Linux)", "{listed}");
+}

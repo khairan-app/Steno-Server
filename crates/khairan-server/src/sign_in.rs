@@ -4,6 +4,7 @@
 //! Everything the provider and the browser say is untrusted. Nothing is ever decided from an e-mail
 //! address.
 
+use khairan_server_store::{cleaned, is_unclean};
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -551,22 +552,6 @@ fn form(fields: &[(&str, &str)]) -> String {
     pairs.join("&")
 }
 
-/// Characters that break a line or change how the rest of it reads.
-fn is_unclean(c: char) -> bool {
-    c.is_control() || matches!(c, '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
-}
-
 fn is_one_clean_line(text: &str) -> bool {
     !text.is_empty() && !text.chars().any(is_unclean)
-}
-
-/// For display: one line of `most` characters at most.
-fn cleaned(text: &str, most: usize) -> String {
-    let visible: String = text
-        .chars()
-        .filter(|c| c.is_whitespace() || c.is_control() || !is_unclean(*c))
-        .map(|c| if c.is_control() || c.is_whitespace() { ' ' } else { c })
-        .collect();
-    let words: Vec<&str> = visible.split_whitespace().collect();
-    words.join(" ").chars().take(most).collect()
 }

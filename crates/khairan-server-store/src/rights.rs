@@ -11,7 +11,7 @@
 use rusqlite::{OptionalExtension, params};
 
 use crate::audit::{Action, Record};
-use crate::{Actor, Error, Id, Interface, Tx};
+use crate::{Actor, Error, Id, Interface, Tx, cleaned};
 
 /// A person's role in a project.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -78,9 +78,9 @@ pub struct Administration<'t> {
 }
 
 /// A project's name as it is kept.
-pub(crate) fn project_name(name: &str) -> Result<&str, Error> {
-    let name = name.trim();
-    if name.is_empty() || name.chars().count() > 120 || name.chars().any(char::is_control) {
+pub(crate) fn project_name(name: &str) -> Result<String, Error> {
+    let name = cleaned(name, usize::MAX);
+    if name.is_empty() || name.chars().count() > 120 {
         return Err(Error::InvalidInput("a project name is one line of 1 to 120 characters"));
     }
     Ok(name)

@@ -197,6 +197,24 @@ pub(crate) fn unhex<const N: usize>(text: &str) -> Option<[u8; N]> {
     Some(bytes)
 }
 
+/// Characters that break a line or change how the rest of it reads.
+pub fn is_unclean(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{61c}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
+}
+
+/// A name from outside as it is kept and shown: one line of `most` characters at most, holding
+/// nothing [`is_unclean`] names. Empty when there was nothing else.
+pub fn cleaned(text: &str, most: usize) -> String {
+    let visible: String = text
+        .chars()
+        .filter(|c| c.is_whitespace() || c.is_control() || !is_unclean(*c))
+        .map(|c| if c.is_control() || c.is_whitespace() { ' ' } else { c })
+        .collect();
+    let words: Vec<&str> = visible.split_whitespace().collect();
+    words.join(" ").chars().take(most).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

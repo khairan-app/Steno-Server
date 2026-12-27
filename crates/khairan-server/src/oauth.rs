@@ -21,7 +21,7 @@ use axum::response::{AppendHeaders, IntoResponse as _, Response};
 use axum::routing::{get, post};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use khairan_server_store::{ACCESS_LIFETIME, Error, Id, Refresh, SignIn, Time, Tokens};
+use khairan_server_store::{ACCESS_LIFETIME, Error, Id, Refresh, SignIn, Time, Tokens, cleaned};
 use serde_json::{Value, json};
 
 use crate::api::{SESSION_COOKIE, kind_of};
@@ -502,7 +502,8 @@ async fn exchange(server: &Arc<Server>, form: &Parameters, now: SystemTime) -> R
         form.one("redirect_uri"),
         // The lengths of RFC 7636.
         form.one("code_verifier").filter(|v| (43..=128).contains(&v.len())),
-        form.one("device_name").filter(|name| (1..=200).contains(&name.chars().count())),
+        // Shown in the person's list of computers: one that would show as nothing is refused.
+        form.one("device_name").filter(|name| (1..=200).contains(&name.chars().count()) && !cleaned(name, 200).is_empty()),
     ) else {
         return Err(Refused::Request("invalid_request"));
     };
