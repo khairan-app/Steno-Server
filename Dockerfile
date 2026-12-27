@@ -19,7 +19,9 @@ COPY --from=empty /parents/ /
 COPY --from=empty --chown=65532:65532 --chmod=700 /data/ /var/lib/
 # A backup is written outside the data directory.
 COPY --from=empty --chown=65532:65532 --chmod=700 /root/ /
-COPY LICENSE /LICENSE
+# The licences of what the binary holds travel with it, when the build gave them (a release does:
+# scripts/release/notices.sh). The pattern lets a build without the file go through.
+COPY LICENSE target/image/${TARGETARCH}/THIRD-PARTY-NOTICES.tx[t] /
 COPY --chmod=755 target/image/${TARGETARCH}/khairan-server /khairan-server
 
 USER 65532:65532

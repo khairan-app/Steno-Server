@@ -1,4 +1,5 @@
 #!/bin/sh
+# shellcheck disable=SC2016 # the programs given to awk are not for the shell to expand
 # The version is [workspace.package] of Cargo.toml. It is copied into Cargo.lock (the crates of
 # this repository) and into the web application's package.json and package-lock.json (its list of
 # components names them by it).
