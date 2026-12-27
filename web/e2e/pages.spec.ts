@@ -189,6 +189,23 @@ test('creating, renaming, adding, changing a role and removing', async ({ page }
   await expect(page.getByRole('link', { name: 'Salon annuel' })).toHaveCount(0);
 });
 
+test('somebody who writes as soon as a page is there keeps the focus, however late the next frame', async ({ page }) => {
+  await page.addInitScript(() => {
+    const frame = window.requestAnimationFrame.bind(window);
+    window.requestAnimationFrame = (then) => window.setTimeout(() => frame(then), 700);
+  });
+  await signIn(page, 'lea');
+  await page.getByRole('button', { name: 'Nouveau projet' }).click();
+  await page.getByRole('dialog').getByLabel('Nom du projet').fill('Salon annuel');
+  await page.keyboard.press('Enter');
+  await expect(heading(page)).toHaveText('Salon annuel');
+  const search = page.getByRole('searchbox', { name: 'Nom ou adresse de la personne' });
+  await search.fill('br');
+  // The late frame comes meanwhile: nothing to wait for says so.
+  await page.waitForTimeout(1_200);
+  await expect(search).toBeFocused();
+});
+
 test('a reader sees the project and may only leave it; a member is offered no administration', async ({ page }) => {
   await signIn(page, 'chloe');
   await expect(page.getByRole('link', { name: 'Administration' })).toHaveCount(0);
