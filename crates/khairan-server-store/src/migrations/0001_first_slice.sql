@@ -41,6 +41,17 @@ CREATE TABLE token (
     PRIMARY KEY (device_id, kind)
 ) STRICT;
 
+-- A browser's sign-in, as the SHA-256 of its cookie. A credential: a backup leaves it out.
+CREATE TABLE session (
+    id TEXT PRIMARY KEY,
+    person_id TEXT NOT NULL REFERENCES person (id),
+    hash BLOB NOT NULL UNIQUE,
+    created_at INTEGER NOT NULL,
+    last_seen_at INTEGER NOT NULL,
+    ends_at INTEGER NOT NULL
+) STRICT;
+CREATE INDEX session_person ON session (person_id);
+
 CREATE TABLE project (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -98,6 +109,7 @@ CREATE TABLE audit_event (
     role TEXT,
     deleted_up_to INTEGER,
     backup_at INTEGER,
+    session TEXT,
     prev BLOB NOT NULL,
     hash BLOB NOT NULL
 ) STRICT;

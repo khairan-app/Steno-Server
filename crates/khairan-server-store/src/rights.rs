@@ -78,12 +78,14 @@ pub struct Administration<'t> {
 }
 
 impl<'t> Tx<'t> {
-    /// Refuses a closed account, an unknown person, and a device that is revoked or someone else's.
+    /// Refuses a closed account, an unknown person, a device that is revoked or someone else's, and
+    /// a session that was ended.
     pub(crate) fn check_actor(&self, actor: &Actor) -> Result<(), Error> {
         let known: bool = self.db.query_row(
             "SELECT EXISTS (SELECT 1 FROM person WHERE id = ?1 AND closed_at IS NULL)
-             AND (?2 IS NULL OR EXISTS (SELECT 1 FROM device WHERE id = ?2 AND person_id = ?1 AND revoked_at IS NULL))",
-            params![actor.person, actor.device],
+             AND (?2 IS NULL OR EXISTS (SELECT 1 FROM device WHERE id = ?2 AND person_id = ?1 AND revoked_at IS NULL))
+             AND (?3 IS NULL OR EXISTS (SELECT 1 FROM session WHERE id = ?3 AND person_id = ?1))",
+            params![actor.person, actor.device, actor.session],
             |r| r.get(0),
         )?;
         if known { Ok(()) } else { Err(Error::Unauthorized) }
@@ -212,7 +214,7 @@ impl<'t> Tx<'t> {
 
     /// Gives or takes the administrator role as the group at the identity provider says, and logs
     /// each change. Who the operator named is not touched.
-    pub(crate) fn follow_admin_group(&self, person: Id, member: bool) -> Result<(), Error> {
+    pub(crate) fn follow_admin_group(&self, person: Id, member: bool, interface: Interface) -> Result<(), Error> {
         let (from, to, action) = if member {
             ("member", "group_admin", Action::AdministratorGrantedByGroup)
         } else {
@@ -222,7 +224,7 @@ impl<'t> Tx<'t> {
             let changed =
                 self.db.execute("UPDATE person SET server_role = ?3 WHERE id = ?1 AND server_role = ?2", params![person, from, to])?;
             if changed == 1 {
-                self.record(&Record { person: Some(person), ..Record::new(action, Interface::App) })?;
+                self.record(&Record { person: Some(person), ..Record::new(action, interface) })?;
             }
             Ok(())
         })
@@ -292,13 +294,14 @@ impl Administration<'_> {
                 Some(true) => Ok(()),
                 Some(false) => {
                     db.execute("UPDATE person SET closed_at = ?2 WHERE id = ?1", params![person, self.tx.now])?;
+                    db.execute("DELETE FROM session WHERE person_id = ?1", [person])?;
                     self.tx.record(&Record { person: Some(person), ..self.record(Action::AccountClosed) })
                 }
             }
         })
     }
 
-    /// Signs a person out of all their devices.
+    /// Signs a person out of all their devices and browsers.
     pub fn revoke_devices(&self, person: Id) -> Result<(), Error> {
         self.tx.change(|| {
             let devices = self
@@ -310,6 +313,9 @@ impl Administration<'_> {
             for device in devices {
                 self.tx.revoke(device)?;
                 self.tx.record(&Record { person: Some(person), target_device: Some(device), ..self.record(Action::DeviceRevoked) })?;
+            }
+            for session in self.tx.end_sessions_of(person)? {
+                self.tx.record(&Record { person: Some(person), session: Some(session), ..self.record(Action::SignedOut) })?;
             }
             Ok(())
         })

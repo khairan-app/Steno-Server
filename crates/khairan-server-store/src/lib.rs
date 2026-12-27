@@ -12,6 +12,7 @@ mod meetings;
 mod operator;
 mod queue;
 mod rights;
+mod sessions;
 #[cfg(test)]
 mod tests;
 mod tokens;
@@ -33,6 +34,7 @@ pub use error::Error;
 pub use meetings::{CheckedMeeting, MANIFEST_ENTRIES, MANIFEST_PROJECTS, Meeting, MeetingFacts, Project, Shared, Status};
 pub use operator::{Operator, Person};
 pub use rights::{Administration, Proof, Right, Role};
+pub use sessions::{Opened, SESSION_IDLE, SESSION_LIFETIME, Session};
 pub use tokens::{ACCESS_LIFETIME, Account, Actor, Device, Refresh, SignIn, Tokens};
 pub use value::{FileHash, Id, Time};
 

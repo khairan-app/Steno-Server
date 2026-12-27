@@ -24,10 +24,7 @@ use tokio::time::Instant;
 
 use crate::data::Data;
 use crate::http::{self, Fault, Info, Limits, Log, guard, routes};
-
-/// Who may create a project is the company's choice (#9), and the configuration has no key for it
-/// yet: everyone signed in may, and `can_create_projects` says so from this same place.
-const EVERYONE_CREATES_PROJECTS: bool = true;
+use crate::oauth::Clock;
 
 /// The contract's bounds on the time between two periodic fetches, in seconds.
 const SYNC_INTERVAL: (u64, u64) = (1_800, 86_400);
@@ -42,6 +39,14 @@ const MANIFEST_BYTES: usize = 16 * 1024 * 1024;
 /// How much of a file is in memory at once, per download.
 const CHUNK: usize = 64 * 1024;
 
+mod web;
+
+pub(crate) use web::SESSION_COOKIE;
+
+/// Who may create a project is the company's choice (#9), which has no configuration key yet:
+/// everyone signed in may. What `can_create_projects` says and what the route does come from here.
+const EVERYONE_CREATES_PROJECTS: bool = true;
+
 struct Api {
     data: Data,
     server_id: String,
@@ -51,7 +56,8 @@ struct Api {
 
 /// The whole service: the public routes, these, those of `sign_in`, which ask for no token, and the
 /// bounds every request goes through.
-pub fn app(info: &Info, data: Data, sign_in: Router, limits: &Limits, log: Log) -> Router {
+pub fn app(info: &Info, data: Data, sign_in: Router, clock: Clock, limits: &Limits, log: Log) -> Router {
+    let web = web::Web::new(info, data.clone(), clock);
     let api = Arc::new(Api {
         data: data.clone(),
         server_id: info.server_id.clone(),
@@ -70,7 +76,9 @@ pub fn app(info: &Info, data: Data, sign_in: Router, limits: &Limits, log: Log) 
         .with_state(api);
     // The layer goes over all of them: a router merged after it would bring a fallback of its own,
     // and unknown paths under `/api/v1` would be answered without a token.
-    let router = routes(info).merge(signed_in).merge(sign_in).layer(from_fn_with_state(data, authenticate));
+    let router = routes(info).merge(signed_in).merge(web::routes(web.clone())).merge(sign_in);
+    // Two doors, a layer each: the app's token opens nothing of the browser's, and the other way round.
+    let router = router.layer(from_fn_with_state(data, authenticate)).layer(from_fn_with_state(web, web::session));
     guard(router, info, limits, log)
 }
 
@@ -203,12 +211,12 @@ async fn projects(State(api): State<Arc<Api>>, Extension(actor): Extension<Actor
 }
 
 async fn create_project(State(api): State<Arc<Api>>, Extension(actor): Extension<Actor>, body: Bytes) -> Result<Response, Refusal> {
-    if !EVERYONE_CREATES_PROJECTS {
-        return Err(Refusal(Error::Forbidden));
-    }
     // Unknown fields are ignored, as the contract says.
     let name = serde_json::from_slice::<Value>(&body).ok().and_then(|body| body.get("name")?.as_str().map(str::to_owned));
     let name = name.ok_or(Refusal(Error::InvalidInput("a project needs a name")))?;
+    if !EVERYONE_CREATES_PROJECTS {
+        return Err(Refusal(Error::Forbidden));
+    }
     let project = api.data.run(move |store| store.transaction(Time::now(), |tx| tx.create_project(&actor, &name)?.info())).await?;
     Ok(json_answer(StatusCode::CREATED, project_json(&project).to_string()))
 }

@@ -29,7 +29,7 @@ pub(crate) const RESTORING: &str = "restoring";
 
 /// The tables a copy of the database leaves empty: what they hold opens a session. A test fails for
 /// a table that is in neither list, so that a new one is looked at.
-const CREDENTIALS: [&str; 1] = ["token"];
+const CREDENTIALS: [&str; 2] = ["token", "session"];
 #[cfg(test)]
 const KEPT: [&str; 9] =
     ["server", "person", "device", "project", "project_grant", "shared_meeting", "subscription", "audit_event", "audit_head"];

@@ -86,15 +86,33 @@ impl Key {
     }
 }
 
-/// Who asks: a person, the device or session they use, and through what.
+/// Who asks: a person, the app's device or the browser's session they use, and through what.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Actor {
     pub person: Id,
     pub device: Option<Id>,
+    pub session: Option<Id>,
     pub interface: Interface,
 }
 
-/// What the identity provider said at a sign-in, and the name the app gave its device.
+impl Actor {
+    fn app(person: Id, device: Id) -> Self {
+        Self { person, device: Some(device), session: None, interface: Interface::App }
+    }
+}
+
+impl SignIn<'_> {
+    pub(crate) fn check(&self) -> Result<(), Error> {
+        // OpenID Connect limits a subject to 255 characters.
+        match (1..=2048).contains(&self.issuer.len()) && (1..=255).contains(&self.subject.len()) {
+            true => Ok(()),
+            false => Err(Error::InvalidInput("issuer or subject")),
+        }
+    }
+}
+
+/// What the identity provider said at a sign-in, and the name the app gave its device, which a
+/// browser has none of.
 #[derive(Clone, Copy)]
 pub struct SignIn<'a> {
     pub issuer: &'a str,
@@ -190,43 +208,16 @@ impl Store {
     /// Records a sign-in the identity provider vouched for: the person, a new device, and its
     /// tokens. The refresh token and those that replace it stop `lifetime` after this moment.
     pub fn sign_in(&self, now: Time, who: &SignIn<'_>, lifetime: Duration) -> Result<(Id, Tokens), Error> {
-        // OpenID Connect limits a subject to 255 characters.
-        if !(1..=2048).contains(&who.issuer.len()) || !(1..=255).contains(&who.subject.len()) {
-            return Err(Error::InvalidInput("issuer or subject"));
-        }
+        who.check()?;
         self.transaction(now, |tx| {
             tx.change(|| {
-                let known: Option<(Id, Option<Time>)> = tx
-                    .db
-                    .query_row("SELECT id, closed_at FROM person WHERE issuer = ?1 AND subject = ?2", [who.issuer, who.subject], |r| {
-                        Ok((r.get(0)?, r.get(1)?))
-                    })
-                    .optional()?;
-                let (name, email) = (one_line(who.name), who.email.map(one_line));
-                let person = match known {
-                    Some((_, Some(_))) => return Err(Error::AccountClosed),
-                    Some((id, None)) => {
-                        tx.db.execute("UPDATE person SET name = ?2, email = ?3 WHERE id = ?1", params![id, name, email])?;
-                        id
-                    }
-                    None => {
-                        let id = Id::random()?;
-                        tx.db.execute(
-                            "INSERT INTO person (id, issuer, subject, name, email) VALUES (?1, ?2, ?3, ?4, ?5)",
-                            params![id, who.issuer, who.subject, name, email],
-                        )?;
-                        id
-                    }
-                };
-                if let Some(member) = who.administrator_by_group {
-                    tx.follow_admin_group(person, member)?;
-                }
+                let person = tx.person_signed_in(who, Interface::App)?;
                 let device = Id::random()?;
                 tx.db.execute(
                     "INSERT INTO device (id, person_id, name, created_at, last_seen_at) VALUES (?1, ?2, ?3, ?4, ?4)",
                     params![device, person, one_line(who.device_name), now],
                 )?;
-                tx.record(&Record::by(Action::SignedIn, &Actor { person, device: Some(device), interface: Interface::App }))?;
+                tx.record(&Record::by(Action::SignedIn, &Actor::app(person, device)))?;
                 Ok((person, tx.new_tokens(device, now.plus(lifetime))?))
             })
         })
@@ -244,7 +235,7 @@ impl Store {
                     "SELECT d.person_id, d.id FROM token t JOIN device d ON d.id = t.device_id JOIN person p ON p.id = d.person_id
                      WHERE t.hash = ?1 AND t.kind = 'access' AND t.expires_at > ?2 AND d.revoked_at IS NULL AND p.closed_at IS NULL",
                     params![token_hash(access_token), now],
-                    |r| Ok(Actor { person: r.get(0)?, device: Some(r.get(1)?), interface: Interface::App }),
+                    |r| Ok(Actor::app(r.get(0)?, r.get(1)?)),
                 )
                 .optional()?
                 .ok_or(Error::Unauthorized)
@@ -267,7 +258,7 @@ impl Store {
                 Standing::Dead(answer) => Ok(answer),
                 Standing::Replaced { person } => {
                     tx.revoke(device)?;
-                    tx.record(&Record::by(Action::TokenReused, &Actor { person, device: Some(device), interface: Interface::App }))?;
+                    tx.record(&Record::by(Action::TokenReused, &Actor::app(person, device)))?;
                     Ok(Refresh::Refused)
                 }
                 Standing::Current { ends } => {
@@ -296,7 +287,7 @@ impl Store {
             tx.change(|| {
                 if tx.revoke(device)? {
                     let person = tx.db.query_row("SELECT person_id FROM device WHERE id = ?1", [device], |r| r.get(0))?;
-                    tx.record(&Record::by(Action::CodeReused, &Actor { person, device: Some(device), interface: Interface::App }))?;
+                    tx.record(&Record::by(Action::CodeReused, &Actor::app(person, device)))?;
                 }
                 Ok(())
             })
@@ -313,7 +304,7 @@ impl Store {
             tx.change(|| {
                 if tx.revoke(device)? {
                     let person = tx.db.query_row("SELECT person_id FROM device WHERE id = ?1", [device], |r| r.get(0))?;
-                    tx.record(&Record::by(Action::SignedOut, &Actor { person, device: Some(device), interface: Interface::App }))?;
+                    tx.record(&Record::by(Action::SignedOut, &Actor::app(person, device)))?;
                 }
                 Ok(())
             })
@@ -361,6 +352,36 @@ fn standing(db: &Connection, server_id: Id, device: Id, hash: &[u8; 32], now: Ti
 }
 
 impl Tx<'_> {
+    /// Makes or updates the person who signed in. Run inside a change.
+    pub(crate) fn person_signed_in(&self, who: &SignIn<'_>, interface: Interface) -> Result<Id, Error> {
+        let known: Option<(Id, Option<Time>)> = self
+            .db
+            .query_row("SELECT id, closed_at FROM person WHERE issuer = ?1 AND subject = ?2", [who.issuer, who.subject], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()?;
+        let (name, email) = (one_line(who.name), who.email.map(one_line));
+        let person = match known {
+            Some((_, Some(_))) => return Err(Error::AccountClosed),
+            Some((id, None)) => {
+                self.db.execute("UPDATE person SET name = ?2, email = ?3 WHERE id = ?1", params![id, name, email])?;
+                id
+            }
+            None => {
+                let id = Id::random()?;
+                self.db.execute(
+                    "INSERT INTO person (id, issuer, subject, name, email) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![id, who.issuer, who.subject, name, email],
+                )?;
+                id
+            }
+        };
+        if let Some(member) = who.administrator_by_group {
+            self.follow_admin_group(person, member, interface)?;
+        }
+        Ok(person)
+    }
+
     fn new_tokens(&self, device: Id, refresh_ends: Time) -> Result<Tokens, Error> {
         let tokens =
             Tokens { access_token: format!("a.{}", hex(&random::<32>()?)), refresh_token: self.store.key.refresh_token(device)?, device };
@@ -378,9 +399,8 @@ impl Tx<'_> {
 
     pub fn account(&self, actor: &Actor) -> Result<Account, Error> {
         self.check_actor(actor)?;
-        Ok(self.db.query_row("SELECT name, server_role = 'admin' FROM person WHERE id = ?1", [actor.person], |r| {
-            Ok(Account { id: actor.person, name: r.get(0)?, administrator: r.get(1)? })
-        })?)
+        let sql = "SELECT name, server_role <> 'member' FROM person WHERE id = ?1";
+        Ok(self.db.query_row(sql, [actor.person], |r| Ok(Account { id: actor.person, name: r.get(0)?, administrator: r.get(1)? }))?)
     }
 
     /// The person's devices that are still signed in, the newest first, at most the 100 the app

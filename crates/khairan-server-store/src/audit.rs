@@ -120,6 +120,8 @@ pub(crate) struct Record {
     pub(crate) deleted_up_to: Option<i64>,
     /// When the backup that was restored had been made.
     pub(crate) backup_at: Option<Time>,
+    /// The browser's session that acted, or the one that was opened or ended.
+    pub(crate) session: Option<Id>,
 }
 
 impl Record {
@@ -138,16 +140,17 @@ impl Record {
             role: None,
             deleted_up_to: None,
             backup_at: None,
+            session: None,
         }
     }
 
     pub(crate) fn by(action: Action, actor: &Actor) -> Self {
-        Self { actor: Some(actor.person), device: actor.device, ..Self::new(action, actor.interface) }
+        Self { actor: Some(actor.person), device: actor.device, session: actor.session, ..Self::new(action, actor.interface) }
     }
 }
 
 /// The columns that are hashed, in the order of the table. A new one goes at the end.
-const COLUMNS: [&str; 15] = [
+const COLUMNS: [&str; 16] = [
     "seq",
     "at",
     "actor",
@@ -163,6 +166,7 @@ const COLUMNS: [&str; 15] = [
     "role",
     "deleted_up_to",
     "backup_at",
+    "session",
 ];
 
 fn select(filter: &str) -> String {
@@ -219,6 +223,7 @@ pub(crate) fn append(db: &Connection, now: Time, record: &Record) -> Result<(), 
         record.role.map_or(Value::Null, |role| Value::Text(role.name().into())),
         record.deleted_up_to.map_or(Value::Null, Value::Integer),
         record.backup_at.map_or(Value::Null, |at| Value::Integer(at.millis())),
+        id(record.session),
     ];
     let hash = chain(&prev, &values);
     values.extend([Value::Blob(prev), Value::Blob(hash.clone())]);
