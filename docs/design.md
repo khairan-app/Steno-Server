@@ -1,4 +1,4 @@
-# Steno-Server design
+# khairan-server design
 
 **Status: the configuration, the HTTP service, what the server keeps (`crates/khairan-server-store`:
 sections 4, 6, 7 for tokens, and 9), the sign-in of the app (sections 5 and 7) and the reads it asks
@@ -109,7 +109,7 @@ Every server test above is written in the pull request that implements the guara
 ```
  Employee's computer                       Company infrastructure
  ┌──────────────────────┐                 ┌───────────────────────────────────────────┐
- │ Khairan app          │   HTTPS (API)   │ Steno-Server                              │
+ │ Khairan app          │   HTTPS (API)   │ khairan-server                            │
  │  audio, transcription├────────────────►│  API (share, sync, settings)              │
  │  stay here           │                 │  web view (employees) + admin view        │
  │  share button, sync  │                 │  MCP endpoint (read-only)                 │

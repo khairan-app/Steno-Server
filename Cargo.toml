@@ -8,7 +8,7 @@ edition = "2024"
 # The compiler of the CI (.github/workflows/ci.yml): raise both together.
 rust-version = "1.100"
 license-file = "LICENSE"
-repository = "https://github.com/khairan-app/Steno-Server"
+repository = "https://github.com/khairan-app/khairan-server"
 publish = false
 
 # The lints of the app repository, with `unsafe` forbidden instead of denied: no file can allow it again.

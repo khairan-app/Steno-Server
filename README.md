@@ -1,4 +1,4 @@
-# Steno-Server
+# khairan-server
 
 Self-hosted team server for [Khairan](https://github.com/khairan-app/khairan): share meetings and
 projects inside your company, with your own sign-in and access rights. Audio never leaves each
@@ -19,7 +19,7 @@ computer, writes summaries with the user's AI agent or a local model, and needs 
 account. Its code is in [`khairan-app/khairan`](https://github.com/khairan-app/khairan), under
 the MIT licence.
 
-Steno-Server is the server **a company hosts itself**, on its own infrastructure, so that its
+khairan-server is the server **a company hosts itself**, on its own infrastructure, so that its
 employees can share meetings and projects with each other. The Khairan project hosts nothing,
 receives nothing and collects no telemetry: the app talks directly to the company's server, at
 the address set on each computer.
@@ -61,19 +61,19 @@ Each guarantee gets an automated test when it is implemented ([`AGENTS.md`](AGEN
 ## Planned architecture
 
 > **A proposal, not a decision.** The drawing follows [`docs/design.md`](docs/design.md), with the
-> stack proposed in [pull request #2](https://github.com/khairan-app/Steno-Server/pull/2), and the
+> stack proposed in [pull request #2](https://github.com/khairan-app/khairan-server/pull/2), and the
 > issues of this repository. It says, part by part, what the maintainer decided, what is proposed
 > and what is still open. It dates from 2026-12-12: what was decided since, the stack, the packaging,
 > the sign-in and the audit log among others, is in the design, which is right where they differ.
 
-[![Planned architecture of Steno-Server, in five levels: people and their tools, transport, the server as one process, the company's infrastructure, delivery and guarantees](docs/architecture.svg)](docs/architecture.svg)
+[![Planned architecture of khairan-server, in five levels: people and their tools, transport, the server as one process, the company's infrastructure, delivery and guarantees](docs/architecture.svg)](docs/architecture.svg)
 
 The drawing itself, to edit in Excalidraw, is
 [`docs/architecture.excalidraw`](docs/architecture.excalidraw).
 
 ## Licence
 
-Steno-Server is published under the [PolyForm Shield License 1.0.0](LICENSE). The code is public,
+khairan-server is published under the [PolyForm Shield License 1.0.0](LICENSE). The code is public,
 but this is **not an open source licence**. In short, and the [licence text](LICENSE) is what
 counts:
 

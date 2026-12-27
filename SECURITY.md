@@ -1,6 +1,6 @@
 # Security
 
-Steno-Server holds the meetings a company's employees share with each other: summaries,
+khairan-server holds the meetings a company's employees share with each other: summaries,
 decisions, actions and, when allowed, transcripts. It is a network service with authentication,
 so its security comes before its features. Please report any vulnerability responsibly.
 
@@ -28,8 +28,8 @@ cannot tell you either**. Watching for fixes is the operator's job, once there a
 
 - on GitHub, this repository's **Watch → Custom → Releases** and **Security alerts**;
 - or, without an account, the feed of its releases
-  (`https://github.com/khairan-app/Steno-Server/releases.atom`) and its
-  [security advisories](https://github.com/khairan-app/Steno-Server/security/advisories).
+  (`https://github.com/khairan-app/khairan-server/releases.atom`) and its
+  [security advisories](https://github.com/khairan-app/khairan-server/security/advisories).
 
 ## Security model
 

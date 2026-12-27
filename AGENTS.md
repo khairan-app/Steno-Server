@@ -1,7 +1,7 @@
 # Guidelines for coding agents
 
 This file is for AI coding agents (Claude Code, Codex, Gemini CLI, OpenCode…) and for the people
-working on Steno-Server. Read it in full before changing anything. `CLAUDE.md` imports it: edit this
+working on khairan-server. Read it in full before changing anything. `CLAUDE.md` imports it: edit this
 file, not that one.
 
 ## The project in brief
@@ -10,7 +10,7 @@ Khairan is a local meeting assistant (macOS and Linux, Windows in preview). It t
 computer, writes summaries with the user's AI agent or a local model, and depends on no server and
 no account. Its code is in `khairan-app/khairan` (MIT), called "the app repository" below.
 
-Steno-Server is the server a company hosts **itself** so that its employees can share meetings and
+khairan-server is the server a company hosts **itself** so that its employees can share meetings and
 projects. The Khairan project hosts nothing: no data ever goes through it.
 
 The rules below come from decision **D-009** of the app repository (`docs/decisions.md`), taken by
