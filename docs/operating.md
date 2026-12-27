@@ -349,6 +349,12 @@ title or a token. The server keeps no log file: keeping and rotating them is you
 | `audit_log_not_looked_after` | `fault`: often a full disk, free some room |
 | `panic` | A bug at `file`, `line`: report it, privately if it looks like a security one |
 
+A change to a rule of the configuration is in the audit log, not only here: when the server starts
+with another value than the last time for `transcripts_allowed`, `min_sync_interval_s`,
+`project_creators`, `allowed_groups`, `admin_group`, `retention_days`, `sign_in_days` or
+`max_file_bytes`, it writes one event for
+each. Lowering `retention_days` is written before the older events are deleted.
+
 ## 9. Health and metrics
 
 - `GET /healthz` answers `ok` while the process answers. The image's health check asks it:

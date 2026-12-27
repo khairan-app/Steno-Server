@@ -72,6 +72,9 @@ fn event(e: &LogEvent, administrator: bool) -> Value {
         "meeting": e.meeting.as_ref().map(|m| json!({ "id": m.id.to_string(), "shared_by": m.shared_by.as_ref().map(named) })),
         "deleted_up_to": e.deleted_up_to,
         "backup_at": e.backup_at.map(Time::rfc3339),
+        "policy": e.policy,
+        "policy_was": e.policy_was,
+        "policy_now": e.policy_now,
     });
     if administrator {
         event["device"] = json!(e.device.map(|id| id.to_string()));

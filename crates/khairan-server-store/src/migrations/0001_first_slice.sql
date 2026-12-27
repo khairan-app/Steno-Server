@@ -158,6 +158,12 @@ CREATE TABLE subscription (
     PRIMARY KEY (person_id, project_id)
 ) STRICT;
 
+-- The rules of the configuration the server last started with (policy.rs).
+CREATE TABLE policy (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+) STRICT;
+
 -- Ids and members of closed lists only. No IP address (decided).
 CREATE TABLE audit_event (
     seq INTEGER PRIMARY KEY,
@@ -178,6 +184,9 @@ CREATE TABLE audit_event (
     session TEXT,
     group_id TEXT,
     source TEXT,
+    policy TEXT,
+    policy_was TEXT,
+    policy_now TEXT,
     prev BLOB NOT NULL,
     hash BLOB NOT NULL
 ) STRICT;

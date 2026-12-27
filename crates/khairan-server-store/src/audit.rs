@@ -13,6 +13,7 @@ use rusqlite::types::Value;
 use rusqlite::{Connection, OpenFlags, Row, Statement, params, params_from_iter};
 use sha2::{Digest, Sha256};
 
+use crate::policy::PolicyChange;
 use crate::value::{Time, hex};
 use crate::{Actor, Error, Id, Role, Store, Tx};
 
@@ -117,6 +118,8 @@ actions! {
     DeviceRevoked "device_revoked" SignIns,
     /// The identity provider refused, or its last word grew too old: a device or a session ended.
     SignInEnded "sign_in_ended" SignIns,
+    /// The server started with a rule of the configuration that is not what it was.
+    PolicyChanged "policy_changed" Administration,
     AccountClosed "account_closed" Administration,
     AccountReopened "account_reopened" Administration,
     AdministratorBootstrapped "administrator_bootstrapped" Administration,
@@ -182,6 +185,8 @@ pub(crate) struct Record {
     pub(crate) group: Option<Id>,
     /// Where it was learnt that someone is, or is no longer, in a group.
     pub(crate) source: Option<Source>,
+    /// The rule that changed, what it was and what it is.
+    pub(crate) policy: Option<PolicyChange>,
 }
 
 /// What told the server who is in a group.
@@ -210,6 +215,7 @@ impl Record {
             session: None,
             group: None,
             source: None,
+            policy: None,
         }
     }
 
@@ -219,7 +225,7 @@ impl Record {
 }
 
 /// The columns that are hashed, in the order of the table. A new one goes at the end.
-const COLUMNS: [&str; 18] = [
+const COLUMNS: [&str; 21] = [
     "seq",
     "at",
     "actor",
@@ -238,6 +244,9 @@ const COLUMNS: [&str; 18] = [
     "session",
     "group_id",
     "source",
+    "policy",
+    "policy_was",
+    "policy_now",
 ];
 
 fn select(filter: &str) -> String {
@@ -302,6 +311,9 @@ pub(crate) fn append(db: &Connection, now: Time, record: &Record) -> Result<(), 
                 Source::Directory => "directory".to_owned(),
             })
         }),
+        record.policy.map_or(Value::Null, |change| Value::Text(change.rule.to_owned())),
+        record.policy.map_or(Value::Null, |change| Value::Text(change.was.text())),
+        record.policy.map_or(Value::Null, |change| Value::Text(change.now.text())),
     ];
     let hash = chain(&prev, &values);
     values.extend([Value::Blob(prev), Value::Blob(hash.clone())]);

@@ -266,3 +266,34 @@ fn the_metrics_have_their_own_port_when_they_are_asked_for() {
     server.address = server_port;
     assert_eq!(server.stop().0.code(), Some(0));
 }
+
+/// What the server runs with is in the log, and only that: a start that failed wrote nothing.
+#[test]
+fn a_rule_changed_between_two_starts_is_in_the_log_once_the_server_serves_with_it() {
+    let folder = Folder::new();
+    let config = folder.site("127.0.0.1:0");
+    assert_eq!(Server::start(&config).stop().0.code(), Some(0));
+    let changed = |listen: &str| {
+        let path = folder.site(listen);
+        let text = fs::read_to_string(&path).unwrap() + "sign_in_days = 30\n";
+        fs::write(&path, text).unwrap();
+        path
+    };
+    let exported = |config: &str| {
+        let out = command(&["audit", "export", "--config", config]).output().unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let taken = TcpListener::bind("127.0.0.1:0").unwrap();
+    fails_in_one_sentence(&changed(&taken.local_addr().unwrap().to_string()), "cannot listen on 127.0.0.1:");
+    assert_eq!(exported(&config), "");
+
+    assert_eq!(Server::start(&changed("127.0.0.1:0")).stop().0.code(), Some(0));
+    let log = exported(&config);
+    assert_eq!(log.lines().count(), 1, "{log}");
+    let event: serde_json::Value = serde_json::from_str(log.trim()).unwrap();
+    assert_eq!(event["action"], "policy_changed");
+    assert_eq!(
+        (event["policy"].as_str(), event["policy_was"].as_str(), event["policy_now"].as_str()),
+        (Some("sign_in_days"), Some("7"), Some("30"))
+    );
+}

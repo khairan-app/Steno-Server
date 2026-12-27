@@ -343,7 +343,7 @@ to it was not measured apart.
 | `subscription` | person, project |
 | `device` | id, person, name given by the app, created at, last seen, revoked at |
 | `token` | device, hash of the refresh token, expires at, rotated from; deleted once expired |
-| `policy` | key, value (server-wide), e.g. `transcripts_allowed`, `min_sync_interval_s` |
+| `policy` | key, value: the rules of the configuration the server last started with |
 | `team_settings` | scope (server or project), TOML text, updated by, at |
 | `audit_event` | time, actor, action, object ids, project, interface (`app`, `web`, `mcp`, `ai`, `admin`), device |
 
@@ -814,6 +814,15 @@ the table it reserves, `[company_ai]`; its own policies (transcripts allowed, sy
   policy and team settings changed;
   link between meetings made or undone; administrator actions.
 - A project renamed is an event too. A browser's sign-in and sign-out name the session, not a device.
+- A rule the operator changed in the configuration is an event when the server next starts
+  (`policy_changed`): transcripts allowed, the shortest time between syncs, who creates projects,
+  retention, the length of a sign-in, the size of a file, who may sign in (`access.allowed_groups`)
+  and which group administers (`access.admin_group`). It says the rule, what it was and what it is,
+  in numbers and words of a closed list, never the name of a group: a digest kept beside the rules,
+  not in the log, tells that a list or a group is another one. It is about the rule, not about who
+  gains or loses the role, which the next sign-in or directory answer writes. The log says what the server
+  ran with, not what the file said meanwhile: a change undone before a start leaves nothing, and a
+  restored server says what differs from the backup's rules. The first start writes none.
 - Each event holds the time, the person, the device or session, the interface, the action, and
   **ids only** (project, share id), never titles or text, so that administrators can read the log
   without reading content.

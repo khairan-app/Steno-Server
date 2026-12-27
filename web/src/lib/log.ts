@@ -33,6 +33,9 @@ export interface LogEvent {
   backup_at: string | null;
   group: Named | null;
   source: Source | null;
+  policy: string | null;
+  policy_was: string | null;
+  policy_now: string | null;
 }
 
 export interface LogPage {
@@ -45,6 +48,43 @@ export const short = (id: string) => id.slice(0, 8);
 export const called = (named: Named) => named.name || short(named.id);
 
 export const UNKNOWN = () => t('Un événement que cette page ne connaît pas encore.');
+
+const creators = (word: string | null) =>
+  word === 'everyone' ? t('tout le monde') : word === 'administrators' ? t('les administrateurs') : t('les administrateurs et certains groupes');
+
+/** A rule of the configuration that was not what it is when the server started. */
+function policy(by: string, { policy, policy_was, policy_now }: LogEvent): string {
+  const vars = { by, was: policy_was ?? '', now: policy_now ?? '' };
+  switch (policy) {
+    case 'transcripts_allowed':
+      return policy_now === 'yes'
+        ? t('{by} a changé la configuration : les transcriptions peuvent désormais être partagées.', vars)
+        : t('{by} a changé la configuration : les transcriptions ne peuvent plus être partagées.', vars);
+    case 'min_sync_interval_s':
+      return t('{by} a changé le temps minimal entre deux synchronisations, en secondes : {was} avant, {now} maintenant.', vars);
+    case 'allowed_groups':
+      if (policy_was === policy_now) return t('{by} a changé la liste des groupes qui peuvent se connecter.', vars);
+      return policy_now === 'everyone'
+        ? t('{by} a changé qui peut se connecter : certains groupes avant, tout le monde maintenant.', vars)
+        : t('{by} a changé qui peut se connecter : tout le monde avant, certains groupes maintenant.', vars);
+    case 'admin_group':
+      if (policy_now === 'none') return t('{by} a retiré le groupe qui administrait le serveur : plus aucun groupe de l’annuaire ne l’administre.', vars);
+      return policy_was === 'none'
+        ? t('{by} a désigné un groupe de l’annuaire pour administrer le serveur.', vars)
+        : t('{by} a changé le groupe qui administre le serveur : c’est désormais un autre.', vars);
+    case 'project_creators':
+      if (policy_was === policy_now) return t('{by} a changé la liste des groupes qui peuvent créer des projets.', vars);
+      return t('{by} a changé qui peut créer des projets : {was} avant, {now} maintenant.', { by, was: creators(policy_was), now: creators(policy_now) });
+    case 'audit_retention_days':
+      return t('{by} a changé la durée de conservation du journal, en jours : {was} avant, {now} maintenant.', vars);
+    case 'sign_in_days':
+      return t('{by} a changé la durée d’une connexion, en jours : {was} avant, {now} maintenant.', vars);
+    case 'max_file_bytes':
+      return t('{by} a changé la taille maximale d’un fichier partagé, en octets : {was} avant, {now} maintenant.', vars);
+    default:
+      return t('{by} a changé la configuration.', vars);
+  }
+}
 
 /** One event, as a sentence. */
 export function sentence(event: LogEvent): string {
@@ -111,6 +151,8 @@ export function sentence(event: LogEvent): string {
       return t('Les données ont été remises depuis une sauvegarde du {date}.', { date: event.backup_at ? moment(event.backup_at) : '' });
     case 'person_looked_up':
       return t('{by} a demandé tout ce qu’a fait {person}.', vars);
+    case 'policy_changed':
+      return policy(by, event);
     case 'audit_exported':
       return t('{by} a téléchargé le journal.', vars);
     case 'group_added':
