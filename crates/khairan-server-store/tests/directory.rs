@@ -86,6 +86,12 @@ fn a_clock_put_back_does_not_make_a_word_last() {
     assert!(store.directory_answered(at(20 * HOUR), held, Word::Silent).unwrap());
     assert!(matches!(store.authenticate(at(HOUR), &tokens.access_token), Err(Error::Unauthorized)));
     assert!(matches!(store.refresh(at(HOUR), &tokens.refresh_token).unwrap(), Refresh::Refused));
+
+    // Nor an access token that has not expired, asked about ten minutes after the hour it is now.
+    let (_, young) = sign_in(&store, "bob");
+    assert!(store.directory_answered(at(10 * 60), Held::Device(young.device), Word::Silent).unwrap());
+    store.authenticate(at(5 * 60), &young.access_token).unwrap();
+    assert!(matches!(store.authenticate(at(60), &young.access_token), Err(Error::Unauthorized)));
 }
 
 #[test]
