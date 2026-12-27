@@ -1111,8 +1111,9 @@ Two aims decide it: **as secure as possible, and as few resources as possible**.
 | Web application | Svelte 5 and TypeScript, built with Vite to static files, embedded in the binary | The app's interface stack, so its design language and components carry over; the framework compiles away, so pages are small; nothing to run on the server |
 | Delivery | One static binary (musl); a container image `FROM scratch`, non-root, read-only file system | No shell and no system packages to patch in the image |
 
-Expected footprint, to be measured: tens of megabytes of memory at rest, and little CPU, since the
-load is one upload per button press and one sync per person every 30 minutes.
+The footprint is tens of megabytes of memory and little processor, since the load is one upload per
+button press and one sync per person every 30 minutes: [`operating.md`](operating.md), « What to
+plan », has the measures.
 
 Trade-offs, stated plainly:
 

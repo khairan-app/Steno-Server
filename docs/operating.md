@@ -12,6 +12,63 @@ host, or with a backup, can read every shared meeting.** The server never calls 
 so it cannot say that it is out of date: watch the releases and security advisories of this
 repository ([`SECURITY.md`](../SECURITY.md)).
 
+## What to plan
+
+Measured on the server itself, with made-up companies of 50, 500 and 5,000 people holding **a year of
+use**: teams of 10, a project each, 200 meetings shared by each person, each meeting received by the 10
+of its team. The machine was a 14-core Apple laptop with an SSD, running macOS and doing other work:
+**none of this was measured on a Linux server**. Run it on yours:
+[`sizing.rs`](../crates/khairan-server/tests/sizing.rs) says how.
+
+### Disk
+
+| People | Database after a year | Files, at 20 kB a meeting | Files, at 100 kB a meeting |
+|---|---|---|---|
+| 50 | 60 MB (measured) | 200 MB | 1 GB |
+| 500 | 580 MB (measured) | 2 GB | 10 GB |
+| 5,000 | 5.8 GB (measured) | 20 GB | 100 GB |
+
+- The **database** is mostly the audit log, about 500 bytes an event, one for every meeting a computer
+  receives. It stops growing once the log is as old as `audit_log.retention_days`.
+- The **files** never go by themselves. Their size is not measured: 20 kB stands for a summary with its
+  decisions and actions, 100 kB for one with its transcript. Count yours: meetings shared a year times
+  what a `.khairan` file of yours weighs.
+- Add, for each backup you keep on the host, as much again; for an update, the database once more for
+  30 days (section 6); and 1 GiB the server keeps free, under which it takes no new meeting.
+
+### Memory and processor
+
+| People | Memory at rest | Memory, 16 requests at once | What there is, asked by every computer at once | Meetings received a second |
+|---|---|---|---|---|
+| 50 | 22 MB | 46 MB | 50 answers in 0.2 s | 166 |
+| 500 | 34 MB | 58 MB | 500 answers in 1.3 s | 178 |
+| 5,000 | 136 MB | 165 MB | 5,000 answers in 19 s | 167 |
+
+**2 processor cores and 1 GB of memory** are far above what was used. An answer to « what is there »
+for a project of 2,000 meetings takes about 10 ms of processor, a meeting received about 2 ms. With
+5,000 people, the server took 10 s to start and `audit verify` 33 s. 5,000
+people syncing every 30 minutes ask 3 times a second. The requests that wait on the disk, each meeting
+received, go one at a time: that is what a slow disk slows.
+
+Your identity provider gets a request from the server every 15 minutes for each person signed in:
+6 a second for 5,000 people.
+
+### Backups
+
+A backup flushes each file to the disk before it goes on: about **6 ms a file** on this laptop, so one
+minute for 10,000 meetings and 11 minutes for 100,000. A million would take close to two hours (not
+measured). The server serves meanwhile. A snapshot of the volume, taken with the server stopped, is
+the other way for a large company.
+
+### Limits, and what this does not cover
+
+- A project holds **2,000 meetings**: a team of 10 sharing 200 each fills one in a year. Ask your
+  teams to start a new project.
+- One computer gets at most 500 projects and 50,000 meetings, one manifest a minute and 5,000 files in
+  10 minutes; a person stays signed in on 20 computers and 20 browsers.
+- Not measured: a Linux server and its disks; TLS; sharing, which the app cannot do yet; the pages;
+  many people signing in at once; more than one year of meetings; files near the largest size.
+
 ## 1. Register the server at your identity provider
 
 Any OpenID Connect provider. Create a **confidential client** (authorization code flow, with PKCE):

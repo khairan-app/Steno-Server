@@ -400,3 +400,81 @@ fn how_long_a_group_of_five_thousand_takes() {
     timed("the administration lists projects", &|tx| tx.administrator(&admin)?.projects().map(drop));
     timed("the role is taken away", &|tx| tx.authorize(&admin, world.project, Right::Manage)?.remove_group_role(group));
 }
+
+/// Makes, in `KHAIRAN_COMPANY`, a year of a made-up company of `KHAIRAN_PEOPLE` people, for
+/// `crates/khairan-server/tests/sizing.rs` to serve: teams of 10, a project each, 200 meetings shared
+/// by each person, and each meeting received by the 10 of its team. The files are a few bytes: what
+/// they weigh is counted apart.
+#[test]
+#[ignore = "a measure, run by hand in a release build"]
+fn a_year_of_a_company_to_measure_the_server_on() {
+    const TEAM: usize = 10;
+    let Some(root) = std::env::var_os("KHAIRAN_COMPANY").map(PathBuf::from) else { return };
+    let people: usize = std::env::var("KHAIRAN_PEOPLE").expect("KHAIRAN_PEOPLE").parse().unwrap();
+    fs::create_dir_all(&root).unwrap();
+    let store = Store::open(&root.join("data")).unwrap();
+    let sign_in = |n: usize| {
+        let subject = format!("person-{n}");
+        let who = SignIn {
+            issuer: "https://login.orbis.example",
+            subject: &subject,
+            name: &subject,
+            email: None,
+            device_name: "Khairan",
+            administrator_by_group: None,
+            project_creator: false,
+            groups: &[],
+        };
+        store.sign_in(Time::now(), &who, Duration::from_secs(7 * 24 * 3600)).unwrap().1
+    };
+    let started = Instant::now();
+    let members: Vec<Actor> = (0..people).map(|n| store.authenticate(Time::now(), &sign_in(n).access_token).unwrap()).collect();
+    let mut read = Vec::new();
+    for (number, team) in members.chunks(TEAM).enumerate() {
+        let entries: Vec<(Id, FileHash)> = (0..team.len() * 200)
+            .map(|n| {
+                let bytes = format!("made-up minutes {number} {n}").into_bytes();
+                let hash = FileHash::of(&bytes);
+                fs::write(root.join("data").join("files").join(hash.to_string()), bytes).unwrap();
+                (Id::random().unwrap(), hash)
+            })
+            .collect();
+        let project = store
+            .transaction(Time::now(), |tx| {
+                let project = tx.create_project(&team[0], &format!("Made-up team {number}"))?.project();
+                for member in &team[1..] {
+                    tx.authorize(&team[0], project, Right::Manage)?.grant(member.person, Role::Contributor)?;
+                }
+                for member in team {
+                    tx.authorize(member, project, Right::Read)?.subscribe()?;
+                }
+                for (id, hash) in &entries {
+                    tx.db.execute(
+                        "INSERT INTO shared_meeting (id, share_id, shared_by, project_id, file_hash, exported_at, uploaded_at, transcript)
+                         VALUES (?1, ?1, ?2, ?3, ?4, 0, 0, 0)",
+                        rusqlite::params![id, team[0].person, project, hash],
+                    )?;
+                }
+                Ok(project)
+            })
+            .unwrap();
+        for part in entries.chunks(200) {
+            store
+                .transaction(Time::now(), |tx| {
+                    for (entry, _) in part {
+                        for member in team {
+                            let record = Record { project: Some(project), entry: Some(*entry), ..Record::by(Action::FileFetched, member) };
+                            tx.record(&record)?;
+                        }
+                    }
+                    Ok(())
+                })
+                .unwrap();
+        }
+        read.push(entries.iter().take(20).map(|(id, _)| id.to_string()).collect::<Vec<_>>().join(" "));
+    }
+    // Access tokens last 15 minutes: they are made last.
+    let tokens: String = (0..people).map(|n| format!("{} {}\n", sign_in(n).access_token, read[n / TEAM])).collect();
+    fs::write(root.join("tokens"), tokens).unwrap();
+    println!("a year of {people} people written in {:?}", started.elapsed());
+}
