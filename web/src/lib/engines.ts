@@ -8,8 +8,8 @@ export function engines(): void {
       if (!button) return;
       // A pointer's click leaves the focus on `<body>`, and a dialog would not know where to give it
       // back. `detail` is 0 for a key, which has the focus already, or submits from a field that
-      // keeps it.
-      if (detail && document.activeElement !== button) button.focus();
+      // keeps it. The page does not move: a button half out of sight was clicked where it is.
+      if (detail && document.activeElement !== button) button.focus({ preventScroll: true });
       // A date emptied by a script stays `:invalid`, and its form would not be sent.
       for (const input of button.form?.querySelectorAll<HTMLInputElement>('input[type=date]') ?? []) {
         if (input.validity.valid && input.matches(':invalid')) {

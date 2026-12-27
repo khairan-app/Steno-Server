@@ -18,6 +18,7 @@ name = "Orbis"
 listen = "127.0.0.1:8080"
 
 # For development on one computer: allows http://127.0.0.1 or http://[::1] as public_url.
+# The pages do not sign in there in WebKit, Safari's engine: it keeps no Secure cookie of http.
 #insecure_development = false
 
 # A reverse proxy ends TLS in front of the server. Remove this table to end TLS here with [tls].
