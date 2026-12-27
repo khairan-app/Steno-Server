@@ -29,6 +29,11 @@ updates:
     open-pull-requests-limit: 5
     commit-message:
       prefix: "deps(npm)"
+    ignore:
+      # svelte-check reads Svelte files with TypeScript 7 only through a content mapper, a package of
+      # its own; the app stays on TypeScript 5 too. Remove when both move.
+      - dependency-name: typescript
+        versions: [">=7"]
     groups:
       npm-minor:
         update-types: [minor, patch]
