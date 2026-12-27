@@ -115,6 +115,10 @@ it current, and **the server reads it at start: restart it after an update of th
 authority of your company goes in the host's bundle, or in `identity_provider.ca_file` (mount the
 file too).
 
+**Nothing deletes a shared meeting by itself**: it stays until the person who shared it, or an owner of
+the project, removes it. The retention set in the app covers the computers only. The audit log has its
+own, one year unless you change it. Count the disk with that in mind.
+
 ## 4. Name the first administrator
 
 With `access.admin_group`, its members administer at their next sign-in: there is nothing to do.

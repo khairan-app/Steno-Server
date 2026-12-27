@@ -58,6 +58,17 @@ These come from the maintainer's decision and are not up for trade-offs in this 
 
 Each guarantee gets an automated test when it is implemented ([`AGENTS.md`](AGENTS.md)).
 
+## What it will not do
+
+- **Follow employees**: no statistic, ranking or activity report about a person. The audit log is for
+  security, and for answering who read a meeting.
+- **Open to people outside the company's directory**: no guest account, and no link that shows a
+  meeting without signing in.
+- **Send e-mail or notifications**: what is new shows in the app and on the server's pages.
+- **Delete shared meetings by itself**: each stays until the person who shared it, or an owner of the
+  project, removes it.
+- **Work with several identity providers**, in the first version: one server, one company directory.
+
 ## Planned architecture
 
 > **A proposal, not a decision.** The drawing follows [`docs/design.md`](docs/design.md), with the
