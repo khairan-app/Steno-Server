@@ -17,6 +17,8 @@ pub enum Error {
     LimitReached,
     /// The project would be left without an owner whose account is open.
     LastOwner,
+    /// The role asked to be removed comes from a group, and goes with it.
+    ThroughGroup,
     /// The project is archived: it takes nothing new.
     Archived,
     /// Only a replacement was asked, and the person has no such entry any more.
@@ -68,6 +70,7 @@ impl std::fmt::Display for Error {
             Self::Outdated => "not later than the stored version",
             Self::LimitReached => "limit reached",
             Self::LastOwner => "the project would have no owner left",
+            Self::ThroughGroup => "the role comes from a group",
             Self::Archived => "the project is archived",
             Self::NotShared => "no entry to replace",
             Self::HasOwner => "the project has an owner",

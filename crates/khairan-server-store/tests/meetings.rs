@@ -14,42 +14,44 @@ fn new_id() -> Id {
 
 #[test]
 fn every_read_is_audited() {
-    let o = Orbis::new();
-    let share_id = new_id();
-    let shared = o.share(&o.bob, share_id, 1, "made-up minutes").unwrap();
-    assert_audited(&o.store, &[("action", "meeting_shared"), ("entry", &shared.id.to_string())]);
-    let before = events(&o.store).len();
-    assert_eq!(o.read(&o.cleo, shared.id).unwrap(), b"made-up minutes");
-    assert_eq!(events(&o.store).len(), before + 1);
-    assert_audited(
-        &o.store,
-        &[
-            ("action", "file_fetched"),
-            ("actor", &o.cleo.person.to_string()),
-            ("device", &o.cleo.device.unwrap().to_string()),
-            ("interface", "app"),
-            ("project", &o.project.to_string()),
-            ("entry", &shared.id.to_string()),
-            ("share_id", &share_id.to_string()),
-        ],
-    );
+    for o in Orbis::both() {
+        let share_id = new_id();
+        let shared = o.share(&o.bob, share_id, 1, "made-up minutes").unwrap();
+        assert_audited(&o.store, &[("action", "meeting_shared"), ("entry", &shared.id.to_string())]);
+        let before = events(&o.store).len();
+        assert_eq!(o.read(&o.cleo, shared.id).unwrap(), b"made-up minutes");
+        assert_eq!(events(&o.store).len(), before + 1);
+        assert_audited(
+            &o.store,
+            &[
+                ("action", "file_fetched"),
+                ("actor", &o.cleo.person.to_string()),
+                ("device", &o.cleo.device.unwrap().to_string()),
+                ("interface", "app"),
+                ("project", &o.project.to_string()),
+                ("entry", &shared.id.to_string()),
+                ("share_id", &share_id.to_string()),
+            ],
+        );
+    }
 }
 
 #[test]
 fn admin_non_member_cannot_read() {
-    let o = Orbis::new();
-    let entry = o.share(&o.bob, new_id(), 1, "made-up minutes").unwrap().id;
-    assert!(matches!(o.read(&o.zoe, entry), Err(Error::NotFound)));
-    for right in [Right::Read, Right::Contribute, Right::Manage] {
-        let proof = o.store.transaction(at(2), |tx| tx.authorize_entry(&o.zoe, entry, right).map(|_| ()));
-        assert!(matches!(proof, Err(Error::NotFound)));
-    }
-    for listed in [false, true] {
-        let projects = o.store.transaction(at(2), |tx| {
-            let projects = if listed { tx.member_projects(&o.zoe)? } else { tx.subscribed_projects(&o.zoe)? };
-            Ok(projects.len())
-        });
-        assert_eq!(projects.unwrap(), 0);
+    for o in Orbis::both() {
+        let entry = o.share(&o.bob, new_id(), 1, "made-up minutes").unwrap().id;
+        assert!(matches!(o.read(&o.zoe, entry), Err(Error::NotFound)));
+        for right in [Right::Read, Right::Contribute, Right::Manage] {
+            let proof = o.store.transaction(at(2), |tx| tx.authorize_entry(&o.zoe, entry, right).map(|_| ()));
+            assert!(matches!(proof, Err(Error::NotFound)));
+        }
+        for listed in [false, true] {
+            let projects = o.store.transaction(at(2), |tx| {
+                let projects = if listed { tx.member_projects(&o.zoe)? } else { tx.subscribed_projects(&o.zoe)? };
+                Ok(projects.len())
+            });
+            assert_eq!(projects.unwrap(), 0);
+        }
     }
 }
 
@@ -95,20 +97,21 @@ fn a_second_share_of_the_same_meeting_updates_ones_own_entry() {
 
 #[test]
 fn nobody_replaces_or_blocks_the_entry_of_another_and_only_an_owner_removes_it() {
-    let o = Orbis::new();
-    let share_id = new_id();
-    let bobs = o.share(&o.bob, share_id, 100, "bob's minutes").unwrap();
-    // Ada has the file, so its share id: she gets an entry of her own, whatever its date.
-    let adas = o.share(&o.ada, share_id, 1, "a changed copy").unwrap();
-    assert_eq!(adas.status, Status::Created);
-    assert_ne!(adas.id, bobs.id);
-    assert_eq!(o.read(&o.cleo, bobs.id).unwrap(), b"bob's minutes");
-    assert!(matches!(o.withdraw(&o.cleo, bobs.id), Err(Error::NotYours)));
-    assert!(matches!(o.withdraw(&o.dan, bobs.id), Err(Error::NotFound)));
-    let takeover = o
-        .store
-        .transaction(at(5), |tx| tx.authorize_entry(&o.ada, bobs.id, Right::Manage)?.replace(bobs.id, &file(share_id, 200, "taken over")));
-    assert!(matches!(takeover, Err(Error::NotYours)));
+    for o in Orbis::both() {
+        let share_id = new_id();
+        let bobs = o.share(&o.bob, share_id, 100, "bob's minutes").unwrap();
+        // Ada has the file, so its share id: she gets an entry of her own, whatever its date.
+        let adas = o.share(&o.ada, share_id, 1, "a changed copy").unwrap();
+        assert_eq!(adas.status, Status::Created);
+        assert_ne!(adas.id, bobs.id);
+        assert_eq!(o.read(&o.cleo, bobs.id).unwrap(), b"bob's minutes");
+        assert!(matches!(o.withdraw(&o.cleo, bobs.id), Err(Error::NotYours)));
+        assert!(matches!(o.withdraw(&o.dan, bobs.id), Err(Error::NotFound)));
+        let takeover = o.store.transaction(at(5), |tx| {
+            tx.authorize_entry(&o.ada, bobs.id, Right::Manage)?.replace(bobs.id, &file(share_id, 200, "taken over"))
+        });
+        assert!(matches!(takeover, Err(Error::NotYours)));
+    }
 }
 
 #[test]
@@ -127,19 +130,21 @@ fn a_person_made_a_reader_withdraws_what_they_shared_and_no_longer_changes_it() 
 
 #[test]
 fn an_owner_takes_over_what_a_person_who_left_had_shared() {
-    let o = Orbis::new();
-    let share_id = new_id();
-    let entry = o.share(&o.bob, share_id, 1, "bob's minutes").unwrap().id;
-    o.close_account(&o.bob);
-    let replace = |share_id| {
-        o.store.transaction(at(7), |tx| tx.authorize_entry(&o.ada, entry, Right::Manage)?.replace(entry, &file(share_id, 2, "corrected")))
-    };
-    assert!(matches!(replace(new_id()), Err(Error::InvalidInput(_))));
-    assert_eq!(replace(share_id).unwrap().status, Status::Updated);
-    let meeting = o.store.transaction(at(7), |tx| tx.authorize(&o.cleo, o.project, Right::Read)?.meeting(entry)).unwrap();
-    assert_eq!((meeting.shared_by.as_str(), meeting.sharer_left), ("bob", true));
-    o.withdraw(&o.ada, entry).unwrap();
-    assert!(o.files().is_empty());
+    for o in Orbis::both() {
+        let share_id = new_id();
+        let entry = o.share(&o.bob, share_id, 1, "bob's minutes").unwrap().id;
+        o.close_account(&o.bob);
+        let replace = |share_id| {
+            o.store
+                .transaction(at(7), |tx| tx.authorize_entry(&o.ada, entry, Right::Manage)?.replace(entry, &file(share_id, 2, "corrected")))
+        };
+        assert!(matches!(replace(new_id()), Err(Error::InvalidInput(_))));
+        assert_eq!(replace(share_id).unwrap().status, Status::Updated);
+        let meeting = o.store.transaction(at(7), |tx| tx.authorize(&o.cleo, o.project, Right::Read)?.meeting(entry)).unwrap();
+        assert_eq!((meeting.shared_by.as_str(), meeting.sharer_left), ("bob", true));
+        o.withdraw(&o.ada, entry).unwrap();
+        assert!(o.files().is_empty());
+    }
 }
 
 #[test]
@@ -268,6 +273,7 @@ fn no_name_is_printed() {
         device_name: "laptop",
         administrator_by_group: None,
         project_creator: false,
+        groups: &[],
     };
     assert!(!format!("{who:?}").contains("orbis"));
 }

@@ -13,9 +13,12 @@ export interface Named {
 export interface Member extends Named {
   role: Role;
   closed: boolean;
-  granted_by: Named;
-  granted_at: string;
+  /** The role given by name, when one was: the rest comes through `through`. */
+  own_role: Role | null;
+  granted_by: Named | null;
+  granted_at: string | null;
   by_administrator: boolean;
+  through: string[];
 }
 
 export interface Project {
@@ -34,6 +37,33 @@ export interface HistoryEvent {
   person: Named | null;
   role: Role | null;
   by_administrator: boolean;
+  group: Named | null;
+  source: Source | null;
+}
+
+/** What told the server who is in a group. */
+export type Source = 'sign_in' | 'directory';
+
+/** A role given to, or gained through, a group of the directory: the history and the log say it alike. */
+export function groupSentence(event: { action: string; source: Source | null }, vars: { by: string; person: string; role: string; group: string }): string | null {
+  const learnt = event.source === 'sign_in' ? t(', appris à sa connexion') : event.source === 'directory' ? t(', appris en redemandant à l’annuaire') : '';
+  const said = { ...vars, learnt };
+  switch (event.action) {
+    case 'group_role_granted':
+      return t('{by} a donné au groupe {group} le rôle : {role}.', said);
+    case 'group_role_changed':
+      return t('{by} a changé le rôle du groupe {group} : {role}.', said);
+    case 'group_role_removed':
+      return t('{by} a retiré son rôle au groupe {group}.', said);
+    case 'role_gained_by_group':
+      return t('{person} a reçu le rôle « {role} » par le groupe {group}{learnt}.', said);
+    case 'role_changed_by_group':
+      return t('{person} a maintenant le rôle « {role} » par le groupe {group}{learnt}.', said);
+    case 'role_lost_by_group':
+      return t('{person} n’a plus le rôle « {role} » avec le groupe {group}{learnt}.', said);
+    default:
+      return null;
+  }
 }
 
 export function roleName(role: Role): string {
@@ -63,6 +93,7 @@ export function sentence(event: HistoryEvent): string {
   const person = event.person?.name ?? '';
   const role = event.role ? roleName(event.role) : '';
   const vars = { by, person, role };
+  const group = event.group ? event.group.name || event.group.id.slice(0, 8) : '';
   switch (event.action) {
     case 'project_created':
       return t('{by} a créé le projet.', vars);
@@ -81,6 +112,6 @@ export function sentence(event: HistoryEvent): string {
     case 'meeting_removed':
       return t('{by} a retiré une réunion partagée par {person}.', vars);
     default:
-      return t('Le projet a changé.');
+      return groupSentence(event, { ...vars, group }) ?? t('Le projet a changé.');
   }
 }

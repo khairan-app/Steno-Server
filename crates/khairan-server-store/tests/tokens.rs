@@ -42,6 +42,7 @@ fn the_same_issuer_and_subject_are_the_same_person() {
         device_name: "Khairan (macOS)",
         administrator_by_group: None,
         project_creator: false,
+        groups: &[],
     };
     assert_ne!(store.sign_in(at(0), &other, WEEK).unwrap().0, ada);
 }
@@ -60,6 +61,7 @@ fn oversized_identities_are_refused() {
             device_name: "Khairan (Linux)",
             administrator_by_group: None,
             project_creator: false,
+            groups: &[],
         };
         assert!(matches!(store.sign_in(at(0), &who, WEEK), Err(Error::InvalidInput(_))));
     }
@@ -136,7 +138,7 @@ fn rotation_does_not_extend_the_maximum_lifetime() {
     let (_, first) = sign_in(&store, "ada");
     let week = 7 * 24 * 3600;
     // The identity provider vouched again just before: the end is the sign-in's own.
-    let word = Word::Says { administrator_by_group: None, project_creator: false };
+    let word = Word::Says { administrator_by_group: None, project_creator: false, groups: Vec::new() };
     assert!(store.directory_answered(at(week - 2), Held::Device(first.device), word).unwrap());
     let second = rotated(store.refresh(at(week - 1), &first.refresh_token).unwrap());
     assert!(matches!(store.refresh(at(week), &second.refresh_token).unwrap(), Refresh::Refused));
@@ -156,6 +158,7 @@ fn a_device_whose_sign_in_reached_its_end_is_no_longer_listed() {
         device_name: "Khairan (Linux)",
         administrator_by_group: None,
         project_creator: false,
+        groups: &[],
     };
     let (_, new) = store.sign_in(later, &who, WEEK).unwrap();
     let ada = store.authenticate(later, &new.access_token).unwrap();
@@ -211,6 +214,7 @@ fn a_closed_account_is_said_to_every_token_that_was_issued() {
         device_name: "Khairan (Linux)",
         administrator_by_group: None,
         project_creator: false,
+        groups: &[],
     };
     assert!(matches!(store.sign_in(at(3), &who, WEEK), Err(Error::AccountClosed)));
 }

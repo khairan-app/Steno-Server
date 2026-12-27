@@ -36,6 +36,10 @@ impl Person {
 
 /// A signs in on one more computer.
 fn sign_in(store: &Store, subject: &str) -> Person {
+    sign_in_of(store, subject, &[])
+}
+
+fn sign_in_of(store: &Store, subject: &str, groups: &[String]) -> Person {
     let name = format!("{subject} Orbis");
     let who = SignIn {
         issuer: "https://login.orbis.example",
@@ -45,6 +49,7 @@ fn sign_in(store: &Store, subject: &str) -> Person {
         device_name: "Khairan (Linux)",
         administrator_by_group: None,
         project_creator: false,
+        groups,
     };
     let (_, tokens) = store.sign_in(Time::now(), &who, Duration::from_secs(3600)).unwrap();
     let actor = store.authenticate(Time::now(), &tokens.access_token).unwrap();
@@ -309,6 +314,22 @@ async fn me_is_the_contract_shape() {
                               "last_seen_at": me["devices"][0]["last_seen_at"], "current": true }] })
     );
     assert_eq!(world.call(&world.ada, "GET", "/api/v1/me").await.json()["server_role"], "member");
+}
+
+/// The chosen groups the person is in, and no other of the provider's.
+#[tokio::test]
+async fn me_gives_the_persons_chosen_groups() {
+    let world = World::new().await;
+    let admin = world.zoe.actor;
+    let group = world
+        .data
+        .run(move |store| store.transaction(Time::now(), |tx| tx.administrator(&admin)?.add_group("orbis-engineers", "Engineers")))
+        .await
+        .unwrap();
+    let groups = ["orbis-engineers".to_owned(), "orbis-unchosen".to_owned()];
+    world.data.run(move |store| Ok(sign_in_of(store, "ada", &groups))).await.unwrap();
+    let me = world.call(&world.ada, "GET", "/api/v1/me").await.json();
+    assert_eq!(me["groups"], json!([{ "id": group.to_string(), "name": "Engineers" }]));
 }
 
 #[tokio::test]

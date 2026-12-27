@@ -105,6 +105,7 @@ impl Directory {
             Ok(identity) => Word::Says {
                 administrator_by_group: self.groups_administer.then_some(identity.may_administer_server),
                 project_creator: identity.in_creator_group,
+                groups: identity.groups,
             },
             // The provider answered: it is this token that says nothing, so it is not left alone.
             Err(why) => {

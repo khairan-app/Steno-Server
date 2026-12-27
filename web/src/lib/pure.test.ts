@@ -75,7 +75,7 @@ describe('a name typed to confirm', () => {
 
 describe('the history of a project', () => {
   it('names what happens to the project and its meetings', () => {
-    const event = { at: '', by: { id: '1', name: 'Léa Martin' }, person: { id: '2', name: 'Bruno Petit' }, role: null, by_administrator: false };
+    const event = { at: '', by: { id: '1', name: 'Léa Martin' }, person: { id: '2', name: 'Bruno Petit' }, role: null, by_administrator: false, group: null, source: null };
     const said = (action: string) => sentence({ ...event, action }).replaceAll('\u00a0', ' ');
     expect(said('project_archived')).toBe('Léa Martin a archivé le projet.');
     expect(said('project_reopened')).toBe('Léa Martin a rouvert le projet.');

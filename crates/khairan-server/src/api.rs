@@ -184,7 +184,9 @@ impl IntoResponse for Refusal {
             Error::NotFound => (StatusCode::NOT_FOUND, "not_found", "not found"),
             Error::Forbidden => (StatusCode::FORBIDDEN, "forbidden", "not allowed"),
             Error::NotYours => (StatusCode::FORBIDDEN, "not_yours", "shared by someone else"),
-            Error::Conflict | Error::LastOwner => (StatusCode::CONFLICT, "conflict", "conflicts with what the server holds"),
+            Error::Conflict | Error::LastOwner | Error::ThroughGroup => {
+                (StatusCode::CONFLICT, "conflict", "conflicts with what the server holds")
+            }
             Error::Outdated => (StatusCode::CONFLICT, "outdated", "not later than the stored version"),
             Error::LimitReached => (StatusCode::CONFLICT, "limit_reached", "a limit is reached"),
             Error::Archived => (StatusCode::CONFLICT, "archived", "the project is archived"),
@@ -237,8 +239,10 @@ fn ok(body: &Value) -> Response {
 
 async fn me(State(api): State<Arc<Api>>, Extension(actor): Extension<Actor>) -> Result<Response, Refusal> {
     let everyone = api.everyone_creates_projects;
-    let (account, devices) =
-        api.data.run(move |store| store.transaction(Time::now(), |tx| Ok((tx.account(&actor)?, tx.devices(&actor)?)))).await?;
+    let (account, devices, groups) = api
+        .data
+        .run(move |store| store.transaction(Time::now(), |tx| Ok((tx.account(&actor)?, tx.devices(&actor)?, tx.my_groups(&actor)?))))
+        .await?;
     let devices: Vec<Value> = devices
         .iter()
         .map(|d| {
@@ -251,7 +255,7 @@ async fn me(State(api): State<Arc<Api>>, Extension(actor): Extension<Actor>) -> 
         "name": account.name,
         "server_role": if account.administrator { "admin" } else { "member" },
         "can_create_projects": may_create_projects(everyone, &account),
-        "groups": [],
+        "groups": groups.iter().map(|g| json!({ "id": g.id.to_string(), "name": g.name })).collect::<Vec<_>>(),
         "devices": devices,
     })))
 }

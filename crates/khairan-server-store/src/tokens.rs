@@ -15,7 +15,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
-use crate::audit::{Action, Record};
+use crate::audit::{Action, Record, Source};
 use crate::directory::{CLOCK_SLACK, DIRECTORY_WORD_LASTS, Held, stale};
 use crate::value::{Time, hex, random, unhex};
 use crate::{Error, Id, Interface, Store, Tx, cleaned};
@@ -127,6 +127,8 @@ pub struct SignIn<'a> {
     /// Whether the person is in a group of those that may create projects. `false` when the
     /// company names none.
     pub project_creator: bool,
+    /// Every group the provider says the person is in. Only those an administrator chose are kept.
+    pub groups: &'a [String],
 }
 
 /// Names stay out: what is printed may end up in a log.
@@ -422,6 +424,7 @@ impl Tx<'_> {
         if let Some(member) = who.administrator_by_group {
             self.follow_admin_group(person, member, interface)?;
         }
+        self.follow_groups(person, who.groups, interface, Source::SignIn)?;
         Ok(person)
     }
 

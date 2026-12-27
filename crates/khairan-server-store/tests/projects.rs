@@ -37,24 +37,25 @@ fn count(o: &Orbis, table: &str) -> i64 {
 
 #[test]
 fn an_owner_removes_what_another_shared_and_the_log_says_whose_it_was() {
-    let o = Orbis::new();
-    let share_id = new_id();
-    let entry = o.share(&o.bob, share_id, 1, "bob's minutes").unwrap().id;
-    o.withdraw(&o.ada, entry).unwrap();
-    assert!(o.files().is_empty());
-    assert_audited(
-        &o.store,
-        &[
-            ("action", "meeting_removed"),
-            ("actor", &o.ada.person.to_string()),
-            ("project", &o.project.to_string()),
-            ("entry", &entry.to_string()),
-            ("share_id", &share_id.to_string()),
-            ("person", &o.bob.person.to_string()),
-        ],
-    );
-    // Who shared it still has their meeting, and may share it again.
-    assert_eq!(o.share(&o.bob, share_id, 1, "bob's minutes").unwrap().status, Status::Created);
+    for o in Orbis::both() {
+        let share_id = new_id();
+        let entry = o.share(&o.bob, share_id, 1, "bob's minutes").unwrap().id;
+        o.withdraw(&o.ada, entry).unwrap();
+        assert!(o.files().is_empty());
+        assert_audited(
+            &o.store,
+            &[
+                ("action", "meeting_removed"),
+                ("actor", &o.ada.person.to_string()),
+                ("project", &o.project.to_string()),
+                ("entry", &entry.to_string()),
+                ("share_id", &share_id.to_string()),
+                ("person", &o.bob.person.to_string()),
+            ],
+        );
+        // Who shared it still has their meeting, and may share it again.
+        assert_eq!(o.share(&o.bob, share_id, 1, "bob's minutes").unwrap().status, Status::Created);
+    }
 }
 
 #[test]
@@ -68,86 +69,93 @@ fn an_owner_who_withdraws_their_own_entry_withdraws_it() {
 
 #[test]
 fn an_owner_does_not_change_what_another_shared() {
-    let o = Orbis::new();
-    let share_id = new_id();
-    let entry = o.share(&o.bob, share_id, 1, "bob's minutes").unwrap().id;
-    let replaced =
-        o.store.transaction(at(3), |tx| tx.authorize_entry(&o.ada, entry, Right::Manage)?.replace(entry, &file(share_id, 2, "ada's")));
-    assert!(matches!(replaced, Err(Error::NotYours)));
-    assert_eq!(o.read(&o.cleo, entry).unwrap(), b"bob's minutes");
+    for o in Orbis::both() {
+        let share_id = new_id();
+        let entry = o.share(&o.bob, share_id, 1, "bob's minutes").unwrap().id;
+        let replaced =
+            o.store.transaction(at(3), |tx| tx.authorize_entry(&o.ada, entry, Right::Manage)?.replace(entry, &file(share_id, 2, "ada's")));
+        assert!(matches!(replaced, Err(Error::NotYours)));
+        assert_eq!(o.read(&o.cleo, entry).unwrap(), b"bob's minutes");
+    }
 }
 
 #[test]
 fn only_an_owner_removes_what_another_shared() {
-    let o = Orbis::new();
-    let entry = o.share(&o.ada, new_id(), 1, "ada's minutes").unwrap().id;
-    assert!(matches!(o.withdraw(&o.bob, entry), Err(Error::NotYours)));
-    assert!(matches!(o.withdraw(&o.cleo, entry), Err(Error::NotYours)));
-    assert!(matches!(o.withdraw(&o.zoe, entry), Err(Error::NotFound)));
-    assert!(matches!(o.withdraw(&o.dan, entry), Err(Error::NotFound)));
-    // An administrator who reads the project is a reader like another.
-    give(&o, &o.zoe, Role::Reader);
-    assert!(matches!(o.withdraw(&o.zoe, entry), Err(Error::NotYours)));
-    assert_eq!(o.files().len(), 1);
+    for o in Orbis::both() {
+        let entry = o.share(&o.ada, new_id(), 1, "ada's minutes").unwrap().id;
+        assert!(matches!(o.withdraw(&o.bob, entry), Err(Error::NotYours)));
+        assert!(matches!(o.withdraw(&o.cleo, entry), Err(Error::NotYours)));
+        assert!(matches!(o.withdraw(&o.zoe, entry), Err(Error::NotFound)));
+        assert!(matches!(o.withdraw(&o.dan, entry), Err(Error::NotFound)));
+        // An administrator who reads the project is a reader like another.
+        give(&o, &o.zoe, Role::Reader);
+        assert!(matches!(o.withdraw(&o.zoe, entry), Err(Error::NotYours)));
+        assert_eq!(o.files().len(), 1);
+    }
 }
 
 #[test]
 fn an_archived_project_takes_nothing_new() {
-    let o = Orbis::new();
-    let (share_id, gone) = (new_id(), new_id());
-    let entry = o.share(&o.bob, share_id, 1, "minutes").unwrap().id;
-    let left = o.share(&o.bob, gone, 1, "left behind").unwrap().id;
-    archive(&o, &o.ada).unwrap();
-    assert_audited(&o.store, &[("action", "project_archived"), ("actor", &o.ada.person.to_string())]);
+    for o in Orbis::both() {
+        let (share_id, gone) = (new_id(), new_id());
+        let entry = o.share(&o.bob, share_id, 1, "minutes").unwrap().id;
+        let left = o.share(&o.bob, gone, 1, "left behind").unwrap().id;
+        archive(&o, &o.ada).unwrap();
+        assert_audited(&o.store, &[("action", "project_archived"), ("actor", &o.ada.person.to_string())]);
 
-    let files = o.files();
-    // A new meeting, a later version, and the very same one.
-    for refused in [o.share(&o.bob, new_id(), 1, "new"), o.share(&o.bob, share_id, 2, "later"), o.share(&o.bob, share_id, 1, "minutes")] {
-        assert!(matches!(refused, Err(Error::Archived)), "{refused:?}");
+        let files = o.files();
+        // A new meeting, a later version, and the very same one.
+        for refused in [o.share(&o.bob, new_id(), 1, "new"), o.share(&o.bob, share_id, 2, "later"), o.share(&o.bob, share_id, 1, "minutes")]
+        {
+            assert!(matches!(refused, Err(Error::Archived)), "{refused:?}");
+        }
+        let replace = o
+            .store
+            .transaction(at(5), |tx| tx.authorize_entry(&o.bob, entry, Right::Contribute)?.replace(entry, &file(share_id, 2, "later")));
+        assert!(matches!(replace, Err(Error::Archived)));
+        assert_eq!(o.files(), files);
+
+        // Read, subscribed to and synced as before; withdrawn, removed, and the members managed.
+        assert_eq!(o.read(&o.cleo, entry).unwrap(), b"minutes");
+        let listed = o
+            .store
+            .transaction(at(5), |tx| {
+                tx.authorize(&o.cleo, o.project, Right::Read)?.subscribe()?;
+                let proofs = tx.subscribed_projects(&o.cleo)?;
+                Ok((proofs[0].info()?.archived, proofs[0].meetings()?.len()))
+            })
+            .unwrap();
+        assert_eq!(listed, (true, 2));
+        o.withdraw(&o.bob, entry).unwrap();
+        o.withdraw(&o.ada, left).unwrap();
+        give(&o, &o.dan, Role::Contributor);
+        o.store.transaction(at(5), |tx| tx.authorize(&o.ada, o.project, Right::Manage)?.remove(o.dan.person)).unwrap();
+
+        reopen(&o, &o.ada).unwrap();
+        assert_audited(&o.store, &[("action", "project_reopened")]);
+        assert_eq!(o.share(&o.bob, new_id(), 1, "new").unwrap().status, Status::Created);
     }
-    let replace =
-        o.store.transaction(at(5), |tx| tx.authorize_entry(&o.bob, entry, Right::Contribute)?.replace(entry, &file(share_id, 2, "later")));
-    assert!(matches!(replace, Err(Error::Archived)));
-    assert_eq!(o.files(), files);
-
-    // Read, subscribed to and synced as before; withdrawn, removed, and the members managed.
-    assert_eq!(o.read(&o.cleo, entry).unwrap(), b"minutes");
-    let listed = o
-        .store
-        .transaction(at(5), |tx| {
-            tx.authorize(&o.cleo, o.project, Right::Read)?.subscribe()?;
-            let proofs = tx.subscribed_projects(&o.cleo)?;
-            Ok((proofs[0].info()?.archived, proofs[0].meetings()?.len()))
-        })
-        .unwrap();
-    assert_eq!(listed, (true, 2));
-    o.withdraw(&o.bob, entry).unwrap();
-    o.withdraw(&o.ada, left).unwrap();
-    give(&o, &o.dan, Role::Contributor);
-    o.store.transaction(at(5), |tx| tx.authorize(&o.ada, o.project, Right::Manage)?.remove(o.dan.person)).unwrap();
-
-    reopen(&o, &o.ada).unwrap();
-    assert_audited(&o.store, &[("action", "project_reopened")]);
-    assert_eq!(o.share(&o.bob, new_id(), 1, "new").unwrap().status, Status::Created);
 }
 
 #[test]
 fn a_role_is_said_before_that_a_project_is_archived() {
-    let o = Orbis::new();
-    archive(&o, &o.ada).unwrap();
-    assert!(matches!(o.share(&o.cleo, new_id(), 1, "minutes"), Err(Error::Forbidden)));
-    assert!(matches!(o.share(&o.dan, new_id(), 1, "minutes"), Err(Error::NotFound)));
+    for o in Orbis::both() {
+        archive(&o, &o.ada).unwrap();
+        assert!(matches!(o.share(&o.cleo, new_id(), 1, "minutes"), Err(Error::Forbidden)));
+        assert!(matches!(o.share(&o.dan, new_id(), 1, "minutes"), Err(Error::NotFound)));
+    }
 }
 
 #[test]
 fn only_an_owner_archives_reopens_and_deletes() {
-    let o = Orbis::new();
-    for refused in [archive(&o, &o.bob), archive(&o, &o.cleo), delete(&o, &o.bob), delete(&o, &o.cleo)] {
-        assert!(matches!(refused, Err(Error::Forbidden)), "{refused:?}");
+    for o in Orbis::both() {
+        for refused in [archive(&o, &o.bob), archive(&o, &o.cleo), delete(&o, &o.bob), delete(&o, &o.cleo)] {
+            assert!(matches!(refused, Err(Error::Forbidden)), "{refused:?}");
+        }
+        assert!(matches!(archive(&o, &o.zoe), Err(Error::NotFound)));
+        assert!(matches!(delete(&o, &o.zoe), Err(Error::NotFound)));
+        assert_eq!(count(&o, "project"), 1);
     }
-    assert!(matches!(archive(&o, &o.zoe), Err(Error::NotFound)));
-    assert!(matches!(delete(&o, &o.zoe), Err(Error::NotFound)));
-    assert_eq!(count(&o, "project"), 1);
 }
 
 #[test]

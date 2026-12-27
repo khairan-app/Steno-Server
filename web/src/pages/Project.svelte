@@ -117,6 +117,7 @@
   }
 
   function granted(member: Member): string {
+    if (!member.granted_by || !member.granted_at) return t('Rôle reçu d’un groupe de l’annuaire');
     const vars = { by: member.granted_by.name, date: day(member.granted_at) };
     if (member.granted_by.id === member.id) {
       return member.by_administrator ? t('A rejoint comme administrateur le {date}', vars) : t('Membre depuis le {date}', vars);

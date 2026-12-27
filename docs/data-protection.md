@@ -22,6 +22,7 @@ host, or with a backup, can read all of it**, meetings included: encrypting the 
 | Devices and browser sign-ins | Per computer: « Khairan (macOS) » or « Khairan (Linux) », never the computer's name, when it first and last connected, when it was signed out. Per browser: when it signed in and was last used. For both, when the identity provider was last asked about the person and last answered. Only hashes of the keys that open them | The person, in « Mon compte ». Administrators can sign somebody's devices out, without a list of them | A browser's sign-in ends after 2 hours unused and 12 hours at most, and is removed at a later sign-in. A computer's record is kept as long as its person | Signing out, or closing the account. A computer's record stays |
 | The identity provider's refresh tokens | One for each computer and each browser signed in, when the provider gives one, encrypted with the key `directory.key` kept beside the database | Nobody through the server, which only sends it back to the provider. Whoever has the host has the key too | As long as its sign-in | Deleted with the device or the session. In no backup |
 | Projects and roles | A project's name, who created it and when; who has which role, given by whom and when; who subscribed to it | Its members; administrators | Until removed | Removing the person from the project; deleting the project |
+| Groups of the directory | Only those an administrator chose: the value the provider sends and a name; who of those who signed in is in each; their roles on projects. **Nothing of a person's other groups** | Administrators see the groups; a project's owners and members see a group that has a role there, and who of it is known | A membership until the provider says otherwise at a sign-in or when asked again | Leaving the group at the provider; an administrator taking the group off the list |
 | Shared meetings | The file the app sent: summary, decisions, actions, and the transcript only when its sender ticked it. So the names and words of the people in the meeting, **members or not, of Orbis or not**. Beside it: who shared it, into which project, when the meeting started and ended | The members of the project. **An administrator who is not a member does not** | Until removed: nothing deletes one by itself | The person who shared it, or an owner of the project, removes it in the app; or the project is deleted |
 | Audit log | See [below](#the-audit-log) | Administrators; a project's owners for their project | One year unless Orbis sets otherwise | With age only |
 | The server's own log lines | Route names, counts, durations, statuses; the id of a person or of a computer when they go past a limit (one line a window). No name, address of a person, title or token. A visitor's IP address is held in memory to limit sign-in attempts and is not written | Whoever reads the host's logs | As the host keeps them: the server keeps no file | By the host's log rotation |
@@ -45,6 +46,7 @@ Orbis's, not the server's.
 
 It holds who did what and when: sign-ins and sign-outs, devices signed out, sign-ins ended because
 the identity provider no longer vouched for the person (`sign_in_ended`), projects and roles,
+groups chosen, renamed or removed, roles given to a group and gained or lost through one,
 meetings shared, updated or removed, **each meeting received by somebody's app**, accounts closed
 and reopened, the administrator role given or taken, restores, downloads of the log, and an
 administrator's request for everything one person did. It holds ids only: the names are looked up
@@ -85,7 +87,7 @@ project reading it.
 | What can be done | How |
 |---|---|
 | Stop all access | Close the account, on the « Personnes » page. It also ends their sign-ins |
-| Take them out of a project | The project's page |
+| Take them out of a project | The project's page; a role that comes from a group ends at the identity provider, or with the group's role |
 | Remove a meeting they shared, or that names them | The person who shared it or an owner of its project, from the app. **No page does it, and an administrator cannot remove one meeting** |
 | Remove a whole project | An owner; an administrator only once no owner is left |
 | Correct a name or address | At the identity provider: the server takes it at the next sign-in |

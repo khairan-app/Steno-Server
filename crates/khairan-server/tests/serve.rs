@@ -167,6 +167,7 @@ fn sign_in(store: &Store, subject: &str) -> khairan_server_store::Id {
         device_name: "Khairan (Linux)",
         administrator_by_group: None,
         project_creator: false,
+        groups: &[],
     };
     store.sign_in(khairan_server_store::Time::now(), &who, Duration::from_secs(60)).unwrap().0
 }

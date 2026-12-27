@@ -11,7 +11,10 @@ fn every_member_sees_who_is_in_the_project_and_who_let_them_in() {
     let o = Orbis::new();
     for who in [o.ada, o.bob, o.cleo] {
         let members = o.store.transaction(at(2), |tx| tx.authorize(&who, o.project, Right::Read)?.members()).unwrap();
-        let listed: Vec<_> = members.iter().map(|m| (m.name.as_str(), m.role, m.granted_by.name.as_str(), m.by_administrator)).collect();
+        let listed: Vec<_> = members
+            .iter()
+            .map(|m| (m.name.as_str(), m.role, m.own.as_ref().unwrap().granted_by.name.as_str(), m.by_administrator))
+            .collect();
         assert_eq!(
             listed,
             [("ada", Role::Owner, "ada", false), ("bob", Role::Contributor, "ada", false), ("cleo", Role::Reader, "ada", false)]
@@ -30,7 +33,7 @@ fn an_administrator_who_joined_shows_as_such_for_as_long_as_they_are_in() {
     o.store.transaction(at(3), |tx| tx.authorize(&o.zoe, o.project, Right::Manage)?.grant(zoe, Role::Reader)).unwrap();
     let member = members().into_iter().find(|m| m.id == zoe).unwrap();
     assert!(member.by_administrator);
-    assert_eq!((member.role, member.granted_by.id), (Role::Reader, zoe));
+    assert_eq!((member.role, member.own.as_ref().unwrap().granted_by.id), (Role::Reader, zoe));
 }
 
 #[test]
@@ -111,6 +114,7 @@ fn a_search_finds_open_accounts_by_name_or_the_start_of_an_address_twenty_at_mos
             device_name: "Khairan (Linux)",
             administrator_by_group: None,
             project_creator: false,
+            groups: &[],
         };
         store.sign_in(at(0), &who, WEEK).unwrap().0
     };

@@ -22,6 +22,16 @@ pub enum Role {
 }
 
 impl Role {
+    /// From the rank the view `project_role` gives.
+    pub(crate) fn ranked(rank: i64) -> Result<Self, Error> {
+        match rank {
+            1 => Ok(Self::Reader),
+            2 => Ok(Self::Contributor),
+            3 => Ok(Self::Owner),
+            _ => Err(Error::Corrupt("role")),
+        }
+    }
+
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Reader => "reader",
@@ -39,6 +49,8 @@ impl Role {
         }
     }
 }
+
+const EFFECTIVE: &str = "SELECT max(rank) FROM project_role WHERE project_id = ?1 AND person_id = ?2";
 
 /// What is asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,7 +112,15 @@ impl<'t> Tx<'t> {
         if known { Ok(()) } else { Err(Error::Unauthorized) }
     }
 
-    fn role(&self, person: Id, project: Id) -> Result<Option<Role>, Error> {
+    /// The person's role there: the highest of their own and of their groups'.
+    pub(crate) fn role(&self, person: Id, project: Id) -> Result<Option<Role>, Error> {
+        // No row gives the highest of nothing, which is null.
+        let rank: Option<i64> = self.db.query_row(EFFECTIVE, [project, person], |r| r.get(0))?;
+        rank.map(Role::ranked).transpose()
+    }
+
+    /// The role given to the person themself, groups aside: what is changed or removed by name.
+    fn own_role(&self, person: Id, project: Id) -> Result<Option<Role>, Error> {
         let name: Option<String> = self
             .db
             .query_row("SELECT role FROM project_grant WHERE project_id = ?1 AND person_id = ?2", [project, person], |r| r.get(0))
@@ -128,14 +148,14 @@ impl<'t> Tx<'t> {
 
     /// The projects the person is a member of, at most the 500 the app accepts.
     pub fn member_projects(&'t self, actor: &Actor) -> Result<Vec<Proof<'t>>, Error> {
-        self.projects(actor, "SELECT project_id FROM project_grant WHERE person_id = ?1 ORDER BY project_id LIMIT 500")
+        self.projects(actor, "SELECT DISTINCT project_id FROM project_role WHERE person_id = ?1 ORDER BY project_id LIMIT 500")
     }
 
     /// The projects the person subscribed to and may read now: what the sync lists.
     pub fn subscribed_projects(&'t self, actor: &Actor) -> Result<Vec<Proof<'t>>, Error> {
         self.projects(
             actor,
-            "SELECT s.project_id FROM subscription s JOIN project_grant g USING (person_id, project_id)
+            "SELECT DISTINCT s.project_id FROM subscription s JOIN project_role r USING (person_id, project_id)
              WHERE s.person_id = ?1 ORDER BY s.project_id",
         )
     }
@@ -169,16 +189,37 @@ impl<'t> Tx<'t> {
         Ok(())
     }
 
-    /// Whether this person is the only owner whose account is open.
-    fn is_last_owner(&self, project: Id, person: Id) -> Result<bool, Error> {
-        let (theirs, others): (i64, i64) = self.db.query_row(
-            "SELECT count(*) FILTER (WHERE g.person_id = ?2), count(*) FILTER (WHERE g.person_id <> ?2)
-             FROM project_grant g JOIN person p ON p.id = g.person_id
-             WHERE g.project_id = ?1 AND g.role = 'owner' AND p.closed_at IS NULL",
-            [project, person],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+    /// Whether somebody with an open account owns the project, through a group or not.
+    pub(crate) fn has_owner(&self, project: Id) -> Result<bool, Error> {
+        let sql = "SELECT EXISTS (SELECT 1 FROM project_role r JOIN person p ON p.id = r.person_id
+                                  WHERE r.project_id = ?1 AND r.rank = 3 AND p.closed_at IS NULL)";
+        Ok(self.db.query_row(sql, [project], |r| r.get(0))?)
+    }
+
+    /// Refuses, once `change` is made, a project that lost its last owner with an open account.
+    /// The refusal undoes the whole transaction.
+    pub(crate) fn keeping_an_owner(
+        &self,
+        project: Id,
+        may_be_ownerless: bool,
+        change: impl FnOnce() -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let owned = self.has_owner(project)?;
+        change()?;
+        if owned && !may_be_ownerless && !self.has_owner(project)? {
+            return Err(Error::LastOwner);
+        }
+        Ok(())
+    }
+
+    /// A subscription ends with the person's last role.
+    pub(crate) fn drop_stale_subscriptions(&self, project: Id) -> Result<(), Error> {
+        self.db.execute(
+            "DELETE FROM subscription WHERE project_id = ?1
+             AND person_id NOT IN (SELECT person_id FROM project_role WHERE project_id = ?1)",
+            [project],
         )?;
-        Ok(theirs == 1 && others == 0)
+        Ok(())
     }
 
     /// Gives or changes a role (`Some`), or removes it (`None`). Every refusal comes before the
@@ -194,7 +235,11 @@ impl<'t> Tx<'t> {
     ) -> Result<(), Error> {
         let open: bool =
             self.db.query_row("SELECT EXISTS (SELECT 1 FROM person WHERE id = ?1 AND closed_at IS NULL)", [person], |r| r.get(0))?;
-        let before = self.role(person, project)?;
+        let before = self.own_role(person, project)?;
+        // Removing what only a group gives would change nothing: said, rather than done for nothing.
+        if role.is_none() && before.is_none() && self.role(person, project)?.is_some() {
+            return Err(Error::ThroughGroup);
+        }
         // A closed account is given nothing; it can still be removed.
         if role.is_some() && !open || role.is_none() && before.is_none() {
             return Err(Error::NotFound);
@@ -202,23 +247,22 @@ impl<'t> Tx<'t> {
         if role == before {
             return Ok(());
         }
-        if !may_be_ownerless && role != Some(Role::Owner) && self.is_last_owner(project, person)? {
-            return Err(Error::LastOwner);
-        }
         let action = match (before, role) {
             (None, _) => Action::RoleGranted,
             (Some(_), Some(_)) => Action::RoleChanged,
             (Some(_), None) => Action::RoleRemoved,
         };
         self.change(|| {
-            match role {
-                Some(role) => self.write_grant(project, person, role, by, event.as_administrator)?,
-                None => {
-                    // The subscription goes with the membership.
-                    self.db.execute("DELETE FROM subscription WHERE project_id = ?1 AND person_id = ?2", [project, person])?;
-                    self.db.execute("DELETE FROM project_grant WHERE project_id = ?1 AND person_id = ?2", [project, person])?;
+            self.keeping_an_owner(project, may_be_ownerless, || {
+                match role {
+                    Some(role) => self.write_grant(project, person, role, by, event.as_administrator)?,
+                    None => {
+                        self.db.execute("DELETE FROM project_grant WHERE project_id = ?1 AND person_id = ?2", [project, person])?;
+                        self.drop_stale_subscriptions(project)?;
+                    }
                 }
-            }
+                Ok(())
+            })?;
             self.record(&Record { action, project: Some(project), person: Some(person), role: role.or(before), ..event })
         })
     }
@@ -368,5 +412,27 @@ impl Administration<'_> {
             }
             Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rusqlite::{Connection, params};
+
+    use super::*;
+
+    /// Asked at every request: it goes to the person's own rows, through an index each time, and
+    /// never walks a table.
+    #[test]
+    fn the_role_of_a_person_is_found_without_reading_everybody() {
+        let mut db = Connection::open_in_memory().unwrap();
+        crate::db::migrate(&mut db).unwrap();
+        let mut statement = db.prepare(&format!("EXPLAIN QUERY PLAN {EFFECTIVE}")).unwrap();
+        let plan: Vec<String> = statement.query_map(params![1, 2], |r| r.get(3)).unwrap().collect::<Result<_, _>>().unwrap();
+        for table in ["project_grant", "g", "m", "project_role"] {
+            assert!(!plan.iter().any(|step| step == &format!("SCAN {table}")), "{plan:?}");
+        }
+        assert!(plan.iter().filter(|step| step.starts_with("SEARCH")).count() >= 3, "{plan:?}");
+        assert!(!plan.iter().any(|step| step.contains("TEMP B-TREE")), "{plan:?}");
     }
 }

@@ -39,6 +39,7 @@ impl Server {
             device_name: "Khairan",
             administrator_by_group: None,
             project_creator: false,
+            groups: &[],
         };
         let (_, tokens) = store.sign_in(Time::now(), &who, Duration::from_secs(3600)).unwrap();
         let ada = store.authenticate(Time::now(), &tokens.access_token).unwrap();

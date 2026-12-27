@@ -98,6 +98,43 @@ CREATE TABLE project_grant (
 ) STRICT;
 CREATE INDEX project_grant_person ON project_grant (person_id);
 
+-- The groups of the directory that an administrator chose: the only ones the server knows. `value`
+-- is what the provider sends, compared as it is.
+CREATE TABLE directory_group (
+    id TEXT PRIMARY KEY,
+    value TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL
+) STRICT;
+
+-- Who the provider last said is in one of them.
+CREATE TABLE group_member (
+    person_id TEXT NOT NULL REFERENCES person (id),
+    group_id TEXT NOT NULL REFERENCES directory_group (id),
+    PRIMARY KEY (person_id, group_id)
+) STRICT;
+CREATE INDEX group_member_group ON group_member (group_id);
+
+CREATE TABLE group_grant (
+    project_id TEXT NOT NULL REFERENCES project (id),
+    group_id TEXT NOT NULL REFERENCES directory_group (id),
+    role TEXT NOT NULL CHECK (role IN ('reader', 'contributor', 'owner')),
+    granted_by TEXT NOT NULL REFERENCES person (id),
+    granted_at INTEGER NOT NULL,
+    by_administrator INTEGER NOT NULL CHECK (by_administrator IN (0, 1)),
+    PRIMARY KEY (project_id, group_id)
+) STRICT;
+CREATE INDEX group_grant_group ON group_grant (group_id);
+
+-- Every role a person has in a project, their own and their groups', several rows when they have
+-- several: the highest is theirs. Whatever asks who is in a project reads this, never one of the two
+-- tables alone. It groups nothing, so that a query's filter reaches the tables' indexes.
+CREATE VIEW project_role AS
+SELECT project_id, person_id, CASE role WHEN 'owner' THEN 3 WHEN 'contributor' THEN 2 ELSE 1 END AS rank
+FROM project_grant
+UNION ALL
+SELECT g.project_id, m.person_id, CASE g.role WHEN 'owner' THEN 3 WHEN 'contributor' THEN 2 ELSE 1 END
+FROM group_grant g JOIN group_member m ON m.group_id = g.group_id;
+
 -- `id` is the contract's entry. No title: it is only needed by the search index, which comes later.
 CREATE TABLE shared_meeting (
     id TEXT PRIMARY KEY,
@@ -139,6 +176,8 @@ CREATE TABLE audit_event (
     deleted_up_to INTEGER,
     backup_at INTEGER,
     session TEXT,
+    group_id TEXT,
+    source TEXT,
     prev BLOB NOT NULL,
     hash BLOB NOT NULL
 ) STRICT;

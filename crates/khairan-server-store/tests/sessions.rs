@@ -17,6 +17,7 @@ fn who(subject: &'static str) -> SignIn<'static> {
         device_name: "",
         administrator_by_group: None,
         project_creator: false,
+        groups: &[],
     }
 }
 

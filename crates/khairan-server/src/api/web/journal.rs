@@ -66,6 +66,8 @@ fn event(e: &LogEvent, administrator: bool) -> Value {
         "by": e.by.as_ref().map(named),
         "person": e.person.as_ref().map(named),
         "role": e.role,
+        "group": e.group.as_ref().map(named),
+        "source": e.source,
         "project": e.project.as_ref().map(named),
         "meeting": e.meeting.as_ref().map(|m| json!({ "id": m.id.to_string(), "shared_by": m.shared_by.as_ref().map(named) })),
         "deleted_up_to": e.deleted_up_to,

@@ -13,8 +13,8 @@ use axum::extract::{Extension, Path, RawQuery, Request, State};
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{AppendHeaders, IntoResponse, Redirect, Response};
-use axum::routing::{delete, get, post, put};
-use khairan_server_store::{Actor, Administration, Error, History, Id, Member, Named, Project, Proof, Right, Role, Time, Tx};
+use axum::routing::{delete, get, patch, post, put};
+use khairan_server_store::{Actor, Administration, Error, GroupRole, History, Id, Member, Named, Project, Proof, Right, Role, Time, Tx};
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 
@@ -110,6 +110,8 @@ pub(super) fn routes(web: Arc<Web>) -> Router {
         .route("/web/api/projects/{id}/archive", post(archive))
         .route("/web/api/projects/{id}/reopen", post(reopen))
         .route("/web/api/projects/{id}/members/{person}", put(give_role).delete(remove_member))
+        .route("/web/api/projects/{id}/groups", get(project_groups))
+        .route("/web/api/projects/{id}/groups/{group}", put(give_group_role).delete(remove_group_role))
         .route("/web/api/projects/{id}/history", get(history))
         .route("/web/api/projects/{id}/log", get(journal::project_log))
         .route("/web/api/admin/log", get(journal::log))
@@ -118,6 +120,8 @@ pub(super) fn routes(web: Arc<Web>) -> Router {
         .route(EXPORT, post(journal::export))
         .route("/web/api/people", get(people))
         .route("/web/api/admin/server", get(server))
+        .route("/web/api/admin/groups", get(groups).post(add_group))
+        .route("/web/api/admin/groups/{id}", patch(rename_group).delete(remove_group))
         .route("/web/api/admin/people", get(all_people))
         .route("/web/api/admin/projects", get(all_projects))
         .route("/web/api/admin/projects/{id}", delete(delete_unowned_project))
@@ -288,6 +292,7 @@ impl IntoResponse for Denied {
     fn into_response(self) -> Response {
         match self.0 {
             Error::Unauthorized | Error::AccountClosed => http::refusal(StatusCode::UNAUTHORIZED, "unauthorized", "sign in first"),
+            Error::ThroughGroup => http::refusal(StatusCode::CONFLICT, "through_group", "this role comes from a group"),
             Error::LastOwner => http::refusal(StatusCode::CONFLICT, "last_owner", "the project would be left without an owner"),
             other => Refusal(other).into_response(),
         }
@@ -430,24 +435,32 @@ fn named(person: &Named) -> Value {
 }
 
 fn member(m: &Member) -> Value {
-    json!({ "id": m.id.to_string(), "name": m.name, "role": role(m.role), "closed": m.closed, "granted_by": named(&m.granted_by),
-            "granted_at": m.granted_at.rfc3339(), "by_administrator": m.by_administrator })
+    let own = m.own.as_ref();
+    json!({ "id": m.id.to_string(), "name": m.name, "role": role(m.role), "closed": m.closed,
+            "own_role": own.map(|own| role(own.role)), "granted_by": own.map(|own| named(&own.granted_by)),
+            "granted_at": own.map(|own| own.granted_at.rfc3339()), "by_administrator": m.by_administrator,
+            "through": m.through.iter().map(ToString::to_string).collect::<Vec<_>>() })
+}
+
+fn group_role(g: &GroupRole) -> Value {
+    json!({ "id": g.id.to_string(), "name": g.name, "role": role(g.role), "granted_by": named(&g.granted_by),
+            "granted_at": g.granted_at.rfc3339(), "by_administrator": g.by_administrator })
 }
 
 async fn project(State(web): State<Arc<Web>>, Extension(actor): Extension<Actor>, Path(project): Path<String>) -> Answer {
     let project = path_id(&project)?;
-    let (name, mine, archived, may_manage, members) = web
+    let (name, mine, archived, may_manage, members, groups) = web
         .run(move |tx| match tx.authorize(&actor, project, Right::Read) {
             Ok(proof) => {
                 let info = proof.info()?;
                 let may_manage = info.role == Role::Owner || administers(tx, &actor)?;
-                Ok((info.name, Some(info.role), info.archived, may_manage, proof.members()?))
+                Ok((info.name, Some(info.role), info.archived, may_manage, proof.members()?, proof.groups()?))
             }
             // Not a member: the name and the members are the administrator's to see, no more.
             Err(Error::NotFound) if administers(tx, &actor)? => {
                 let administration = tx.administrator(&actor)?;
                 let (name, archived) = administration.project_summary(project)?;
-                Ok((name, None, archived, true, administration.members(project)?))
+                Ok((name, None, archived, true, administration.members(project)?, administration.group_roles(project)?))
             }
             Err(why) => Err(why),
         })
@@ -459,6 +472,7 @@ async fn project(State(web): State<Arc<Web>>, Extension(actor): Extension<Actor>
         "archived": archived,
         "may_manage": may_manage,
         "members": members.iter().map(member).collect::<Vec<_>>(),
+        "groups": groups.iter().map(group_role).collect::<Vec<_>>(),
     })))
 }
 
@@ -533,6 +547,94 @@ fn without_owner(raw: Option<String>) -> Result<bool, Denied> {
     }
 }
 
+fn role_asked(body: &Bytes) -> Result<Role, Denied> {
+    match field(body, "role")?.as_str() {
+        "reader" => Ok(Role::Reader),
+        "contributor" => Ok(Role::Contributor),
+        "owner" => Ok(Role::Owner),
+        _ => Err(unreadable("role")),
+    }
+}
+
+/// The groups that can be given a role in this project.
+async fn project_groups(State(web): State<Arc<Web>>, Extension(actor): Extension<Actor>, Path(project): Path<String>) -> Answer {
+    let project = path_id(&project)?;
+    let chosen: Vec<Named> = web
+        .run(move |tx| match manager(tx, &actor, project, false)? {
+            Manager::Owner(proof) => proof.chosen_groups(),
+            Manager::Administrator(administration) => {
+                administration.project_summary(project)?;
+                Ok(administration.groups()?.into_iter().map(|g| Named { id: g.id, name: g.name }).collect())
+            }
+        })
+        .await?;
+    Ok(ok(&json!({ "groups": chosen.iter().map(named).collect::<Vec<_>>() })))
+}
+
+async fn give_group_role(
+    State(web): State<Arc<Web>>,
+    Extension(actor): Extension<Actor>,
+    Path((project, group)): Path<(String, String)>,
+    RawQuery(raw): RawQuery,
+    body: Bytes,
+) -> Answer {
+    let (project, group, without) = (path_id(&project)?, path_id(&group)?, without_owner(raw)?);
+    let given = role_asked(&body)?;
+    web.run(move |tx| match manager(tx, &actor, project, without)? {
+        Manager::Owner(proof) => proof.grant_group(group, given),
+        Manager::Administrator(administration) => administration.grant_group(project, group, given, without),
+    })
+    .await?;
+    Ok(done())
+}
+
+async fn remove_group_role(
+    State(web): State<Arc<Web>>,
+    Extension(actor): Extension<Actor>,
+    Path((project, group)): Path<(String, String)>,
+    RawQuery(raw): RawQuery,
+) -> Answer {
+    let (project, group, without) = (path_id(&project)?, path_id(&group)?, without_owner(raw)?);
+    web.run(move |tx| match manager(tx, &actor, project, without)? {
+        Manager::Owner(proof) => proof.remove_group_role(group),
+        Manager::Administrator(administration) => administration.remove_group_role(project, group, without),
+    })
+    .await?;
+    Ok(done())
+}
+
+async fn groups(State(web): State<Arc<Web>>, Extension(actor): Extension<Actor>) -> Answer {
+    let groups = web.run(move |tx| tx.administrator(&actor)?.groups()).await?;
+    let groups: Vec<Value> = groups
+        .iter()
+        .map(|g| json!({ "id": g.id.to_string(), "value": g.value, "name": g.name, "known": g.known, "projects": g.projects }))
+        .collect();
+    Ok(ok(&json!({ "groups": groups })))
+}
+
+async fn add_group(State(web): State<Arc<Web>>, Extension(actor): Extension<Actor>, body: Bytes) -> Answer {
+    let (value, name) = (field(&body, "value")?, field(&body, "name")?);
+    let group = web.run(move |tx| tx.administrator(&actor)?.add_group(&value, &name)).await?;
+    Ok((StatusCode::CREATED, ok(&json!({ "id": group.to_string() }))).into_response())
+}
+
+async fn rename_group(State(web): State<Arc<Web>>, Extension(actor): Extension<Actor>, Path(group): Path<String>, body: Bytes) -> Answer {
+    let (group, name) = (path_id(&group)?, field(&body, "name")?);
+    web.run(move |tx| tx.administrator(&actor)?.rename_group(group, &name)).await?;
+    Ok(done())
+}
+
+async fn remove_group(
+    State(web): State<Arc<Web>>,
+    Extension(actor): Extension<Actor>,
+    Path(group): Path<String>,
+    RawQuery(raw): RawQuery,
+) -> Answer {
+    let (group, without) = (path_id(&group)?, without_owner(raw)?);
+    web.run(move |tx| tx.administrator(&actor)?.remove_group(group, without)).await?;
+    Ok(done())
+}
+
 async fn give_role(
     State(web): State<Arc<Web>>,
     Extension(actor): Extension<Actor>,
@@ -541,12 +643,7 @@ async fn give_role(
     body: Bytes,
 ) -> Answer {
     let (project, person, without) = (path_id(&project)?, path_id(&person)?, without_owner(raw)?);
-    let given = match field(&body, "role")?.as_str() {
-        "reader" => Role::Reader,
-        "contributor" => Role::Contributor,
-        "owner" => Role::Owner,
-        _ => return Err(unreadable("role")),
-    };
+    let given = role_asked(&body)?;
     web.run(move |tx| match manager(tx, &actor, project, without)? {
         Manager::Owner(proof) => proof.grant(person, given),
         Manager::Administrator(administration) => administration.grant(project, person, given, without),
@@ -600,7 +697,7 @@ async fn history(
         .iter()
         .map(|e| {
             json!({ "at": e.at.rfc3339(), "action": e.action, "by": e.by.as_ref().map(named), "person": e.person.as_ref().map(named),
-                    "role": e.role, "by_administrator": e.by_administrator })
+                    "role": e.role, "by_administrator": e.by_administrator, "group": e.group.as_ref().map(named), "source": e.source })
         })
         .collect();
     Ok(ok(&json!({ "events": events, "next": next })))

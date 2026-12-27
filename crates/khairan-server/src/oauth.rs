@@ -74,7 +74,8 @@ struct Pending {
     journey: Journey,
 }
 
-/// What a code stands for. Not the groups: they can be long, and have done their work.
+/// What a code stands for. Of the groups, only those an administrator chose: the rest can be long,
+/// and nothing of them is kept.
 struct Grant {
     issuer: String,
     subject: String,
@@ -82,6 +83,7 @@ struct Grant {
     email: Option<String>,
     administrator: bool,
     creator: bool,
+    groups: Vec<String>,
     provider_token: Option<Secret>,
     redirect_uri: String,
     challenge: String,
@@ -354,16 +356,26 @@ async fn callback(State(server): State<Arc<Server>>, headers: HeaderMap, RawQuer
     let identity = server.provider.finish(trip, returned, now).await;
     let forget = (header::SET_COOKIE, format!("{COOKIE}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax"));
     let answer = match journey {
-        Journey::App(app) => back_to_app(&server, identity, app, now),
+        Journey::App(app) => back_to_app(&server, identity, app, now).await,
         Journey::Browser { to } => into_session(&server, &headers, identity, to, now).await,
     };
     (AppendHeaders([forget]), answer).into_response()
 }
 
 /// The end of the app's trip: a code, or why there is none.
-fn back_to_app(server: &Server, identity: Result<Identity, Failure>, app: Asked, now: SystemTime) -> Response {
+async fn back_to_app(server: &Server, identity: Result<Identity, Failure>, app: Asked, now: SystemTime) -> Response {
     match identity.and_then(|identity| Ok((identity, random()?))) {
-        Ok((identity, code)) => {
+        Ok((mut identity, code)) => {
+            let said = std::mem::take(&mut identity.groups);
+            let groups = match server.data.run(move |store| store.chosen_among(said)).await {
+                Ok(groups) => groups,
+                // Not "in no group", which would take the person's roles away: no sign-in.
+                Err(why) => {
+                    let mut back = redirect(&app.redirect_uri, &[("error", "temporarily_unavailable"), ("state", &app.state)]);
+                    back.extensions_mut().insert(kind_of(&why));
+                    return back;
+                }
+            };
             let owner = format!("{}\0{}", identity.issuer, identity.subject);
             let grant = Grant {
                 issuer: identity.issuer,
@@ -372,6 +384,7 @@ fn back_to_app(server: &Server, identity: Result<Identity, Failure>, app: Asked,
                 email: identity.email.map(|email| email.address),
                 administrator: identity.may_administer_server,
                 creator: identity.in_creator_group,
+                groups,
                 provider_token: identity.refresh_token,
                 redirect_uri: app.redirect_uri.clone(),
                 challenge: app.challenge,
@@ -424,6 +437,7 @@ async fn into_session(server: &Server, headers: &HeaderMap, identity: Result<Ide
             device_name: "",
             administrator_by_group: groups_administer.then_some(identity.may_administer_server),
             project_creator: identity.in_creator_group,
+            groups: &identity.groups,
         };
         let opened = store.open_session(time(now), &who)?;
         if let Some(token) = identity.refresh_token {
@@ -550,6 +564,7 @@ async fn exchange(server: &Arc<Server>, form: &Parameters, now: SystemTime) -> R
             device_name: &device_name,
             administrator_by_group: server.groups_administer.then_some(grant.administrator),
             project_creator: grant.creator,
+            groups: &grant.groups,
         };
         let (_, tokens) = store.sign_in(time(now), &who, server.lifetime)?;
         if let Some(token) = grant.provider_token {

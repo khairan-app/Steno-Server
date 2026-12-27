@@ -15,7 +15,7 @@ const QUARTER: Duration = Duration::from_secs(15 * 60);
 const SECRET: &str = "made-up-refresh-token-of-the-provider";
 
 fn says(administrator: bool) -> Word {
-    Word::Says { administrator_by_group: Some(administrator), project_creator: false }
+    Word::Says { administrator_by_group: Some(administrator), project_creator: false, groups: Vec::new() }
 }
 
 fn count(o: &TempDir, table: &str) -> i64 {
@@ -31,6 +31,7 @@ fn who(subject: &'static str) -> SignIn<'static> {
         device_name: "",
         administrator_by_group: None,
         project_creator: false,
+        groups: &[],
     }
 }
 
@@ -114,7 +115,7 @@ fn a_new_word_changes_the_roles_the_directory_gives_and_says_so() {
     let actor = store.authenticate(at(1), &tokens.access_token).unwrap();
     let held = Held::Device(tokens.device);
     for (administrator, action) in [(true, "administrator_granted_by_group"), (false, "administrator_removed_by_group")] {
-        let word = Word::Says { administrator_by_group: Some(administrator), project_creator: administrator };
+        let word = Word::Says { administrator_by_group: Some(administrator), project_creator: administrator, groups: Vec::new() };
         assert!(store.directory_answered(at(2), held, word).unwrap());
         let account = store.transaction(at(3), |tx| tx.account(&actor)).unwrap();
         assert_eq!((account.administrator, account.in_creator_group), (administrator, administrator));

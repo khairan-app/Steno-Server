@@ -2,7 +2,7 @@
 
 import { t } from '../from-app/i18n.svelte';
 import { moment } from './dates';
-import { roleName, type Named, type Role } from './projects';
+import { groupSentence, roleName, type Named, type Role, type Source } from './projects';
 
 /** The server's kinds of event, in its order. */
 export const KINDS = ['sign_ins', 'projects', 'sharing', 'reading', 'administration', 'log'] as const;
@@ -31,6 +31,8 @@ export interface LogEvent {
   meeting: { id: string; shared_by: Named | null } | null;
   deleted_up_to: number | null;
   backup_at: string | null;
+  group: Named | null;
+  source: Source | null;
 }
 
 export interface LogPage {
@@ -51,6 +53,7 @@ export function sentence(event: LogEvent): string {
   const role = event.role ? roleName(event.role) : '';
   const self = !event.person || event.by?.id === event.person.id;
   const vars = { by, person, role };
+  const group = event.group ? called(event.group) : '';
   switch (event.action) {
     case 'signed_in':
       return t('Connexion de {by}.', vars);
@@ -110,8 +113,14 @@ export function sentence(event: LogEvent): string {
       return t('{by} a demandé tout ce qu’a fait {person}.', vars);
     case 'audit_exported':
       return t('{by} a téléchargé le journal.', vars);
+    case 'group_added':
+      return t('{by} a ajouté le groupe {group} de l’annuaire.', { by, group });
+    case 'group_renamed':
+      return t('{by} a renommé le groupe {group}.', { by, group });
+    case 'group_removed':
+      return t('{by} a retiré le groupe {group} de la liste.', { by, group });
     default:
-      return UNKNOWN();
+      return groupSentence(event, { ...vars, group }) ?? UNKNOWN();
   }
 }
 

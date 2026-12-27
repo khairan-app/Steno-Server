@@ -199,7 +199,7 @@ holds it at a time, through a lock on `lock`.
   never removed.
 
 Version 1 of the schema holds what the first slice needs: the server, people, devices, tokens,
-projects, grants to people, shared meetings, subscriptions and the audit log. Groups, links between
+projects, grants to people and groups, the chosen groups, shared meetings, subscriptions and the audit log. Links between
 recordings, policies, team settings and the search index, with the titles it needs, each come in a
 later migration.
 
@@ -334,10 +334,10 @@ to it was not measured apart.
 |---|---|
 | `server` | `server_id` (UUID, made with the database) |
 | `person` | id, OIDC issuer + subject (unique), display name, email, closed at, server role (`member` or `admin`), source (`oidc`, `scim`, `manual`) |
-| `group` | id, external id (from the identity provider) or manual, display name |
-| `group_member` | group, person, source |
+| `directory_group` | id, value the provider sends, name people read: the groups an administrator chose |
+| `group_member` | person, group |
 | `project` | id, name, project share id (from a project file, nullable), created by, created at, archived at, policy overrides |
-| `project_grant` | project, principal (person or group), role (`reader`, `contributor`, `owner`), granted by, at |
+| `project_grant`, `group_grant` | project, person or group, role (`reader`, `contributor`, `owner`), granted by, at |
 | `shared_meeting` | id (the entry of the contract), share id, shared by (person), project, file hash, `exported_at`, uploaded at, transcript included, started at, ended at, title (for the index only). Unique: (shared by, share id) |
 | `same_meeting` | link between two shared meetings recognised as the same meeting, how (automatic or by a person), by whom |
 | `subscription` | person, project |
@@ -519,7 +519,8 @@ Server roles:
   and the audit log. **Reads no content by this role.** The administrator view shows project
   names, members and counts, never titles or text of meetings.
 
-**Groups** (**decided on 2026-12-27**, #38; not built yet):
+**Groups** (**decided on 2026-12-27**, #38). Built: the store, its rules and the `/web/api` routes;
+the pages that show them come after.
 
 - **The administrators choose which groups of the directory the server knows.** Each is added in the
   administration with the value the provider sends (a name, or the identifier some providers send instead)
@@ -535,6 +536,18 @@ Server roles:
   asks nobody before it changes, so a project can be left without an owner that way: the administration shows
   it, as when an account is closed.
 - Removing a group from the list removes the roles it gave, after a page that says in how many projects.
+  A project it alone owned refuses it, unless the administrator says it may be left without an owner.
+- **The value is compared exactly** as the provider sends it, one line of 256 characters at most, 500
+  groups at most. The server shows no value it was not given: what a provider sends for a group is read in
+  its own console. A group that stays known to nobody after its people came back has most likely a wrong
+  value.
+- **Who is in a group is learnt, never fetched**: at a sign-in, and when the provider is asked again
+  (section 5). A group just added is known to hold nobody until then.
+- A role one has through a group alone is not left nor removed by name (`through_group`): it ends with
+  the group's role, or with the group at the directory.
+- **One place says the role**: the database view `project_role` gives the person's own role and those of
+  their groups, and whatever asks who is in a project reads it, the highest counting. A test reads the
+  query plan: an authorization goes through indexes, whatever the number of people.
 
 Project roles (a person's role is the highest of their own grant and their groups' grants):
 
@@ -829,6 +842,16 @@ the table it reserves, `[company_ai]`; its own policies (transcripts allowed, sy
   person, the role, the group and where the change came from. Its owners see it as they see a
   membership an administrator granted themselves. A person who already had as high a role there makes no
   event.
+- **A role given to a group is one event** (`group_role_granted`, `_changed`, `_removed`), however many
+  are in it: the members of the project show who is. So the log holds, for a group, when it was given what,
+  and for a person, when they joined or left a group that held a role (`role_gained_by_group`,
+  `_changed_`, `_lost_`, with `sign_in` or `directory`). It does not list who was in a group at the moment
+  it was given a role. Who gives a group a role that lets themselves in gets an event of their own, an
+  administrator first of all.
+- **Cost**, measured with 5,000 people in one group on a laptop (release build, `fsync` of macOS): giving
+  or taking the role 6 to 9 ms, listing the project's members 11 ms, the administration's list of people
+  6 ms. One event per person would have added about half a second to each, and 5,000 events an owner can
+  write again at will.
 - Exportable as JSON lines, so that a company can send it to its own log system.
 
 **What the company is told, and its employees** (#99). [`data-protection.md`](data-protection.md)
@@ -1344,7 +1367,7 @@ meeting of their own (D-029 of the app repository).
 **The first slice** (**decided**, #88) comes before the rest of phase 1, and is tried end to end with a
 real build of the app: sign in, one project, share one meeting, receive it on a second computer, remove
 the person and see their copy deleted. It holds the guarantees it goes through (G1 to G4, G6 to G9),
-with their tests. What it leaves for later: groups, moving a meeting, linking recordings, team
+with their tests. What it leaves for later: groups (built since, section 6), moving a meeting, linking recordings, team
 settings, the web application.
 
 1. **Server, sign-in, projects and roles, sharing, sync.** Contract of the API in the app

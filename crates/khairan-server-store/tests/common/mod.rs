@@ -51,6 +51,7 @@ pub(crate) fn sign_in(store: &Store, subject: &str) -> (Id, Tokens) {
         device_name: "Khairan (Linux)",
         administrator_by_group: None,
         project_creator: false,
+        groups: &[],
     };
     store.sign_in(at(0), &who, WEEK).unwrap()
 }
@@ -100,6 +101,40 @@ impl Orbis {
             })
             .unwrap();
         Self { tmp, store, project, ada, bob, cleo, dan, zoe }
+    }
+
+    /// The same company, Ada, Bob and Cleo holding their role through a group of the directory and
+    /// no longer by name.
+    pub(crate) fn by_group() -> Self {
+        let o = Self::new();
+        for (name, who, role) in [("ada", o.ada, Role::Owner), ("bob", o.bob, Role::Contributor), ("cleo", o.cleo, Role::Reader)] {
+            let value = format!("orbis-{name}s-team");
+            o.store
+                .transaction(at(1), |tx| {
+                    let group = tx.administrator(&o.zoe)?.add_group(&value, &value)?;
+                    tx.authorize(&o.ada, o.project, Right::Manage)?.grant_group(group, role)
+                })
+                .unwrap();
+            let groups = [value];
+            let signed = SignIn {
+                issuer: "https://id.orbis.example",
+                subject: name,
+                name,
+                email: Some("someone@orbis.example"),
+                device_name: "Khairan (Linux)",
+                administrator_by_group: None,
+                project_creator: false,
+                groups: &groups,
+            };
+            o.store.sign_in(at(1), &signed, WEEK).unwrap();
+            raw(&o.tmp.data()).execute("DELETE FROM project_grant WHERE person_id = ?1", [who.person.to_string()]).unwrap();
+        }
+        o
+    }
+
+    /// Every role given by name, then every role given by a group: the rules are the same.
+    pub(crate) fn both() -> [Self; 2] {
+        [Self::new(), Self::by_group()]
     }
 
     pub(crate) fn may(&self, who: &Actor, right: Right) -> Result<(), Error> {

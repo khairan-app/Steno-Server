@@ -52,6 +52,7 @@ fn world(size: usize) -> World {
             device_name: "Khairan",
             administrator_by_group: None,
             project_creator: false,
+            groups: &[],
         };
         let (_, tokens) = store.sign_in(Time::now(), &who, Duration::from_secs(3600)).unwrap();
         store.authenticate(Time::now(), &tokens.access_token).unwrap()
@@ -354,4 +355,48 @@ fn how_long_a_page_of_a_log_of_a_million_events_takes() {
         let (median, p99, longest) = (at(&latencies, 50), at(&latencies, 99), at(&latencies, 100));
         println!("{what}: {took:?}, {} reads meanwhile: median {median:?}, p99 {p99:?}, longest {longest:?}", latencies.len());
     }
+}
+
+/// A group of 5,000 people, all subscribed, is given a role in a project, then loses it; and one
+/// person's sign-in changes their place in it.
+#[test]
+#[ignore = "a measure, run by hand in a release build"]
+fn how_long_a_group_of_five_thousand_takes() {
+    let world = world(100);
+    let admin = world.owner;
+    let operator = Operator::open(&world.root.0.join("data")).unwrap();
+    operator.bootstrap_administrator(Time::now(), admin.person).unwrap();
+    let group = world.store.transaction(Time::now(), |tx| tx.administrator(&admin)?.add_group("orbis-everyone", "Everyone")).unwrap();
+    world
+        .store
+        .transaction(Time::now(), |tx| {
+            for n in 0..5000 {
+                let person = Id::random()?;
+                tx.db.execute(
+                    "INSERT INTO person (id, issuer, subject, name) VALUES (?1, 'https://id.orbis.example', ?2, ?2)",
+                    rusqlite::params![person, format!("member-{n}")],
+                )?;
+                tx.db.execute("INSERT INTO group_member (person_id, group_id) VALUES (?1, ?2)", [person, group])?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    let timed = |what: &str, work: &dyn Fn(&Tx<'_>) -> Result<(), Error>| {
+        let start = Instant::now();
+        world.store.transaction(Time::now(), work).unwrap();
+        println!("{what}: {:?}", start.elapsed());
+    };
+    timed("the group is given a role", &|tx| tx.authorize(&admin, world.project, Right::Manage)?.grant_group(group, Role::Reader));
+    timed("they all subscribe", &|tx| {
+        tx.db.execute(
+            "INSERT OR IGNORE INTO subscription (person_id, project_id) SELECT person_id, ?1 FROM group_member",
+            [world.project],
+        )?;
+        Ok(())
+    });
+    timed("one authorization", &|tx| tx.authorize(&world.people[0], world.project, Right::Read).map(drop));
+    timed("the members are listed", &|tx| tx.authorize(&admin, world.project, Right::Manage)?.members().map(drop));
+    timed("the administration lists people", &|tx| tx.administrator(&admin)?.people().map(drop));
+    timed("the administration lists projects", &|tx| tx.administrator(&admin)?.projects().map(drop));
+    timed("the role is taken away", &|tx| tx.authorize(&admin, world.project, Right::Manage)?.remove_group_role(group));
 }
