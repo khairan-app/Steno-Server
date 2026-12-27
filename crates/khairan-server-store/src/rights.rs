@@ -319,6 +319,33 @@ impl Administration<'_> {
         })
     }
 
+    /// Opens a closed account again. The person keeps the roles they had on projects, and nothing
+    /// that was signed in: an app that has not asked since the closing was never told of it, and
+    /// its tokens must not open anything again. The administrator role is not given back: the
+    /// group says it again at the next sign-in, or the operator does.
+    pub fn reopen_account(&self, person: Id) -> Result<(), Error> {
+        self.tx.change(|| {
+            let db = &self.tx.db;
+            let closed: Option<bool> =
+                db.query_row("SELECT closed_at IS NOT NULL FROM person WHERE id = ?1", [person], |r| r.get(0)).optional()?;
+            match closed {
+                None => Err(Error::NotFound),
+                Some(false) => Ok(()),
+                Some(true) => {
+                    db.execute("UPDATE person SET closed_at = NULL, server_role = 'member' WHERE id = ?1", [person])?;
+                    let devices = db
+                        .prepare("SELECT id FROM device WHERE person_id = ?1 AND revoked_at IS NULL")?
+                        .query_map([person], |r| r.get(0))?
+                        .collect::<Result<Vec<Id>, _>>()?;
+                    for device in devices {
+                        self.tx.revoke(device)?;
+                    }
+                    self.tx.record(&Record { person: Some(person), ..self.record(Action::AccountReopened) })
+                }
+            }
+        })
+    }
+
     /// Signs a person out of all their devices and browsers.
     pub fn revoke_devices(&self, person: Id) -> Result<(), Error> {
         let sql = "SELECT EXISTS (SELECT 1 FROM person WHERE id = ?1)";

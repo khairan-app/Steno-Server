@@ -676,7 +676,10 @@ async fn administrators_alone_see_everybody_and_close_accounts() {
     }
     let listed = zoe.get("/web/api/admin/people").await.json();
     assert_eq!(listed["people"].as_array().unwrap().len(), 5);
-    assert_eq!(listed["people"][4], json!({ "id": zoe.id, "name": "Zoe", "email": "zoe@orbis.example", "role": "admin", "closed": false }));
+    assert_eq!(
+        listed["people"][4],
+        json!({ "id": zoe.id, "name": "Zoe", "email": "zoe@orbis.example", "role": "admin", "closed": false, "projects": 0 })
+    );
     let projects = zoe.get("/web/api/admin/projects").await.json();
     assert_eq!(
         projects["projects"],
@@ -730,4 +733,85 @@ async fn the_app_is_told_and_held_to_the_same_rule() {
         let made = world.send("POST", "/api/v1/projects", &[("Authorization", &bearer)], r#"{"name":"Sifaka"}"#).await;
         assert_eq!(made.status, if may { 201 } else { 403 }, "{group}");
     }
+}
+
+/// How many events of the audit log are `action`.
+async fn logged(world: &World, action: &str) -> usize {
+    let log = world.data.run(|store| {
+        let mut out = Vec::new();
+        store.export_audit(&mut out)?;
+        Ok(String::from_utf8(out).unwrap())
+    });
+    log.await.unwrap().matches(&format!("\"action\":\"{action}\"")).count()
+}
+
+#[tokio::test]
+async fn an_administrator_opens_a_closed_account_again() {
+    let world = world().await;
+    let (ada, bob, cleo, dan, zoe, project) = people(&world).await;
+    let other = ada.project("Sifaka").await;
+    assert_eq!(ada.give(&other, &bob, "reader").await.status, 204);
+    let close = format!("/web/api/admin/people/{}/close", bob.id);
+    let reopen = format!("/web/api/admin/people/{}/reopen", bob.id);
+    assert_eq!(zoe.post(&close, json!({})).await.status, 204);
+    // A role taken away while closed stays taken away.
+    assert_eq!(ada.delete(&format!("/web/api/projects/{other}/members/{}", bob.id)).await.status, 204);
+
+    for who in [&ada, &cleo, &dan] {
+        assert_eq!(code(&who.post(&reopen, json!({})).await), (403, "forbidden".to_owned()));
+    }
+    // The dialog says how many projects come back with the account.
+    let listed = zoe.get("/web/api/admin/people").await.json();
+    let of_bob = listed["people"].as_array().unwrap().iter().find(|p| p["id"] == bob.id.as_str()).unwrap();
+    assert_eq!((of_bob["closed"].as_bool(), of_bob["projects"].as_u64()), (Some(true), Some(1)));
+
+    for _ in 0..2 {
+        assert_eq!(zoe.post(&reopen, json!({})).await.status, 204);
+    }
+    assert_eq!(logged(&world, "account_reopened").await, 1);
+    // Nothing that was signed in before comes back: the person signs in again.
+    assert_eq!(bob.get("/web/api/me").await.status, 401);
+    let bob = world.browser("s-bob", "Bob", &["staff"]).await;
+    assert_eq!(bob.get(&format!("/web/api/projects/{project}")).await.status, 200);
+    assert_eq!(bob.get(&format!("/web/api/projects/{other}")).await.status, 404);
+
+    let unknown = "/web/api/admin/people/00000000-0000-4000-8000-000000000000/reopen";
+    assert_eq!(zoe.post(unknown, json!({})).await.status, 404);
+    // On an open account, nothing: nobody is signed out.
+    assert_eq!(zoe.post(&reopen, json!({})).await.status, 204);
+    assert_eq!(bob.get("/web/api/me").await.status, 200);
+}
+
+/// The app that has not asked since the closing was never told of it: its tokens stay dead.
+#[tokio::test]
+async fn a_reopened_account_gets_no_device_back() {
+    let world = world().await;
+    let zoe = world.browser("s-zoe", "Zoe", &["khairan-admins"]).await;
+    world.who("s-bob", "Bob", &["staff"]);
+    let (access, refresh) = world.sign_in().await;
+    let bob = world.browser("s-bob", "Bob", &["staff"]).await;
+    for action in ["close", "reopen"] {
+        assert_eq!(zoe.post(&format!("/web/api/admin/people/{}/{action}", bob.id), json!({})).await.status, 204);
+    }
+    let bearer = format!("Bearer {access}");
+    assert_eq!(world.get("/api/v1/me", &[("Authorization", &bearer)]).await.status, 401);
+    world.refresh(&refresh, &[]).await.assert_oauth(400, "invalid_grant");
+}
+
+/// An administrator who was closed comes back as a member: the role is the directory's to give, or
+/// the operator's.
+#[tokio::test]
+async fn a_reopened_administrator_is_one_again_only_if_the_directory_says_so() {
+    let world = world().await;
+    let zoe = world.browser("s-zoe", "Zoe", &["khairan-admins"]).await;
+    let yan = world.browser("s-yan", "Yan", &["khairan-admins"]).await;
+    let act = |action: &'static str| format!("/web/api/admin/people/{}/{action}", yan.id);
+    assert_eq!(zoe.post(&act("close"), json!({})).await.status, 204);
+    assert_eq!(yan.post(&act("reopen"), json!({})).await.status, 401);
+    assert_eq!(zoe.post(&act("reopen"), json!({})).await.status, 204);
+    let listed = zoe.get("/web/api/admin/people").await.json();
+    let of_yan = listed["people"].as_array().unwrap().iter().find(|p| p["id"] == yan.id.as_str()).unwrap();
+    assert_eq!(of_yan["role"], "member");
+    let yan = world.browser("s-yan", "Yan", &["khairan-admins"]).await;
+    assert_eq!(yan.get("/web/api/me").await.json()["role"], "admin");
 }

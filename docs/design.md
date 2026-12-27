@@ -350,6 +350,13 @@ issuer and subject, so a later version can add one without changing what is stor
   Without SCIM, an administrator closes the account. Until then, a person removed from the directory
   can no longer sign in: their app stops syncing when its refresh token reaches its maximum lifetime,
   and keeps its copies.
+- **A closed account can be opened again** by an administrator, so that a mistake or a person who
+  comes back is not locked out for good (#159). The person signs in again, and the directory decides
+  whether they may (`access.allowed_groups` included). Their roles on projects are kept, as while the
+  account was closed. No device and no session comes back: an app that has not asked since the closing
+  was never told of it, and its tokens stay dead. The administrator role is not given back: the group
+  gives it at the next sign-in, or the operator, who can name an administrator only when no open
+  account holds the role. One event, `account_reopened`.
 - **The app** signs in as a native app: the server is the OAuth authorization server, sends the
   person to the identity provider, and issues **its own tokens**; the identity provider's tokens
   never leave the server. The flow, the answers and the refusals are in the
@@ -706,7 +713,7 @@ the table it reserves, `[company_ai]`; its own policies (transcripts allowed, sy
 
 **Proposal**:
 
-- Events: sign-in and sign-out, device created or revoked; meeting shared, updated, moved, withdrawn, taken over by an owner; account closed; data restored from a backup;
+- Events: sign-in and sign-out, device created or revoked; meeting shared, updated, moved, withdrawn, taken over by an owner; account closed or opened again; data restored from a backup;
   file fetched by the app; meeting opened in the web view; MCP tool call returning content; AI
   question and the meetings it used; project archived, reopened or deleted; meeting removed by an owner
   (with who had shared it); role granted or removed;
@@ -842,7 +849,7 @@ is its design language and its building blocks, not its screens.
 - **An owner** archives and reopens a project, and deletes it by typing its name, told what goes and
   what stays. An administrator deletes, from the list, only a project that no owner is left to delete.
 - **My account**: the browsers and devices connected, ending each.
-- **Administration**, shown to administrators only: people (close an account, sign out its devices)
+- **Administration**, shown to administrators only: people (close an account, open it again, sign out its devices)
   and projects (counts, never content). A project one is not a member of can be managed there, and
   joining it is seen by its owners.
 - A page is shown by its address (`/`, `/projects/{id}`, `/account`, `/admin/…`); the server answers
@@ -1061,6 +1068,7 @@ Before any first release this section is reviewed again with the implemented cod
 | A contributor | Replaces or withdraws someone else's meeting | Only the person who shared an entry updates or moves it, except a project owner once they have left; a project owner may also remove it, and the log says whose it was |
 | An owner, or whoever holds their session | Removes what others shared, or deletes the project | Owners only, the deletion from the pages only, with the CSRF token; each is an event. Those who shared keep their own meetings. Residual: no undo but restoring a backup |
 | An administrator | Destroys a project that is not theirs | Only one with no owner whose account is open. Residual: they can close the owners' accounts or take their role away first, and then delete; the log holds each step, as an administrator |
+| An administrator | Opens again the account of somebody who left | The account gives nothing by itself: the person must pass the company's provider again. Roles removed meanwhile stay removed; the event names the administrator |
 | A contributor holding a copy of someone else's file | Shares it before them, to claim the meeting or to block them (#85) | Each person has their own entry of a share id: nobody is blocked, and the copy is « shared by » the one who sent it. Residual: a changed copy can be shared, under the name of who changed it |
 | A reader | Shares a fetched copy into another project | The app does not send fetched copies, nor what was merged from them. Residual: a forged client, or an export opened elsewhere; the entry and the audit log name who shared it |
 | A contributor | Fakes the name of who shared | `shared_by` comes from the authenticated person, never from the file's free-text `sender` |
