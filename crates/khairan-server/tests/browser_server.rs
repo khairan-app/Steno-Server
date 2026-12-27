@@ -60,7 +60,10 @@ impl Seed<'_> {
             project_creator: false,
         };
         let opened = self.store.open_session(Time::now(), &who).unwrap();
-        (opened.person, self.store.session(Time::now(), &opened.token).unwrap())
+        let actor = self.store.session(Time::now(), &opened.token).unwrap();
+        // They have been here before: only who the seed leaves out is shown the notice.
+        self.store.transaction(Time::now(), |tx| tx.read_notice(&actor)).unwrap();
+        (opened.person, actor)
     }
 
     fn project(&self, owner: &Actor, name: &str, members: &[(Id, Role)], meetings: usize) -> Id {

@@ -19,6 +19,9 @@ CREATE TABLE person (
     closed_at INTEGER,
     -- Whether a group let them create projects at their last sign-in: all that is kept of the groups.
     project_creator INTEGER NOT NULL DEFAULT 0 CHECK (project_creator IN (0, 1)),
+    -- When they said they had read, in a browser, what the server keeps and shows. Asked once a
+    -- person, not once a browser.
+    notice_read_at INTEGER,
     UNIQUE (issuer, subject)
 ) STRICT;
 

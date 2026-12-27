@@ -116,6 +116,15 @@ for (const colorScheme of ['light', 'dark'] as const) {
       });
     }
 
+    test(`notice ${colorScheme} ${width}`, async ({ page }) => {
+      await page.emulateMedia({ colorScheme });
+      await page.setViewportSize(viewport);
+      await signIn(page, 'nadia');
+      await expect(page.getByRole('button', { name: 'J’ai lu' })).toBeVisible();
+      await expect(page.getByText('Chargement…')).toHaveCount(0);
+      await picture(page, 'notice');
+    });
+
     test(`sign-in ${colorScheme} ${width}`, async ({ page }) => {
       await page.emulateMedia({ colorScheme });
       await page.setViewportSize(viewport);

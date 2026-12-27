@@ -100,6 +100,7 @@ impl Web {
 pub(super) fn routes(web: Arc<Web>) -> Router {
     Router::new()
         .route("/web/api/me", get(me))
+        .route("/web/api/me/notice", post(read_notice))
         .route("/web/api/sign-out", post(sign_out))
         .route("/web/api/sessions", get(sessions))
         .route("/web/api/sessions/{id}", delete(end_session))
@@ -302,8 +303,14 @@ async fn me(State(web): State<Arc<Web>>, Extension(actor): Extension<Actor>, Ext
         "name": account.name,
         "role": if account.administrator { "admin" } else { "member" },
         "can_create_projects": may_create_projects(web.everyone_creates_projects, &account),
+        "notice_read": account.notice_read,
         "csrf_token": csrf.0,
     })))
+}
+
+async fn read_notice(State(web): State<Arc<Web>>, Extension(actor): Extension<Actor>) -> Answer {
+    web.run(move |tx| tx.read_notice(&actor)).await?;
+    Ok(done())
 }
 
 async fn sign_out(State(web): State<Arc<Web>>, Extension(actor): Extension<Actor>) -> Answer {

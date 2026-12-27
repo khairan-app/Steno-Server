@@ -1235,3 +1235,19 @@ async fn an_administrator_sees_the_version_and_whether_it_is_older_than_was_set(
     let ada = world.browser("s-ada", "Ada", &["staff"]).await;
     assert_ne!(ada.get("/web/api/admin/server").await.status, 200);
 }
+
+#[tokio::test]
+async fn the_notice_is_shown_to_a_person_until_they_say_they_read_it() {
+    let world = world().await;
+    let ada = world.browser("s-ada", "Ada", &[]).await;
+    let bob = world.browser("s-bob", "Bob", &[]).await;
+    let read = |answer: &Answer| answer.json()["notice_read"].as_bool();
+    assert_eq!(read(&ada.get("/web/api/me").await), Some(false));
+    for _ in 0..2 {
+        assert_eq!(ada.post("/web/api/me/notice", json!({})).await.status, 204);
+    }
+    // For the person, whichever browser they read it in; for nobody else.
+    let elsewhere = world.browser("s-ada", "Ada", &[]).await;
+    assert_eq!(read(&elsewhere.get("/web/api/me").await), Some(true));
+    assert_eq!(read(&bob.get("/web/api/me").await), Some(false));
+}

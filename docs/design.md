@@ -831,6 +831,13 @@ the table it reserves, `[company_ai]`; its own policies (transcripts allowed, sy
   event.
 - Exportable as JSON lines, so that a company can send it to its own log system.
 
+**What the company is told, and its employees** (#99). [`data-protection.md`](data-protection.md)
+says what personal data is kept, who reads it, for how long and how it is erased, for whoever answers
+for it. The pages show each person a short notice, at their first sign-in in a browser until they say
+they read it, and under their account. It informs: nothing is ticked and nothing is agreed to. It is
+kept per person (`person.notice_read_at`), not per browser. A change to what the server keeps or shows
+changes both.
+
 ### The log in the pages
 
 `/web/api` only: the app's door has no route to the log (`journal.rs` in the store and beside the

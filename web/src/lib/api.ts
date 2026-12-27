@@ -10,6 +10,7 @@ export interface Me {
   name: string;
   role: 'member' | 'admin';
   can_create_projects: boolean;
+  notice_read: boolean;
   csrf_token: string;
 }
 

@@ -192,6 +192,8 @@ pub struct Account {
     pub administrator: bool,
     /// In a group that may create projects, as their last sign-in said.
     pub in_creator_group: bool,
+    /// Whether they said they had read the pages' notice on what the server keeps.
+    pub notice_read: bool,
 }
 
 /// Names stay out: what is printed may end up in a log.
@@ -441,10 +443,20 @@ impl Tx<'_> {
 
     pub fn account(&self, actor: &Actor) -> Result<Account, Error> {
         self.check_actor(actor)?;
-        let sql = "SELECT name, server_role <> 'member', project_creator FROM person WHERE id = ?1";
+        let sql = "SELECT name, server_role <> 'member', project_creator, notice_read_at IS NOT NULL FROM person WHERE id = ?1";
         Ok(self.db.query_row(sql, [actor.person], |r| {
-            Ok(Account { id: actor.person, name: r.get(0)?, administrator: r.get(1)?, in_creator_group: r.get(2)? })
+            let (name, administrator, in_creator_group) = (r.get(0)?, r.get(1)?, r.get(2)?);
+            Ok(Account { id: actor.person, name, administrator, in_creator_group, notice_read: r.get(3)? })
         })?)
+    }
+
+    /// Keeps that the person read the notice. It reads and changes no content, and is no event of
+    /// the log.
+    pub fn read_notice(&self, actor: &Actor) -> Result<(), Error> {
+        self.check_actor(actor)?;
+        let sql = "UPDATE person SET notice_read_at = ?2 WHERE id = ?1 AND notice_read_at IS NULL";
+        self.db.execute(sql, params![actor.person, self.now])?;
+        Ok(())
     }
 
     /// The person's devices that are still signed in, the newest first, at most the 100 the app
