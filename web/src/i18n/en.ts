@@ -117,7 +117,7 @@ export default {
   'L’application Khairan reste connectée {n} jours au plus, puis il faut se reconnecter.': 'The Khairan app stays signed in for {n} days at most, then one signs in again.',
   'La transcription d’une réunion peut être partagée, quand la personne qui partage la coche.': 'A meeting’s transcript can be shared, when the person who shares ticks it.',
   'Les transcriptions ne se partagent pas : seuls le résumé, les décisions et les actions d’une réunion.': 'Transcripts are not shared: only a meeting’s summary, decisions and actions.',
-  'Une application se synchronise d’elle-même au plus une fois toutes les {duration}.': 'An app syncs by itself once every {duration} at most.',
+  'Une application attend au moins {duration} entre deux synchronisations automatiques.': 'An app waits at least {duration} between two automatic syncs.',
   'Une réunion partagée pèse {size} au plus.': 'A shared meeting is {size} at most.',
   'Le journal est gardé {n} jour, puis ses événements plus anciens sont supprimés.': 'The log is kept for {n} day, then its older events are deleted.',
   'Le journal est gardé {n} jours, puis ses événements plus anciens sont supprimés.': 'The log is kept for {n} days, then its older events are deleted.',

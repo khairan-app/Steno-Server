@@ -6,11 +6,11 @@
   import { routeOf } from './lib/routes';
   import { session, start } from './lib/session.svelte';
   import Account from './pages/Account.svelte';
-  import AdminRules from './pages/AdminRules.svelte';
   import AdminGroups from './pages/AdminGroups.svelte';
   import AdminLog from './pages/AdminLog.svelte';
   import AdminPeople from './pages/AdminPeople.svelte';
   import AdminProjects from './pages/AdminProjects.svelte';
+  import AdminRules from './pages/AdminRules.svelte';
   import NotFound from './pages/NotFound.svelte';
   import Project from './pages/Project.svelte';
   import Projects from './pages/Projects.svelte';

@@ -61,7 +61,7 @@ export function ruleSentence(name: string, rules: ServerRules): string | null {
         ? t('La transcription d’une réunion peut être partagée, quand la personne qui partage la coche.')
         : t('Les transcriptions ne se partagent pas : seuls le résumé, les décisions et les actions d’une réunion.');
     case 'min_sync_interval_s':
-      return t('Une application se synchronise d’elle-même au plus une fois toutes les {duration}.', {
+      return t('Une application attend au moins {duration} entre deux synchronisations automatiques.', {
         duration: every(rules.min_sync_interval_s),
       });
     case 'max_file_bytes':

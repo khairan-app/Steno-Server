@@ -53,6 +53,7 @@ describe('the rules of the server, said', () => {
 
   it('writes a duration and a size in the largest unit that says them whole', () => {
     expect(said('min_sync_interval_s')).toContain('30 minutes');
+    expect(said('min_sync_interval_s', { min_sync_interval_s: 3600 })).toContain('au moins 1 heure entre');
     expect(said('min_sync_interval_s', { min_sync_interval_s: 7200 })).toContain('2 heures');
     expect(said('min_sync_interval_s', { min_sync_interval_s: 1801 })).toContain('1801 secondes');
     expect(said('max_file_bytes')).toContain('32 Mo');
