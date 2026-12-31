@@ -1598,15 +1598,25 @@ The server never calls the project (G9), so nothing can tell an administrator th
 
 ### Reusing the app's file reader
 
-The server reuses the app's MIT code that
-reads and checks `.khairan` files (`khairan-core`, `inbound/` and `share/`), so the server and the app
-cannot disagree on what a valid file is. The app's crate APIs are internal, though, so the server
-must not depend on them as they are.
+The server reads `.khairan` files with the app's own MIT code, so the two cannot disagree on what a
+valid file is. It depends on no crate of the app whose interface is internal.
 
 **Decided** (Q5, D-031 of the app repository): **a small stable crate in the app repository**
 (`khairan-format`, MIT) reads and writes `.khairan` files, and both the app and the server use it. The app
 keeps depending on nothing of the server. A copy of those modules here was not retained: two copies end
 up disagreeing.
+
+**Built** (#22). `khairan-format` is a git dependency on the app's repository, pinned to a commit (`rev`,
+never a branch) and raised by hand: `deny.toml` lets that one address in. It brings `khairan-inbound` and
+`khairan-protocol`, of the same repository. `crates/khairan-server/src/khairan_file.rs` is the one way
+in: bytes, then the checked content, or one of four refusals (too large, written by a newer Khairan,
+protected by a password, invalid). The reader's limits are the app's, and no password is ever tried.
+Reading takes several times what the file decompresses to in memory, so the upload will bound how many
+files are read at once.
+
+No route takes a file yet, and reading one is not checking an upload: the entries the archive may hold
+(G1), confidential projects and excluded titles (G3) and the rules on transcripts (G4) are still to
+build (sections 2 and 7).
 
 ## Threat model
 
@@ -1664,7 +1674,7 @@ has reviewed the server. That changes the day somebody does: `SECURITY.md` then 
 | A member, about what others did | Reads who received a meeting that is not theirs, or what the log says of somebody else | « My trace » answers about the session's own person only: no request names one; who received a meeting is told to who shared it, and to anybody else it is as none | `only_who_shared_a_meeting_is_told_who_received_it`, `removing_somebodys_meeting_does_not_make_it_ones_own` |
 | An administrator | Erases the name of somebody still there, or erases to hide what they did | A closed account only, and an event of the log; the log keeps its ids, so what was done stays joined to one account. Residual: it cannot be undone | `only_an_administrator_erases_and_only_a_closed_account_once` |
 | A contributor, or a forged client | Uploads audio, a confidential meeting, a transcript that was not ticked | Upload checks G1, G3, G4; a refused file is never stored | Upload is not built |
-| A contributor, or a forged client | Uploads a malicious file (zip bomb, huge fields, path tricks, invalid UTF-8) | The app's bounded reader (sizes, entries, decompressed size, field limits); only listed entries read; entry names never used as paths; files stored by hash. Only the last is built | Upload is not built; `the_same_bytes_are_one_private_file_named_by_their_hash` |
+| A contributor, or a forged client | Uploads a malicious file (zip bomb, huge fields, path tricks, invalid UTF-8) | The app's bounded reader (sizes, entries, decompressed size, field limits); only listed entries read; entry names never used as paths; files stored by hash. The reader and the storage are built, and nothing takes an upload yet; refusing an entry that is not listed is not built (#39) | `an_archive_with_too_many_entries_is_too_large`, `an_archive_that_decompresses_past_the_limit_is_too_large`, `a_field_over_its_limit_makes_the_file_invalid`, `what_is_not_a_khairan_file_is_invalid`, `the_same_bytes_are_one_private_file_named_by_their_hash` |
 | A contributor | Replaces or withdraws someone else's meeting | Only the person who shared an entry updates it, except a project owner once they have left; a project owner may also remove it, and the log says whose it was. Moving an entry is not built | `the_pages_withdraw_nothing_that_somebody_else_shared`, `nobody_replaces_or_blocks_the_entry_of_another_and_only_an_owner_removes_it`, `an_owner_does_not_change_what_another_shared`, `an_owner_takes_over_what_a_person_who_left_had_shared`, `an_owner_removes_what_another_shared_and_the_log_says_whose_it_was` |
 | An owner, or whoever holds their session | Removes what others shared, or deletes the project | Owners only, the deletion from the pages only, with the CSRF token; each is an event. Those who shared keep their own meetings. Residual: no undo but restoring a backup | `only_an_owner_removes_what_another_shared`, `only_an_owner_archives_reopens_and_deletes`, `the_app_cannot_end_a_project`, `a_deletion_is_asked_in_one_way_only` |
 | An administrator | Destroys a project that is not theirs | Only one with no owner whose account is open. Residual: they can close the owners' accounts or take their role away first, and then delete; the log holds each step, as an administrator | `an_administrator_deletes_only_a_project_with_no_owner_whose_account_is_open`, `an_owner_named_meanwhile_stops_the_administrator`, `an_administrator_who_takes_the_owners_away_first_is_logged_at_each_step` |
