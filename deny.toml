@@ -69,3 +69,6 @@ deny = [
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
+# The app's repository, for `khairan-format` alone (docs/design.md, section 12): this address only,
+# not the organisation.
+allow-git = ["https://github.com/khairan-app/khairan"]

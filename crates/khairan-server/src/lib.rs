@@ -5,6 +5,7 @@ pub mod config;
 pub mod data;
 mod directory;
 pub mod http;
+pub mod khairan_file;
 mod limits;
 pub mod log;
 pub mod metrics;

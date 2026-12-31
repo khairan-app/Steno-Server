@@ -150,14 +150,14 @@
 <text x="42" y="1446.4" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">  without asking</text>
 <rect x="476.8" y="1217.95" width="428.8" height="312.6" rx="10" fill="#dbeafe" stroke="#1971c2" stroke-width="1"/>
 <text x="490.8" y="1247.9" font-family="Helvetica, Arial, sans-serif" font-size="19" fill="#1971c2" xml:space="preserve">Upload checks (G1, G3, G4)</text>
-<text x="490.8" y="1273.9" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">- crate `format`: the app&#x27;s `.khairan` reader, as a stable</text>
-<text x="490.8" y="1291.2" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">  `khairan-format` crate or a vendored copy (MIT; open, #5):</text>
+<text x="490.8" y="1273.9" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">- crate `format`: the app&#x27;s `.khairan` reader, its</text>
+<text x="490.8" y="1291.2" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">  `khairan-format` crate (MIT, pinned git dependency):</text>
 <text x="490.8" y="1308.4" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">  32 MB, 2,100 entries, 128 MB decompressed, field</text>
 <text x="490.8" y="1325.7" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">  limits, higher version refused</text>
 <text x="490.8" y="1342.9" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">- G1: only manifest.json, project.json and the listed</text>
 <text x="490.8" y="1360.2" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">  meetings/&lt;share_id&gt;.json; anything else refuses the</text>
 <text x="490.8" y="1377.4" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">  whole file</text>
-<text x="490.8" y="1394.7" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">- Password-protected files refused (open, #11)</text>
+<text x="490.8" y="1394.7" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">- Password-protected files refused (#11)</text>
 <text x="490.8" y="1411.9" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">- G3: a confidential project, or an excluded word in a title,</text>
 <text x="490.8" y="1429.2" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">  is refused</text>
 <text x="490.8" y="1446.4" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">- G4: segments or notes without `manifest.transcript`, or</text>

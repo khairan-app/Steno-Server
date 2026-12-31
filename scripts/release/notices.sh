@@ -34,6 +34,21 @@ texts() {
     return "$found"
 }
 
+# A crate taken from git may keep its licence at the root of its repository, not in its folder:
+# the licence files of the checkout that holds the folder.
+repository_texts() {
+    d=$1
+    while [ "$d" != / ] && [ ! -e "$d/.git" ]; do d=$(dirname "$d"); done
+    found=1
+    for f in "$d"/LICEN[CS]E* "$d"/COPYING* "$d"/COPYRIGHT*; do
+        [ -f "$f" ] || continue
+        printf '\n--- %s, at the root of its repository ---\n\n' "$(basename "$f")"
+        cat "$f"
+        found=0
+    done
+    return "$found"
+}
+
 section() { printf '\n================================================================================\n%s\n================================================================================\n' "$1"; }
 
 {
@@ -43,11 +58,16 @@ section() { printf '\n==========================================================
 
     while read -r name version; do
         line=$(jq -r --arg n "$name" --arg v "$version" \
-            '.packages[] | select(.name == $n and .version == $v) | "\(.license // "see its files")\t\(.manifest_path)"' "$work/metadata.json")
+            '.packages[] | select(.name == $n and .version == $v) | "\(.license // "see its files")\t\(.manifest_path)\t\(.source // "")"' "$work/metadata.json")
         [ -n "$line" ] || fail "cargo metadata does not know $name $version."
         folder=$(dirname "$(printf '%s\n' "$line" | cut -f2)")
         section "$name $version ($(printf '%s\n' "$line" | cut -f1))"
-        texts "$folder" || echo "(The crate ships no licence file: the licence named above applies.)"
+        if ! texts "$folder"; then
+            case "$(printf '%s\n' "$line" | cut -f3)" in
+                git+*) repository_texts "$folder" || fail "$name $version, taken from git, without a licence file." ;;
+                *) echo "(The crate ships no licence file: the licence named above applies.)" ;;
+            esac
+        fi
         # AWS-LC is inside its crate, with a licence of its own; SQLite is in the public domain.
         if [ -d "$folder/aws-lc" ]; then section "AWS-LC (in $name $version)"; texts "$folder/aws-lc" || fail "AWS-LC without a licence file."; fi
     done <"$work/linked"
