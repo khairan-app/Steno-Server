@@ -2,6 +2,8 @@
 //! invented world, and the limits are those of `khairan-format`: the app's.
 #![cfg(test)]
 
+use std::io::{Cursor, Write};
+
 use khairan_format::limits::{MAX_FILE_BYTES, MAX_PROJECT_MEETINGS, MAX_SUMMARY_BYTES, MAX_TITLE};
 use khairan_format::{
     FORMAT, KIND_MEETING, KIND_PROJECT, Manifest, NOTE_MARK, ProjectTemplate, SharedAction, SharedChapter, SharedCheck, SharedDecision,
@@ -9,10 +11,11 @@ use khairan_format::{
     write_each,
 };
 use khairan_server::khairan_file::{Refused, read};
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipWriter};
 
-/// Entries the reader takes at most. `khairan-format` keeps the figure to itself: the manifest,
-/// `project.json`, its meetings and some room.
-const MAX_ENTRIES: usize = MAX_PROJECT_MEETINGS + 100;
+/// Entries of the largest file: the manifest, `project.json` and its meetings.
+const MAX_ENTRIES: usize = MAX_PROJECT_MEETINGS + 2;
 
 fn id(n: usize) -> String {
     format!("00000000-0000-4000-8000-{n:012}")
@@ -154,12 +157,13 @@ fn a_file_over_the_size_limit_is_too_large() {
 
 #[test]
 fn an_archive_with_too_many_entries_is_too_large() {
-    // The manifest is one entry, and each meeting written another, listed or not.
+    // Every meeting a project may hold, and one more that its manifest cannot list.
+    let listed = manifest(KIND_PROJECT, (0..MAX_PROJECT_MEETINGS).map(id).collect());
     let file = |entries: usize| {
-        let meetings: Vec<_> = (0..entries - 1).map(bare).collect();
-        write(&manifest(KIND_MEETING, vec![id(0)]), None, &meetings).unwrap()
+        let meetings: Vec<_> = (0..entries - 2).map(bare).collect();
+        write(&listed, Some(&project()), &meetings).unwrap()
     };
-    assert_eq!(read(&file(MAX_ENTRIES)).unwrap().meetings.len(), 1);
+    assert_eq!(read(&file(MAX_ENTRIES)).unwrap().meetings.len(), MAX_PROJECT_MEETINGS);
     assert_eq!(refusal(&file(MAX_ENTRIES + 1)), Refused::TooLarge);
 }
 
@@ -186,6 +190,7 @@ fn a_field_over_its_limit_makes_the_file_invalid() {
     let titled = |chars: usize| meeting_file(SharedMeeting { title: "é".repeat(chars), ..bare(1) });
     assert_eq!(read(&titled(MAX_TITLE)).unwrap().meetings[0].title.chars().count(), MAX_TITLE);
     assert_eq!(refusal(&titled(MAX_TITLE + 1)), Refused::Invalid);
+    assert_eq!(refusal(&titled(4 * 1024 * 1024)), Refused::Invalid);
     // More meetings listed than a project holds.
     let ids = (0..=MAX_PROJECT_MEETINGS).map(id).collect();
     assert_eq!(refusal(&write(&manifest(KIND_PROJECT, ids), Some(&project()), &[]).unwrap()), Refused::Invalid);
@@ -218,7 +223,462 @@ fn what_is_not_a_khairan_file_is_invalid() {
     for bytes in [&b""[..], b"Invented minutes, as plain text.", &noise, &whole[..whole.len() / 2], &foreign] {
         assert_eq!(refusal(bytes), Refused::Invalid);
     }
-    // A meeting the manifest lists and the archive does not hold.
-    let missing = write(&manifest(KIND_MEETING, vec![id(2)]), None, &[bare(1)]).unwrap();
-    assert_eq!(refusal(&missing), Refused::Invalid);
+}
+
+// What a file may hold beside its text (guarantee G1). Each file below is one the app writes with one
+// thing changed, and the app reads it: only the server's own check can refuse it.
+
+/// `bytes` is refused for what it holds, though the app's reader takes it.
+#[track_caller]
+#[expect(clippy::disallowed_methods, reason = "shows what the reader alone lets through")]
+fn refused_as_unexpected(bytes: &[u8], what: &str) {
+    if let Err(e) = khairan_format::read(bytes) {
+        panic!("{what}: the app does not read it either, so this shows nothing: {e}");
+    }
+    match read(bytes) {
+        Ok(_) => panic!("{what}: the file was read"),
+        Err(refused) => assert_eq!(refused, Refused::Unexpected, "{what}"),
+    }
+}
+
+/// An entry as an archive writes it, twice: before its data, and in the directory at the end.
+#[derive(Clone)]
+struct Entry {
+    local: [u8; 30],
+    local_name: Vec<u8>,
+    local_extra: Vec<u8>,
+    data: Vec<u8>,
+    /// Bytes after the data, which no entry owns.
+    after: Vec<u8>,
+    central: [u8; 46],
+    name: Vec<u8>,
+    extra: Vec<u8>,
+    comment: Vec<u8>,
+}
+
+/// An archive taken apart, to be put back together with one thing changed.
+#[derive(Clone)]
+struct Archive {
+    before: Vec<u8>,
+    entries: Vec<Entry>,
+    before_end: Vec<u8>,
+    comment: Vec<u8>,
+    after: Vec<u8>,
+}
+
+fn u16_at(bytes: &[u8], at: usize) -> usize {
+    usize::from(u16::from_le_bytes(bytes[at..at + 2].try_into().unwrap()))
+}
+
+fn u32_at(bytes: &[u8], at: usize) -> usize {
+    usize::try_from(u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())).unwrap()
+}
+
+fn le16(n: usize) -> [u8; 2] {
+    u16::try_from(n).unwrap().to_le_bytes()
+}
+
+fn le32(n: usize) -> [u8; 4] {
+    u32::try_from(n).unwrap().to_le_bytes()
+}
+
+impl Archive {
+    /// Takes apart what a zip writer made.
+    fn of(bytes: &[u8]) -> Self {
+        let end = bytes.len() - 22;
+        let mut at = u32_at(bytes, end + 16);
+        let mut entries = vec![];
+        while at < end {
+            let central: [u8; 46] = bytes[at..at + 46].try_into().unwrap();
+            let name = bytes[at + 46..at + 46 + u16_at(&central, 28)].to_vec();
+            at += 46 + name.len();
+            let start = u32_at(&central, 42);
+            let data = start + 30 + name.len();
+            entries.push(Entry {
+                local: bytes[start..start + 30].try_into().unwrap(),
+                local_name: name.clone(),
+                local_extra: vec![],
+                data: bytes[data..data + u32_at(&central, 20)].to_vec(),
+                after: vec![],
+                central,
+                name,
+                extra: vec![],
+                comment: vec![],
+            });
+        }
+        Self { before: vec![], entries, before_end: vec![], comment: vec![], after: vec![] }
+    }
+
+    /// The bytes, every length and position right for what is there now.
+    fn bytes(&self) -> Vec<u8> {
+        let mut out = self.before.clone();
+        let mut directory = vec![];
+        for entry in &self.entries {
+            let mut central = entry.central;
+            central[20..24].copy_from_slice(&le32(entry.data.len()));
+            central[28..30].copy_from_slice(&le16(entry.name.len()));
+            central[30..32].copy_from_slice(&le16(entry.extra.len()));
+            central[32..34].copy_from_slice(&le16(entry.comment.len()));
+            central[42..46].copy_from_slice(&le32(out.len()));
+            directory.extend([&central[..], &entry.name, &entry.extra, &entry.comment].concat());
+            let mut local = entry.local;
+            local[18..22].copy_from_slice(&le32(entry.data.len()));
+            local[26..28].copy_from_slice(&le16(entry.local_name.len()));
+            local[28..30].copy_from_slice(&le16(entry.local_extra.len()));
+            out.extend([&local[..], &entry.local_name, &entry.local_extra, &entry.data, &entry.after].concat());
+        }
+        let start = out.len();
+        out.extend(&directory);
+        out.extend(&self.before_end);
+        out.extend(b"PK\x05\x06\0\0\0\0");
+        out.extend([le16(self.entries.len()), le16(self.entries.len())].concat());
+        out.extend([le32(directory.len()), le32(start)].concat());
+        out.extend(le16(self.comment.len()));
+        out.extend([&self.comment[..], &self.after].concat());
+        out
+    }
+
+    /// With one more entry.
+    fn with(&self, name: &str, content: &[u8]) -> Self {
+        let mut more = self.clone();
+        more.entries.extend(Self::of(&zip_of(&[(name, content)])).entries);
+        more
+    }
+}
+
+/// An archive of `entries`, written as the app writes one.
+fn zip_of(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut zip = ZipWriter::new(Cursor::new(vec![]));
+    for (name, content) in entries {
+        zip.start_file(*name, SimpleFileOptions::default().compression_method(CompressionMethod::Deflated)).unwrap();
+        zip.write_all(content).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+fn noise(len: u32) -> Vec<u8> {
+    (0..len).map(|n| n.wrapping_mul(2_654_435_761).to_le_bytes()[3]).collect()
+}
+
+/// Invented sound: what a player looks for first, then noise.
+fn sound(header: &[u8]) -> Vec<u8> {
+    [header, &noise(4096)].concat()
+}
+
+fn meeting_archive() -> Archive {
+    Archive::of(&meeting_file(full(1)))
+}
+
+fn project_archive() -> Archive {
+    Archive::of(&write(&manifest(KIND_PROJECT, vec![id(1), id(2)]), Some(&project()), &[bare(1), bare(2)]).unwrap())
+}
+
+#[test]
+fn an_archive_taken_apart_and_put_back_is_the_same() {
+    // What the files below rest on.
+    assert_eq!(meeting_archive().bytes(), meeting_file(full(1)));
+    assert_eq!(Archive::of(&project_archive().bytes()).bytes(), project_archive().bytes());
+}
+
+#[test]
+fn upload_rejects_extra_entry() {
+    let extras = [
+        ("recording.m4a", sound(b"\0\0\0\x20ftypM4A ")),
+        ("recording.ogg", sound(b"OggS\0\x02")),
+        ("recording.wav", sound(b"RIFF\x24\x10\0\0WAVEfmt ")),
+        ("meetings/recording.m4a", sound(b"\0\0\0\x20ftypM4A ")),
+        ("data", noise(4096)),
+        // Empty, or text: what matters is that the manifest does not list it.
+        ("empty", vec![]),
+        ("notes.json", b"{}".to_vec()),
+    ];
+    for (name, content) in &extras {
+        for file in [meeting_archive(), project_archive()] {
+            refused_as_unexpected(&file.with(name, content).bytes(), name);
+            // Wherever it is among the others.
+            let mut first = file.with(name, content);
+            first.entries.rotate_right(1);
+            refused_as_unexpected(&first.bytes(), name);
+        }
+    }
+}
+
+#[test]
+fn a_name_close_to_an_expected_one_is_refused() {
+    let listed = format!("meetings/{}.json", id(1));
+    for name in [
+        "Manifest.json",
+        "MANIFEST.JSON",
+        "./manifest.json",
+        "/manifest.json",
+        "../manifest.json",
+        "manifest.json ",
+        "manifest.json\0",
+        "manifest.json/",
+        "Project.json",
+        "meetings/project.json",
+        "meetings.json",
+        "meetings/",
+        "meetings/.json",
+        &listed.replace('/', "\\"),
+        &listed.replace("meetings", "Meetings"),
+        &listed.replace(".json", ".JSON"),
+        &listed.replace(".json", ".json.json"),
+        &listed.replace("meetings/", "meetings//"),
+        &listed.replace("meetings/", "meetings/../meetings/"),
+        &listed.replace("meetings/", "./meetings/"),
+        &format!("../{listed}"),
+        &format!("/{listed}"),
+    ] {
+        for file in [meeting_archive(), project_archive()] {
+            // The writer would correct some of these: the name is put in afterwards.
+            let mut file = file.with("x", b"{}");
+            let entry = file.entries.last_mut().unwrap();
+            entry.name = name.into();
+            entry.local_name = name.into();
+            refused_as_unexpected(&file.bytes(), &format!("{name:?}"));
+        }
+    }
+}
+
+#[test]
+fn a_folder_is_refused() {
+    let mut zip = ZipWriter::new(Cursor::new(vec![]));
+    zip.add_directory("meetings", SimpleFileOptions::default()).unwrap();
+    let folder = Archive::of(&zip.finish().unwrap().into_inner()).entries;
+    let mut file = meeting_archive();
+    file.entries.splice(1..1, folder);
+    refused_as_unexpected(&file.bytes(), "a folder");
+}
+
+#[test]
+fn an_entry_given_twice_is_refused() {
+    // The reader keeps the last of a name, and says nothing of the others.
+    for file in [meeting_archive(), project_archive()] {
+        for n in 0..file.entries.len() {
+            let mut twice = file.clone();
+            let mut hidden = Archive::of(&zip_of(&[("x", &sound(b"OggS"))])).entries.remove(0);
+            hidden.name.clone_from(&file.entries[n].name);
+            hidden.local_name.clone_from(&file.entries[n].name);
+            twice.entries.insert(n, hidden);
+            refused_as_unexpected(&twice.bytes(), "another content under the same name");
+            twice.entries[n] = file.entries[n].clone();
+            refused_as_unexpected(&twice.bytes(), "the same entry twice");
+        }
+    }
+}
+
+#[test]
+fn a_project_in_a_meeting_file_is_refused() {
+    let bytes = write(&manifest(KIND_MEETING, vec![id(1)]), Some(&project()), &[bare(1)]).unwrap();
+    refused_as_unexpected(&bytes, "project.json in a meeting file");
+}
+
+#[test]
+fn a_meeting_that_is_not_listed_is_refused() {
+    let bytes = write(&manifest(KIND_MEETING, vec![id(1)]), None, &[bare(1), bare(2)]).unwrap();
+    refused_as_unexpected(&bytes, "a second meeting in a meeting file");
+    let bytes = write(&manifest(KIND_PROJECT, vec![id(1)]), Some(&project()), &[bare(1), bare(2)]).unwrap();
+    refused_as_unexpected(&bytes, "a meeting its project does not list");
+    let bytes = write(&manifest(KIND_PROJECT, vec![]), Some(&project()), &[bare(1)]).unwrap();
+    refused_as_unexpected(&bytes, "a meeting in a project that lists none");
+}
+
+#[test]
+fn a_listed_entry_that_is_missing_makes_the_file_invalid() {
+    let listed = manifest(KIND_PROJECT, vec![id(1), id(2)]);
+    assert_eq!(refusal(&write(&listed, Some(&project()), &[bare(1)]).unwrap()), Refused::Invalid);
+    assert_eq!(refusal(&write(&listed, None, &[bare(1), bare(2)]).unwrap()), Refused::Invalid);
+    assert_eq!(refusal(&write(&manifest(KIND_MEETING, vec![id(1)]), None, &[]).unwrap()), Refused::Invalid);
+    // Another in its place.
+    assert_eq!(refusal(&write(&manifest(KIND_MEETING, vec![id(2)]), None, &[bare(1)]).unwrap()), Refused::Invalid);
+}
+
+#[test]
+fn bytes_that_belong_to_no_entry_are_refused() {
+    let sound = sound(b"OggS\0\x02");
+    // The id of an extra field nobody defined, its length, its content.
+    let field = [&[0xfe, 0xca][..], &le16(sound.len()), &sound].concat();
+    for file in [meeting_archive(), project_archive()] {
+        let refused = |what: &str, change: &dyn Fn(&mut Archive)| {
+            let mut file = file.clone();
+            change(&mut file);
+            refused_as_unexpected(&file.bytes(), what);
+        };
+        refused("before the archive", &|f| f.before.clone_from(&sound));
+        refused("after the archive", &|f| f.after.clone_from(&sound));
+        refused("one byte after the archive", &|f| f.after = vec![0]);
+        refused("the comment of the archive", &|f| f.comment.clone_from(&sound));
+        refused("between the directory and its end", &|f| f.before_end.clone_from(&sound));
+        for n in 0..file.entries.len() {
+            refused("after an entry", &|f| f.entries[n].after.clone_from(&sound));
+            refused("one byte after an entry", &|f| f.entries[n].after = vec![0]);
+            refused("the comment of an entry", &|f| f.entries[n].comment.clone_from(&sound));
+            refused("an extra field of the directory", &|f| f.entries[n].extra.clone_from(&field));
+            refused("an extra field before the data", &|f| f.entries[n].local_extra.clone_from(&field));
+        }
+        // Positions counted from the archive's own start: what comes before it is less visible.
+        refused_as_unexpected(&[&sound[..], &file.bytes()].concat(), "before the archive, which does not count it");
+    }
+}
+
+#[test]
+fn a_header_that_differs_from_the_directory_is_refused() {
+    for file in [meeting_archive(), project_archive()] {
+        for n in 0..file.entries.len() {
+            let refused = |what: &str, change: &dyn Fn(&mut Entry)| {
+                let mut file = file.clone();
+                change(&mut file.entries[n]);
+                refused_as_unexpected(&file.bytes(), what);
+            };
+            refused("another name", &|e| e.local_name = b"recording.ogg".to_vec());
+            refused("a name of the same length", &|e| e.local_name[0] ^= 0x20);
+            refused("a name left out", &|e| e.local_name.clear());
+            // Version, flags, method, time, date, checksum, full size. The two other lengths are
+            // those of what is there, put by the helper.
+            for at in (4..18).chain(22..26) {
+                refused(&format!("byte {at}"), &|e| e.local[at] ^= 0x40);
+            }
+            // Where the directory gives a disk number and a type: always zero here.
+            for at in 34..38 {
+                refused(&format!("byte {at} of the directory"), &|e| e.central[at] = 1);
+            }
+        }
+    }
+}
+
+#[test]
+fn bytes_behind_an_entry_that_is_not_compressed_are_refused() {
+    let content = serde_json::to_vec(&full(1)).unwrap();
+    let stored = |data: Vec<u8>| {
+        let mut file = meeting_archive();
+        let entry = &mut file.entries[1];
+        entry.data = data;
+        entry.local[8..10].fill(0);
+        entry.central[10..12].fill(0);
+        file.bytes()
+    };
+    assert_eq!(read(&stored(content.clone())).unwrap().meetings, [full(1)]);
+    assert_eq!(refusal(&stored([&content[..], &sound(b"OggS")].concat())), Refused::Invalid);
+}
+
+#[test]
+fn entries_that_share_their_bytes_are_refused() {
+    // The zip bomb that repeats one content under many names.
+    let mut bytes = project_archive().bytes();
+    let end = bytes.len() - 22;
+    let last = end - 46 - format!("meetings/{}.json", id(2)).len();
+    let first = last - 46 - format!("meetings/{}.json", id(1)).len();
+    let start = bytes[first + 42..first + 46].to_vec();
+    bytes[last + 42..last + 46].copy_from_slice(&start);
+    assert_eq!(refusal(&bytes), Refused::Unexpected);
+}
+
+#[test]
+fn an_extra_entry_is_refused_before_anything_is_decompressed() {
+    // The manifest cannot be decompressed: the reader, had it come first, would have said so.
+    let mut file = meeting_archive();
+    file.entries[0].data.fill(0xff);
+    assert_eq!(refusal(&file.bytes()), Refused::Invalid);
+    assert_eq!(refusal(&file.with("recording.ogg", &sound(b"OggS")).bytes()), Refused::Unexpected);
+}
+
+#[test]
+fn an_entry_that_holds_more_than_it_declares_is_invalid() {
+    for size in [0, 1, 200] {
+        let mut file = meeting_archive();
+        file.entries[1].local[22..26].copy_from_slice(&le32(size));
+        file.entries[1].central[24..28].copy_from_slice(&le32(size));
+        assert_eq!(refusal(&file.bytes()), Refused::Invalid, "{size}");
+    }
+}
+
+#[test]
+fn upload_rejects_non_zip() {
+    let whole = meeting_file(bare(1));
+    for (what, bytes) in [
+        ("nothing", vec![]),
+        ("text", b"Invented minutes, as plain text.".to_vec()),
+        ("JSON", serde_json::to_vec(&bare(1)).unwrap()),
+        ("noise", noise(4096)),
+        ("m4a", sound(b"\0\0\0\x20ftypM4A ")),
+        ("ogg", sound(b"OggS\0\x02")),
+        ("wav", sound(b"RIFF\x24\x10\0\0WAVEfmt ")),
+        ("the start of an archive", whole[..whole.len() / 2].to_vec()),
+        ("an archive without its last byte", whole[..whole.len() - 1].to_vec()),
+    ] {
+        assert_eq!(refusal(&bytes), Refused::Invalid, "{what}");
+    }
+    // Archives, but not of this kind.
+    assert_eq!(refusal(&zip_of(&[])), Refused::Invalid);
+    assert_eq!(refusal(&zip_of(&[("recording.wav", &sound(b"RIFF"))])), Refused::Unexpected);
+    assert_eq!(refusal(&zip_of(&[("one.khairan", &whole), ("two.khairan", &whole)])), Refused::Unexpected);
+}
+
+#[test]
+fn a_refusal_says_nothing_of_the_file() {
+    let secret = "zanzibar";
+    let titled = |title: String| meeting_file(SharedMeeting { title, ..bare(1) });
+    let foreign = Manifest { format: secret.into(), ..manifest(KIND_MEETING, vec![id(1)]) };
+    for bytes in [
+        meeting_archive().with(secret, secret.as_bytes()).bytes(),
+        meeting_archive().with(&format!("meetings/{secret}.json"), secret.as_bytes()).bytes(),
+        titled(secret.repeat(MAX_TITLE)),
+        write(&foreign, None, &[bare(1)]).unwrap(),
+        write(&manifest(KIND_MEETING, vec![secret.into()]), None, &[bare(1)]).unwrap(),
+    ] {
+        assert!(!format!("{:?}", refusal(&bytes)).contains(secret));
+    }
+}
+
+#[test]
+#[expect(clippy::disallowed_methods, reason = "the reader alone, to compare")]
+fn every_kind_of_file_the_app_writes_is_read() {
+    let one = manifest(KIND_MEETING, vec![id(1)]);
+    let none = manifest(KIND_PROJECT, vec![]);
+    let many = manifest(KIND_PROJECT, (0..50).map(id).collect());
+    let long = SharedMeeting {
+        segments: (0..5_000)
+            .map(|n| SharedSegment { text: format!("Sentence {n} about the kite, é, 風."), ..full(1).segments.remove(0) })
+            .collect(),
+        ..full(1)
+    };
+    for bytes in [
+        write(&one, None, &[full(1)]).unwrap(),
+        write(&one, None, &[long]).unwrap(),
+        write(&none, Some(&project()), &[]).unwrap(),
+        write(&many, Some(&project()), &(0..50).map(full).collect::<Vec<_>>()).unwrap(),
+    ] {
+        assert_eq!(read(&bytes).unwrap(), khairan_format::read(&bytes).unwrap());
+    }
+}
+
+#[test]
+fn what_hides_inside_an_entry_is_not_seen() {
+    // Said in docs/design.md, section 7: a file that is accepted may still hold more than its text.
+    // Written again from what was read, it holds the text alone.
+    let clean = meeting_file(full(1));
+    let hidden = sound(b"OggS\0\x02");
+
+    let mut behind = Archive::of(&clean);
+    behind.entries[1].data.extend(&hidden);
+
+    let mut content = serde_json::to_value(full(1)).unwrap();
+    content["recording"] = serde_json::Value::from(hidden);
+    let unknown = zip_of(&[
+        ("manifest.json", &serde_json::to_vec_pretty(&manifest(KIND_MEETING, vec![id(1)])).unwrap()),
+        (&format!("meetings/{}.json", id(1)), &serde_json::to_vec(&content).unwrap()),
+    ]);
+
+    for bytes in [behind.bytes(), unknown] {
+        assert!(bytes.len() > clean.len());
+        let file = read(&bytes).unwrap();
+        assert_eq!(write(&file.manifest, file.project.as_ref(), &file.meetings).unwrap(), clean);
+    }
+}
+
+#[test]
+fn the_check_and_the_reader_open_an_archive_with_the_same_code() {
+    let lock = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.lock")).unwrap();
+    assert_eq!(lock.lines().filter(|line| *line == "name = \"zip\"").count(), 1, "two versions of `zip`: raise both together");
 }
