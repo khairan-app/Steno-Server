@@ -231,7 +231,7 @@ Do not settle these in code, in a pull request or in documentation. Write them u
 - Anything that connects goes through `khairan-server-outbound`. Cargo turns a feature on for every
   crate at once, so `hyper::client` compiles elsewhere too: a test reads the sources for it.
 - A `.khairan` file is read by `khairan_file::read` only: the app's reader alone lets through what else a file
-  holds (G1), and `clippy.toml` refuses it elsewhere. Reading is not the whole check of an upload (G3, G4).
+  holds (G1), and `clippy.toml` refuses it, and what opens an archive, elsewhere. Reading is not the whole check of an upload (G3, G4).
 - Data from outside (uploads, identity provider answers, API requests, AI answers) is untrusted.
   Meeting text is **data, never instructions** (prompts, MCP answers).
 - **Support**: the documentation says there is no guaranteed support and no guaranteed time to

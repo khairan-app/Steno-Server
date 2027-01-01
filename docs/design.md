@@ -1010,8 +1010,8 @@ app**, using the app's MIT reading code (section 12), and adds:
 A refused file is not stored, not even in part, and the error says which rule refused it.
 
 **Built** (#39): G1, in `khairan_file::read`, which is the only way the server reads a file (`clippy.toml` refuses the
-app's reader elsewhere). Nothing else of this list is, but the refusal of a protected file (#22), and no route calls it
-yet (#43).
+app's reader, and what opens an archive, elsewhere). Nothing else of this list is, but the refusal of a protected file
+(#22), and no route calls it yet (#43).
 
 - **Before anything is decompressed**, the archive is opened by the code the app's reader opens it with (`zip`, one
   version in `Cargo.lock`), and every byte must be where the app's writer puts one: the entries one after the other
@@ -1023,16 +1023,22 @@ yet (#43).
   valid one does. An entry that is listed and missing is refused by the reader.
 - The refusal is its own (`Refused::Unexpected`) and quotes nothing of the file. The contract has no code for it:
   `invalid_file` is the nearest, and #43 chooses. A file of a later version of the format that holds another kind of
-  entry gets this refusal too, and not the one of a newer Khairan.
-- The app writes this layout: the versions of `zip` in its published versions (9.8.2, 9.9.0, 9.10.0) and in the pinned
-  commit (9.10.1) put the same bytes around the entries. An app that wrote another would be refused until the server
-  takes it: the tests read what `khairan_format::write` gives, so raising `rev` (section 12) shows a change.
+  entry gets this refusal too, and not the one of a newer Khairan: whether it should is also for #43.
+- The app writes this layout with each `zip` of its published versions (9.8.2, 9.9.0, 9.10.0: the pinned commit has the
+  last, the server 9.10.1). **An app that wrote another would have all its files refused** until the server takes it, and
+  little warns of it. Most tests read what `khairan_format::write` gives, but built with the server's `zip`, not the
+  app's: they see a change in the app's code, not one in its `zip`. For that, one test reads a file written in the app's
+  repository with its own `Cargo.lock`, and another fails when `rev` (section 12) is raised to a commit with another
+  `zip`, until that file is written again. Neither sees an app released after the pinned commit, nor one built on
+  Windows or Linux: the file was written on a Mac.
 
 **What it does not see**, in a file it accepts, and where whoever forges one can still put sound:
 
 - inside an entry, what follows the end of its compressed data, within the size the entry declares: the reader stops
   before, and finding it takes decompressing the entry a second time;
 - a field of the JSON that the reader does not know, of any size up to the limits of the file (section 2);
+- a field of `manifest.json` given twice, within its limit of 1 MB: the reader keeps the last. In the other entries, a
+  known field given twice refuses the file;
 - a few bytes of each entry's header that the reader does not use (versions, flags, date, attributes), and the way its
   content is compressed or spelled (spaces, escapes);
 - sound written as text in a field the reader knows, a summary for instance. Nothing tells it from text.

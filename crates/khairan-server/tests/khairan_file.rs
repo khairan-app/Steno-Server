@@ -3,7 +3,11 @@
 #![cfg(test)]
 
 use std::io::{Cursor, Write};
+use std::path::Path;
+use std::process::Command;
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use khairan_format::limits::{MAX_FILE_BYTES, MAX_PROJECT_MEETINGS, MAX_SUMMARY_BYTES, MAX_TITLE};
 use khairan_format::{
     FORMAT, KIND_MEETING, KIND_PROJECT, Manifest, NOTE_MARK, ProjectTemplate, SharedAction, SharedChapter, SharedCheck, SharedDecision,
@@ -683,11 +687,93 @@ fn what_hides_inside_an_entry_is_not_seen() {
         (&format!("meetings/{}.json", id(1)), &serde_json::to_vec(&content).unwrap()),
     ]);
 
-    for bytes in [behind.bytes(), unknown] {
+    // The manifest alone goes through a reading that keeps the last of two fields of one name.
+    let listed = serde_json::to_string(&manifest(KIND_MEETING, vec![id(1)])).unwrap();
+    let twice = zip_of(&[
+        ("manifest.json", listed.replacen('{', &format!("{{\"sender\":\"{}\",", "b2dn".repeat(1024)), 1).as_bytes()),
+        (&format!("meetings/{}.json", id(1)), &serde_json::to_vec(&full(1)).unwrap()),
+    ]);
+
+    for bytes in [behind.bytes(), unknown, twice] {
         assert!(bytes.len() > clean.len());
         let file = read(&bytes).unwrap();
         assert_eq!(write(&file.manifest, file.project.as_ref(), &file.meetings).unwrap(), clean);
     }
+}
+
+#[test]
+fn a_known_field_given_twice_outside_the_manifest_is_invalid() {
+    let listed = manifest(KIND_PROJECT, vec![id(1)]);
+    let parts = [serde_json::to_string(&project()).unwrap(), serde_json::to_string(&full(1)).unwrap()];
+    let file = |part: usize, before: &str, field: &str| {
+        let mut parts = parts.clone();
+        assert!(parts[part].contains(before));
+        parts[part] = parts[part].replacen(before, &format!("{before}{field}"), 1);
+        zip_of(&[
+            ("manifest.json", &serde_json::to_vec(&listed).unwrap()),
+            ("project.json", parts[0].as_bytes()),
+            (&format!("meetings/{}.json", id(1)), parts[1].as_bytes()),
+        ])
+    };
+    assert!(read(&file(0, "{", "")).is_ok());
+    for (part, before, field) in [
+        (0, "{", r#""share_id":"hidden","#),
+        (0, r#""template":{"#, r#""context":"hidden","#),
+        (1, "{", r#""title":"hidden","#),
+        (1, r#""summary":{"#, r#""markdown":"hidden","#),
+        (1, r#""segments":[{"#, r#""text":"hidden","#),
+    ] {
+        assert_eq!(refusal(&file(part, before, field)), Refused::Invalid, "{before}{field}");
+    }
+}
+
+/// The `zip` of the app at the pinned commit, by its own `Cargo.lock`: what wrote [`BY_THE_APP`].
+const APP_ZIP: &str = "9.10.0";
+
+/// An invented project file, with one meeting, that `khairan_format::write` wrote in the app's own
+/// repository at the pinned commit, with the app's `Cargo.lock`. The `write` the other tests call is
+/// built with this server's `zip`, which may not be the app's. 9.8.2 and 9.9.0, in older published
+/// versions of the app, give the same bytes.
+const BY_THE_APP: &str = "\
+    UEsDBBQAAAAIAAAAIQBKPDbUlwAAAOgAAAANAAAAbWFuaWZlc3QuanNvbkVM0QrCMBB771cc9+xGW0Sk3+GTIqNsN6nOa2mrCOK/S9uJ4Qgkl+QtAHD2\
+    8W4zGsCUiT1uivmkmJxnNKCqvjmeSiREf6UxtxC9go+ZpqHVtdS7TqpO6oOSRpY7tqANYfgvou5Vr9onEU8U0QA/lqU6OVpOY3ShbM52SVTtO1F2fElo\
+    4CQAAFCu6CptC+1/coVCAXAWny9QSwMEFAAAAAgAAAAhAKTp/DWPAAAAAgEAAAwAAABwcm9qZWN0Lmpzb25djsEKg0AMRO/7FSHnFjz00PoL/QgJGrcL\
+    MVvWCC3iv0tEoTWHgXmTgZkDAI4vKtykDmvAar/rJjeX+2Gr6rEpXrxlPLyFjLGGOQAAoNLgDp/JePsBwDar8cccH+inqJPIToU0ThRPtM2lsJClrOdA\
+    +9SxWiLBGnqSkfeosDnP2nT0Hf9rFFl9jKMAsIRlBVBLAwQUAAAACAAAACEAU/kfQpIAAADmAAAAMgAAAG1lZXRpbmdzLzAwMDAwMDAwLTAwMDAtNDAw\
+    MC04MDAwLTAwMDAwMDAwMDAwMS5qc29uRcrBCsIwEATQX5E5p7AtIpo/8O5JkbI0KwZjDMm2IuK/iyXFOQy8Yd4oV87SewcLqmnmWv9qu7CmhYF6DQKL\
+    fZwkqrhVlsnLEwZFOau4nhUWHXWbhtqGugPtLJElOsJAoquPOIZgMHAIPae0uIz3O+fXwiyXAns6GzgZfPGPWMmD/lGS8E1yVeKsfvCJo87L5wtQSwEC\
+    FAMUAAAACAAAACEASjw21JcAAADoAAAADQAAAAAAAAAAAAAApIEAAAAAbWFuaWZlc3QuanNvblBLAQIUAxQAAAAIAAAAIQCk6fw1jwAAAAIBAAAMAAAA\
+    AAAAAAAAAACkgcIAAABwcm9qZWN0Lmpzb25QSwECFAMUAAAACAAAACEAU/kfQpIAAADmAAAAMgAAAAAAAAAAAAAApIF7AQAAbWVldGluZ3MvMDAwMDAw\
+    MDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxLmpzb25QSwUGAAAAAAMAAwDVAAAAXQIAAAAA";
+
+#[test]
+fn a_file_written_with_the_apps_own_zip_is_read() {
+    let bytes = STANDARD.decode(BY_THE_APP).unwrap();
+    let file = read(&bytes).unwrap();
+    assert_eq!(file.project.unwrap().template.name, "Kite");
+    assert_eq!(file.meetings, [bare(1)]);
+}
+
+#[test]
+fn the_file_written_by_the_app_is_from_the_zip_of_the_pinned_commit() {
+    let cargo = |args: &[&str]| {
+        let out = Command::new(env!("CARGO")).args(args).current_dir(env!("CARGO_MANIFEST_DIR")).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap()
+    };
+    // For this computer only: the crates of the others may not be here.
+    let version = cargo(&["-vV"]);
+    let host = version.lines().find_map(|line| line.strip_prefix("host: ")).unwrap();
+    let metadata = cargo(&["metadata", "--format-version", "1", "--offline", "--locked", "--filter-platform", host]);
+    let metadata: serde_json::Value = serde_json::from_str(&metadata).unwrap();
+    let format = metadata["packages"].as_array().unwrap().iter().find(|p| p["name"] == "khairan-format").unwrap();
+    // <the app's repository>/crates/khairan-format/Cargo.toml
+    let app = Path::new(format["manifest_path"].as_str().unwrap()).ancestors().nth(3).unwrap();
+    let lock = std::fs::read_to_string(app.join("Cargo.lock")).unwrap();
+    assert!(
+        lock.contains(&format!("name = \"zip\"\nversion = \"{APP_ZIP}\"\n")),
+        "the app changed its `zip`: write BY_THE_APP again in its repository, at the pinned commit"
+    );
 }
 
 #[test]

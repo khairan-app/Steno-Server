@@ -5,8 +5,8 @@
 //!
 //! The reader passes over what it does not look for, audio included, so [`read`] first checks that
 //! the file holds nothing else (guarantee G1, docs/design.md section 7): the manifest, the project of
-//! a project file and the meetings the manifest lists, with no byte outside them. There is no other
-//! way to read a file here: `clippy.toml` refuses a call to the app's reader anywhere else.
+//! a project file and the meetings the manifest lists, with no byte outside them. Nothing else may
+//! read a file here: `clippy.toml` refuses the app's reader, and what opens an archive, anywhere else.
 //!
 //! **It is not the whole check of an upload.** Still to come, before the store takes a file: a
 //! confidential project or an excluded title (G3), and a transcript the file did not tick or the
@@ -78,6 +78,7 @@ struct Entries {
 /// What the archive `bytes` holds, refused if any of it cannot be part of a Khairan file. Nothing is
 /// decompressed. The archive is opened as the reader opens it, by the same code: what one finds under
 /// a name, the other does too.
+#[expect(clippy::disallowed_methods, reason = "the check itself")]
 fn entries(bytes: &[u8]) -> Result<Entries, Refused> {
     if bytes.len() > MAX_FILE_BYTES {
         return Err(Refused::TooLarge);

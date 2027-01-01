@@ -2,10 +2,15 @@ allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-panic-in-tests = true
 allow-dbg-in-tests = true
-# Guarantee G1: these read a file without refusing what else it holds.
+# Guarantee G1: these read a file, or open an archive, without refusing what else it holds.
 disallowed-methods = [
     { path = "khairan_format::read", reason = "khairan_file::read checks that the file holds nothing else" },
     { path = "khairan_format::check", reason = "khairan_file::read checks that the file holds nothing else" },
     { path = "khairan_format::unlock", reason = "khairan_file::read checks that the file holds nothing else" },
     { path = "khairan_format::archive::open", reason = "khairan_file::read checks that the file holds nothing else" },
+    { path = "zip::ZipArchive::new", reason = "khairan_file::read checks that the file holds nothing else" },
+    { path = "zip::ZipArchive::with_config", reason = "khairan_file::read checks that the file holds nothing else" },
+    { path = "zip::read::read_zipfile_from_stream", reason = "khairan_file::read checks that the file holds nothing else" },
+    { path = "zip::read::read_zipfile_from_stream_with_compressed_size", reason = "khairan_file::read checks that the file holds nothing else" },
+    { path = "zip::read::read_zipfile_from_stream_with_options", reason = "khairan_file::read checks that the file holds nothing else" },
 ]
