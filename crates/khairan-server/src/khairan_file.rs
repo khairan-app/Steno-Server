@@ -8,18 +8,24 @@
 //! a project file and the meetings the manifest lists, with no byte outside them. Nothing else may
 //! read a file here: `clippy.toml` refuses the app's reader, and what opens an archive, anywhere else.
 //!
-//! **It is not the whole check of an upload.** Still to come, before the store takes a file: a
-//! confidential project or an excluded title (G3), and a transcript the file did not tick or the
-//! administrator forbids (G4). Nor does it see what hides inside an entry, such as a field the reader
-//! does not know: docs/design.md, section 7, says what.
+//! What it read is then held against the company's rules, which [`read`] asks for: nothing confidential
+//! (G3), and no transcript that the file did not tick or the administrator forbids (G4). One meeting
+//! refused refuses the whole file.
+//!
+//! **It is not the whole check of an upload**, and no route calls it yet: what depends on the request and
+//! on the clock comes with the upload (#43). Nor does it see what hides inside an entry, such as a field
+//! the reader does not know: docs/design.md, section 7, says what.
 
 use std::collections::HashSet;
 use std::io::Cursor;
 
 pub use khairan_format::SharedFile;
 use khairan_format::limits::{MAX_FILE_BYTES, MAX_PROJECT_MEETINGS};
-use khairan_format::{Error, ErrorKind};
+use khairan_format::{Error, ErrorKind, SharedMeeting};
 use zip::ZipArchive;
+
+use crate::config::Policy;
+use crate::team_settings::TeamSettings;
 
 /// Entries of the largest file: the manifest, `project.json` and its meetings.
 const MAX_ENTRIES: usize = MAX_PROJECT_MEETINGS + 2;
@@ -40,22 +46,32 @@ pub enum Refused {
     /// It holds something a Khairan file does not: an entry its manifest does not list, or bytes that
     /// belong to no entry. It may be audio, which the server never takes (guarantee G1).
     Unexpected,
+    /// A project whose template is confidential (guarantee G3).
+    Confidential,
+    /// A meeting whose title holds an excluded word of the team settings (guarantee G3). Which one, and
+    /// which word, is not said.
+    ExcludedTitle,
+    /// A transcript, or what comes from one, in a file that says it has none (guarantee G4).
+    TranscriptNotTicked,
+    /// A transcript, or a file that says it has one, when the administrator forbids them (guarantee G4).
+    TranscriptForbidden,
     /// Anything else: not a Khairan file, damaged, a field missing or over its limit.
     Invalid,
 }
 
 /// The content of the `.khairan` file `bytes` (untrusted), once the file is known to hold nothing
-/// else and every field the reader knows is checked.
+/// else, every field the reader knows is checked, and the company's rules let it in: its `policy`, and
+/// the excluded titles of its `team` settings (`None` when the configuration names no file of them).
 ///
 /// It takes processor time and, for a large file, several times what the file decompresses to in
 /// memory: an async caller runs it off the async threads and bounds how many run at once.
 ///
 /// # Errors
 ///
-/// [`Refused`], for a file that holds anything but its text, one the app's reader refuses, or one
-/// protected by a password.
+/// [`Refused`], for a file that holds anything but its text, one the app's reader refuses, one
+/// protected by a password, or one the rules keep out.
 #[expect(clippy::disallowed_methods, reason = "the one place that reads a file, with the check around it")]
-pub fn read(bytes: &[u8]) -> Result<SharedFile, Refused> {
+pub fn read(bytes: &[u8], policy: &Policy, team: Option<&TeamSettings>) -> Result<SharedFile, Refused> {
     // Without a password, a protected file is only told apart: no key is derived.
     let plain = khairan_format::unlock(bytes, None).map_err(|e| refused(&e))?;
     let held = entries(&plain)?;
@@ -65,7 +81,53 @@ pub fn read(bytes: &[u8]) -> Result<SharedFile, Refused> {
     if held.project != file.project.is_some() || held.meetings != listed {
         return Err(Refused::Unexpected);
     }
+    allowed(&file, policy, team)?;
     Ok(file)
+}
+
+/// The company's rules, for the whole file: one meeting they keep out refuses it.
+fn allowed(file: &SharedFile, policy: &Policy, team: Option<&TeamSettings>) -> Result<(), Refused> {
+    if file.project.as_ref().is_some_and(|project| project.template.confidential) {
+        return Err(Refused::Confidential);
+    }
+    if team.is_some_and(|team| file.meetings.iter().any(|meeting| team.exclude(&meeting.title))) {
+        return Err(Refused::ExcludedTitle);
+    }
+    let (ticked, held) = (file.manifest.transcript, file.meetings.iter().any(holds_transcript));
+    if !policy.transcripts_allowed && (ticked || held) {
+        return Err(Refused::TranscriptForbidden);
+    }
+    if held && !ticked {
+        return Err(Refused::TranscriptNotTicked);
+    }
+    Ok(())
+}
+
+/// The meeting holds something that comes from its transcript: the sentences, the notes and chapters
+/// placed in them, the names of their speakers. The app sends none of it unless the transcript is ticked.
+///
+/// Every field is named: one the format gains does not compile until it is put on one side or the other.
+fn holds_transcript(meeting: &SharedMeeting) -> bool {
+    let SharedMeeting {
+        segments,
+        notes,
+        chapters,
+        speakers,
+        // What the app sends of every meeting. A decision, an action, the evidence of its check or a note
+        // on a link may quote what was said: they belong to the summary, and nothing tells them apart.
+        share_id: _,
+        title: _,
+        started_at: _,
+        ended_at: _,
+        call_app: _,
+        summary: _,
+        refs: _,
+        decisions: _,
+        actions: _,
+        participants: _,
+        tags: _,
+    } = meeting;
+    !(segments.is_empty() && notes.is_empty() && chapters.is_empty() && speakers.is_empty())
 }
 
 /// The entries of a file beside its manifest.

@@ -2,24 +2,38 @@
 //! invented world, and the limits are those of `khairan-format`: the app's.
 #![cfg(test)]
 
+mod common;
+
 use std::io::{Cursor, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Instant;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use common::Folder;
 use khairan_format::limits::{MAX_FILE_BYTES, MAX_PROJECT_MEETINGS, MAX_SUMMARY_BYTES, MAX_TITLE};
 use khairan_format::{
     FORMAT, KIND_MEETING, KIND_PROJECT, Manifest, NOTE_MARK, ProjectTemplate, SharedAction, SharedChapter, SharedCheck, SharedDecision,
-    SharedMeeting, SharedNote, SharedParticipant, SharedProject, SharedRef, SharedSegment, SharedSpeaker, SharedSummary, VERSION, write,
-    write_each,
+    SharedFile, SharedMeeting, SharedNote, SharedParticipant, SharedProject, SharedRef, SharedSegment, SharedSpeaker, SharedSummary,
+    VERSION, write, write_each,
 };
-use khairan_server::khairan_file::{Refused, read};
+use khairan_server::config::Policy;
+use khairan_server::khairan_file::{self, Refused};
+use khairan_server::team_settings::{self, TeamSettings};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
 /// Entries of the largest file: the manifest, `project.json` and its meetings.
 const MAX_ENTRIES: usize = MAX_PROJECT_MEETINGS + 2;
+
+const ALLOWED: Policy = Policy { transcripts_allowed: true, min_sync_interval_s: 1800, max_file_bytes: 33_554_432 };
+const FORBIDDEN: Policy = Policy { transcripts_allowed: false, ..ALLOWED };
+
+/// Reads a file as a company that has no rule of its own does.
+fn read(bytes: &[u8]) -> Result<SharedFile, Refused> {
+    khairan_file::read(bytes, &ALLOWED, None)
+}
 
 fn id(n: usize) -> String {
     format!("00000000-0000-4000-8000-{n:012}")
@@ -36,6 +50,11 @@ fn manifest(kind: &str, meetings: Vec<String>) -> Manifest {
         transcript: false,
         meetings,
     }
+}
+
+/// With its transcript.
+fn ticked(manifest: Manifest) -> Manifest {
+    Manifest { transcript: true, ..manifest }
 }
 
 fn bare(n: usize) -> SharedMeeting {
@@ -106,7 +125,8 @@ fn full(n: usize) -> SharedMeeting {
 }
 
 fn meeting_file(meeting: SharedMeeting) -> Vec<u8> {
-    write(&manifest(KIND_MEETING, vec![meeting.share_id.clone()]), None, &[meeting]).unwrap()
+    let listed = manifest(KIND_MEETING, vec![meeting.share_id.clone()]);
+    write(&Manifest { transcript: !meeting.segments.is_empty(), ..listed }, None, &[meeting]).unwrap()
 }
 
 fn project() -> SharedProject {
@@ -134,7 +154,7 @@ fn refusal(bytes: &[u8]) -> Refused {
 
 #[test]
 fn a_meeting_file_is_read_whole() {
-    let manifest = Manifest { transcript: true, ..manifest(KIND_MEETING, vec![id(1)]) };
+    let manifest = ticked(manifest(KIND_MEETING, vec![id(1)]));
     let bytes = write(&manifest, None, &[full(1)]).unwrap();
     let file = read(&bytes).unwrap();
     assert_eq!(file.manifest, manifest);
@@ -144,7 +164,7 @@ fn a_meeting_file_is_read_whole() {
 
 #[test]
 fn a_project_file_is_read_whole() {
-    let manifest = manifest(KIND_PROJECT, vec![id(1), id(2)]);
+    let manifest = ticked(manifest(KIND_PROJECT, vec![id(1), id(2)]));
     let bytes = write(&manifest, Some(&project()), &[full(1), bare(2)]).unwrap();
     let file = read(&bytes).unwrap();
     assert_eq!(file.manifest, manifest);
@@ -651,9 +671,9 @@ fn a_refusal_says_nothing_of_the_file() {
 #[test]
 #[expect(clippy::disallowed_methods, reason = "the reader alone, to compare")]
 fn every_kind_of_file_the_app_writes_is_read() {
-    let one = manifest(KIND_MEETING, vec![id(1)]);
+    let one = ticked(manifest(KIND_MEETING, vec![id(1)]));
     let none = manifest(KIND_PROJECT, vec![]);
-    let many = manifest(KIND_PROJECT, (0..50).map(id).collect());
+    let many = ticked(manifest(KIND_PROJECT, (0..50).map(id).collect()));
     let long = SharedMeeting {
         segments: (0..5_000)
             .map(|n| SharedSegment { text: format!("Sentence {n} about the kite, é, 風."), ..full(1).segments.remove(0) })
@@ -683,12 +703,12 @@ fn what_hides_inside_an_entry_is_not_seen() {
     let mut content = serde_json::to_value(full(1)).unwrap();
     content["recording"] = serde_json::Value::from(hidden);
     let unknown = zip_of(&[
-        ("manifest.json", &serde_json::to_vec_pretty(&manifest(KIND_MEETING, vec![id(1)])).unwrap()),
+        ("manifest.json", &serde_json::to_vec_pretty(&ticked(manifest(KIND_MEETING, vec![id(1)]))).unwrap()),
         (&format!("meetings/{}.json", id(1)), &serde_json::to_vec(&content).unwrap()),
     ]);
 
     // The manifest alone goes through a reading that keeps the last of two fields of one name.
-    let listed = serde_json::to_string(&manifest(KIND_MEETING, vec![id(1)])).unwrap();
+    let listed = serde_json::to_string(&ticked(manifest(KIND_MEETING, vec![id(1)]))).unwrap();
     let twice = zip_of(&[
         ("manifest.json", listed.replacen('{', &format!("{{\"sender\":\"{}\",", "b2dn".repeat(1024)), 1).as_bytes()),
         (&format!("meetings/{}.json", id(1)), &serde_json::to_vec(&full(1)).unwrap()),
@@ -703,7 +723,7 @@ fn what_hides_inside_an_entry_is_not_seen() {
 
 #[test]
 fn a_known_field_given_twice_outside_the_manifest_is_invalid() {
-    let listed = manifest(KIND_PROJECT, vec![id(1)]);
+    let listed = ticked(manifest(KIND_PROJECT, vec![id(1)]));
     let parts = [serde_json::to_string(&project()).unwrap(), serde_json::to_string(&full(1)).unwrap()];
     let file = |part: usize, before: &str, field: &str| {
         let mut parts = parts.clone();
@@ -724,6 +744,163 @@ fn a_known_field_given_twice_outside_the_manifest_is_invalid() {
         (1, r#""segments":[{"#, r#""text":"hidden","#),
     ] {
         assert_eq!(refusal(&file(part, before, field)), Refused::Invalid, "{before}{field}");
+    }
+}
+
+// What the company's rules keep out (guarantees G3 and G4). Each file below is a valid one.
+
+/// Team settings that exclude `words`.
+fn excluding(words: &[&str]) -> TeamSettings {
+    let words = serde_json::to_string(words).unwrap();
+    let folder = Folder::new();
+    team_settings::load(&folder.file("team.toml", &format!("[privacy]\nexcluded_titles = {words}\n"), 0o600)).unwrap()
+}
+
+fn titled(n: usize, title: &str) -> SharedMeeting {
+    SharedMeeting { title: title.into(), ..bare(n) }
+}
+
+/// A project file of these meetings.
+fn project_file(ticked: bool, meetings: &[SharedMeeting]) -> Vec<u8> {
+    let listed = manifest(KIND_PROJECT, meetings.iter().map(|m| m.share_id.clone()).collect());
+    write(&Manifest { transcript: ticked, ..listed }, Some(&project()), meetings).unwrap()
+}
+
+#[test]
+fn upload_rejects_confidential_template() {
+    let file = |confidential: bool, meetings: &[SharedMeeting]| {
+        let project = SharedProject { template: ProjectTemplate { confidential, ..project().template }, ..project() };
+        write(&manifest(KIND_PROJECT, meetings.iter().map(|m| m.share_id.clone()).collect()), Some(&project), meetings).unwrap()
+    };
+    for meetings in [&[][..], &[bare(1)]] {
+        assert_eq!(read(&file(true, meetings)), Err(Refused::Confidential));
+        assert_eq!(read(&file(false, meetings)).unwrap().meetings, meetings);
+    }
+}
+
+#[test]
+fn upload_rejects_excluded_title() {
+    let team = excluding(&["Annual review", "Rémunération"]);
+    let refusal = |bytes: &[u8], team: Option<&TeamSettings>| khairan_file::read(bytes, &ALLOWED, team).err();
+    let (secret, other) = ("Ada: REMUNERATION 2026", "Kite review");
+
+    assert_eq!(refusal(&meeting_file(titled(1, secret)), Some(&team)), Some(Refused::ExcludedTitle));
+    assert_eq!(refusal(&meeting_file(titled(1, other)), Some(&team)), None);
+    // No word, no list, no file of settings: nothing is excluded.
+    for none in [Some(&excluding(&[])), Some(&excluding(&["", " ** "])), None] {
+        assert_eq!(refusal(&meeting_file(titled(1, secret)), none), None);
+    }
+
+    // One of them refuses the whole project file, wherever it is.
+    for at in 0..3 {
+        let meetings: Vec<_> = (0..3).map(|n| titled(n, if n == at { secret } else { other })).collect();
+        assert_eq!(refusal(&project_file(false, &meetings), Some(&team)), Some(Refused::ExcludedTitle), "{at}");
+    }
+    let meetings: Vec<_> = (0..3).map(|n| titled(n, other)).collect();
+    assert_eq!(refusal(&project_file(false, &meetings), Some(&team)), None);
+}
+
+/// What the app's own code answered: `PrivacySettings::title_excluded`, with `text.rs` at the pinned
+/// commit, was run on each word and title. To add a case, run it there; never write its answer by hand.
+const TITLES: &str = include_str!("excluded-titles.json");
+
+#[test]
+fn a_title_is_excluded_when_the_app_says_so() {
+    let cases: Vec<serde_json::Value> = serde_json::from_str(TITLES).unwrap();
+    for case in &cases {
+        let (word, title) = (case["word"].as_str().unwrap(), case["title"].as_str().unwrap());
+        let expected = case["excluded"].as_bool().unwrap().then_some(Refused::ExcludedTitle);
+        // Alone, and among words that hold nothing of these titles.
+        for words in [&[word][..], &["zzz", word, "0zz", "컬"]] {
+            let refused = khairan_file::read(&meeting_file(titled(1, title)), &ALLOWED, Some(&excluding(words))).err();
+            assert_eq!(refused, expected, "{case}");
+        }
+    }
+    assert_eq!(cases.len(), 87);
+}
+
+#[test]
+fn upload_rejects_segments_without_flag() {
+    let SharedMeeting { segments, notes, chapters, speakers, .. } = full(1);
+    // All that the app sends when the transcript is not ticked.
+    let without = SharedMeeting { segments: vec![], notes: vec![], chapters: vec![], speakers: vec![], ..full(1) };
+    let with = [
+        ("sentences", SharedMeeting { segments: segments.clone(), ..without.clone() }),
+        ("notes", SharedMeeting { notes, ..without.clone() }),
+        ("chapters", SharedMeeting { segments, chapters, ..without.clone() }),
+        ("speakers", SharedMeeting { speakers, ..without.clone() }),
+        ("all of them", full(1)),
+    ];
+    let meeting = |ticked: bool, meeting: &SharedMeeting| {
+        let listed = Manifest { transcript: ticked, ..manifest(KIND_MEETING, vec![id(1)]) };
+        read(&write(&listed, None, std::slice::from_ref(meeting)).unwrap())
+    };
+    for (what, held) in &with {
+        assert_eq!(meeting(false, held), Err(Refused::TranscriptNotTicked), "{what}");
+        assert_eq!(meeting(true, held).unwrap().meetings, std::slice::from_ref(held), "{what}");
+        // One of them refuses the whole project file, wherever it is.
+        for meetings in [[held.clone(), bare(2)], [bare(2), held.clone()]] {
+            assert_eq!(read(&project_file(false, &meetings)), Err(Refused::TranscriptNotTicked), "{what}");
+            assert_eq!(read(&project_file(true, &meetings)).unwrap().meetings, meetings, "{what}");
+        }
+    }
+    for ticked in [false, true] {
+        assert_eq!(meeting(ticked, &without).unwrap().meetings, std::slice::from_ref(&without));
+        assert_eq!(read(&project_file(ticked, &[bare(2), without.clone()])).unwrap().meetings, [bare(2), without.clone()]);
+    }
+}
+
+#[test]
+fn upload_rejects_transcript_when_forbidden() {
+    let without = SharedMeeting { segments: vec![], notes: vec![], chapters: vec![], speakers: vec![], ..full(1) };
+    for (ticked, meetings) in [
+        (true, [full(1), bare(2)]),
+        (true, [bare(2), full(1)]),
+        // Ticked with nothing to show for it, and sent without being ticked: the rule says no to both.
+        (true, [without.clone(), bare(2)]),
+        (false, [bare(2), full(1)]),
+    ] {
+        let bytes = project_file(ticked, &meetings);
+        assert_eq!(khairan_file::read(&bytes, &FORBIDDEN, None), Err(Refused::TranscriptForbidden));
+    }
+    assert_eq!(khairan_file::read(&meeting_file(full(1)), &FORBIDDEN, None), Err(Refused::TranscriptForbidden));
+
+    // The rest of the same meeting, and the same file where the rule is not set.
+    let bytes = project_file(false, &[without.clone(), bare(2)]);
+    assert_eq!(khairan_file::read(&bytes, &FORBIDDEN, None).unwrap().meetings, [without, bare(2)]);
+    assert_eq!(read(&project_file(true, &[full(1), bare(2)])).unwrap().meetings, [full(1), bare(2)]);
+}
+
+/// ```text
+/// cargo test --release -p khairan-server --test khairan_file the_longest -- --ignored --nocapture
+/// ```
+///
+/// The largest project, each title as long as it gets, against as many words as team settings hold (1 MB).
+/// The figures are in docs/design.md, section 7.
+#[test]
+#[ignore = "a measure, run by hand in a release build"]
+fn the_longest_titles_against_the_most_words() {
+    // A Hangul syllable is three letters once taken apart: the longest a title becomes.
+    let syllable = "각";
+    for (what, words) in [
+        ("as many words as the app keeps, of the length it keeps", (100..600).map(|n| format!("{}{n}", syllable.repeat(97))).collect()),
+        ("short words, 1 MB", (0..110_000).map(|n| format!("{n:x}")).collect::<Vec<_>>()),
+        ("words that start as the titles do, 1 MB", (1..780).map(|n| format!("{}{n}", syllable.repeat(n))).collect()),
+    ] {
+        let words: Vec<_> = words.iter().map(String::as_str).collect();
+        let start = Instant::now();
+        let team = excluding(&words);
+        let loaded = start.elapsed();
+        let title = syllable.repeat(MAX_TITLE);
+        let meetings: Vec<_> = (0..MAX_PROJECT_MEETINGS).map(|n| titled(n, &title)).collect();
+        let bytes = project_file(false, &meetings);
+        let timed = |team: Option<&TeamSettings>| {
+            let start = Instant::now();
+            khairan_file::read(&bytes, &ALLOWED, team).unwrap();
+            start.elapsed()
+        };
+        let (without, with) = (timed(None), timed(Some(&team)));
+        println!("{what}, {}: settings read in {loaded:?}; the file in {without:?}, with its titles checked in {with:?}", words.len());
     }
 }
 
@@ -754,8 +931,8 @@ fn a_file_written_with_the_apps_own_zip_is_read() {
     assert_eq!(file.meetings, [bare(1)]);
 }
 
-#[test]
-fn the_file_written_by_the_app_is_from_the_zip_of_the_pinned_commit() {
+/// The app's repository at the pinned commit, where cargo put it.
+fn app() -> PathBuf {
     let cargo = |args: &[&str]| {
         let out = Command::new(env!("CARGO")).args(args).current_dir(env!("CARGO_MANIFEST_DIR")).output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
@@ -768,12 +945,45 @@ fn the_file_written_by_the_app_is_from_the_zip_of_the_pinned_commit() {
     let metadata: serde_json::Value = serde_json::from_str(&metadata).unwrap();
     let format = metadata["packages"].as_array().unwrap().iter().find(|p| p["name"] == "khairan-format").unwrap();
     // <the app's repository>/crates/khairan-format/Cargo.toml
-    let app = Path::new(format["manifest_path"].as_str().unwrap()).ancestors().nth(3).unwrap();
-    let lock = std::fs::read_to_string(app.join("Cargo.lock")).unwrap();
+    Path::new(format["manifest_path"].as_str().unwrap()).ancestors().nth(3).unwrap().to_owned()
+}
+
+#[test]
+fn the_file_written_by_the_app_is_from_the_zip_of_the_pinned_commit() {
+    let lock = std::fs::read_to_string(app().join("Cargo.lock")).unwrap();
     assert!(
         lock.contains(&format!("name = \"zip\"\nversion = \"{APP_ZIP}\"\n")),
         "the app changed its `zip`: write BY_THE_APP again in its repository, at the pinned commit"
     );
+}
+
+#[test]
+fn titles_are_compared_with_the_rule_of_the_pinned_commit() {
+    let app = app();
+    let read = |path: PathBuf| std::fs::read_to_string(path).unwrap();
+    // The code of a function, without the comments, which the copy has in English.
+    let code = |source: &str, function: &str| {
+        let (_, after) = source.split_once(&format!("fn {function}(")).unwrap_or_else(|| panic!("no `{function}`"));
+        let body = after.split_once("\n}\n").unwrap().0;
+        body.lines().filter(|line| !line.trim_start().starts_with("//")).map(|line| format!("{line}\n")).collect::<String>()
+    };
+    let (here, there) =
+        (read(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/from_app.rs")), read(app.join("crates/khairan-core/src/text.rs")));
+    for function in ["normalize", "normalize_keep"] {
+        assert_eq!(code(&here, function), code(&there, function), "the app changed `{function}`: copy it again, and run TITLES again");
+    }
+    let rule = "let t = crate::text::normalize(title);
+        self.excluded_titles.iter().map(|w| crate::text::normalize(w)).any(|w| !w.is_empty() && t.contains(&w))";
+    assert!(read(app.join("crates/khairan-core/src/settings/mod.rs")).contains(rule), "the app changed `title_excluded`");
+
+    // And with the same tables.
+    let tables = |lock: PathBuf| {
+        let lock = read(lock);
+        let (_, after) = lock.split_once("name = \"unicode-normalization\"\nversion = ").unwrap();
+        after.lines().next().unwrap().to_owned()
+    };
+    let server = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.lock");
+    assert_eq!(tables(server), tables(app.join("Cargo.lock")), "raise `unicode-normalization` with the app's");
 }
 
 #[test]

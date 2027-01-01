@@ -29,6 +29,9 @@ serde_json = "1.0.157"
 tokio = { version = "1.54.2", default-features = false, features = ["rt-multi-thread", "net", "signal", "time", "sync", "io-util", "fs"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
 toml = { version = "1.2.3", default-features = false, features = ["display", "parse", "serde", "std"] }
+# Titles are compared with the team's excluded words as the app compares them (guarantee G3), so with its tables: the
+# version of its `Cargo.lock`, which tests/khairan_file.rs checks.
+unicode-normalization = "0.1.26"
 # The list of an archive's entries, which `khairan-format` does not give (guarantee G1). The same version as its own,
 # so that both find the entries the same way: tests/khairan_file.rs fails on a second one in Cargo.lock.
 zip = { version = "9.10.1", default-features = false }
