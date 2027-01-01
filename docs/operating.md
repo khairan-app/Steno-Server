@@ -349,8 +349,12 @@ AI a person uses. An import undoes nothing: removing a line, or the whole key, l
 already applied.
 
 - The server refuses to start on a file it cannot read, that anybody can write to, that is over 1 MB, that is not TOML, whose `steno_format`
-  is not 1, or that holds `[company_ai]`, which is kept for later. `check-config` says the same without starting.
-- It does not check each setting. A file that the app refuses changes nothing on anybody's computer.
+  is not 1, that holds `[company_ai]`, which is kept for later, or whose `privacy.excluded_titles` is not a list of texts.
+  `check-config` says the same without starting.
+- It does not check each other setting. A file that the app refuses changes nothing on anybody's computer.
+- A word of `privacy.excluded_titles` is looked for anywhere in a title, without case or accents: a short one is found
+  inside longer words too. The app makes such a meeting confidential. The server will refuse one that is sent all the
+  same, once meetings can be shared.
 - It hands the file out written again, **without its comments**, and without
   `privacy.transcript_retention_days` and `privacy.audio_retention_days`, which it says at start.
 - Whoever can write the file chooses these settings: keep it as you keep the configuration. It is not part of a

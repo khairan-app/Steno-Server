@@ -131,7 +131,8 @@ someone else from selling it.
 
 The Khairan app stays under MIT and never depends on this repository's code. This repository may
 reuse MIT code from the app, keeping its notice: the parts of the app's style that the web
-application copies are in [`web/src/from-app/`](web/src/from-app/), which stays under MIT.
+application copies are in [`web/src/from-app/`](web/src/from-app/), and how the app compares titles in
+[`from_app.rs`](crates/khairan-server/src/from_app.rs). Both stay under MIT.
 
 ## Building
 

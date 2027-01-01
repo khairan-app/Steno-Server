@@ -367,11 +367,15 @@ fn the_team_settings_are_checked_at_start_and_what_is_left_out_is_said() {
     assert_eq!(log.lines().count(), 1, "{log}");
     assert!(log.contains("\"policy\":\"team_settings\""), "{log}");
 
-    let config = with_file("\nsteno_format = 2\n");
-    let out = checked(&config);
-    let why = String::from_utf8(out.stderr).unwrap();
-    let expected = format!("policy.team_settings_file: {}: line 2: steno_format must be 1 or absent\n", file.display());
-    assert_eq!((out.status.success(), why.as_str()), (false, expected.as_str()));
-    fails_in_one_sentence(&config, expected.trim_end());
+    for (text, why) in [
+        ("\nsteno_format = 2\n", "line 2: steno_format must be 1 or absent"),
+        ("[privacy]\nexcluded_titles = \"Orbis\"\n", "line 2: privacy.excluded_titles must be a list of texts"),
+    ] {
+        with_file(text);
+        let out = checked(&config);
+        let expected = format!("policy.team_settings_file: {}: {why}\n", file.display());
+        assert_eq!((out.status.success(), String::from_utf8(out.stderr).unwrap()), (false, expected.clone()));
+        fails_in_one_sentence(&config, expected.trim_end());
+    }
     assert!(command(&["audit", "verify", "--config", &config]).output().unwrap().status.success());
 }
