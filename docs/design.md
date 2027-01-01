@@ -1033,19 +1033,25 @@ and G4 (#42, below) are built too. No route calls it yet (#43).
   `zip`, until that file is written again. Neither sees an app released after the pinned commit, nor one built on
   Windows or Linux: the file was written on a Mac.
 
-**Built** (#42): G3 and G4, in the same `khairan_file::read`. It asks for the policy and the team settings, so whoever
-reads a file says which rules apply. Each rule has its own refusal, for the whole file: one meeting of a project file
-refuses all of it, and nothing of it is given back. A refusal is a name alone: no title, no excluded word, no text.
+**Built** (#42): G3 and G4, in the same `khairan_file::read`. It asks for the `UploadRules`, which are made from what
+the server loaded at start (`http::Info`) and from nothing else: a route can neither leave them out nor write its own.
+Each rule has its own refusal, for the whole file: one meeting of a project file refuses all of it, and nothing of it is
+given back. A refusal is a name alone: no title, no excluded word, no text.
 
 - **Titles are compared as the app compares them**: without case or accents, composed or not, `œ` as `oe`, `æ` as `ae`,
   punctuation as a space, but a dash or an underscore inside a word. A word is found inside another (`RH` in `Marhaba`),
-  and one that is only punctuation excludes nothing. The rule is a copy of the app's (`from_app.rs`; the originals are `title_excluded` in `settings/mod.rs` and
-  `normalize` in `text.rs`, of `crates/khairan-core/src`), with the same version of its Unicode tables. A test compares
-  both with the pinned commit (section 12). `tests/excluded-titles.json` holds what the app's code answered to 87 cases.
-  Residual: letters and lower case come from the standard library of the compiler each is built with.
+  and one with no letter and no digit excludes nothing. The rule is a copy of the app's (`from_app.rs`; the originals
+  are `title_excluded` in `settings/mod.rs` and `normalize` in `text.rs`, of `crates/khairan-core/src`), with the same
+  version of its Unicode tables. A test compares both, whole, with the pinned commit (section 12).
+  `tests/excluded-titles.json` holds what the app's code answered to 87 cases. Residual: letters and lower case come
+  from the standard library of the compiler each is built with.
 - The app keeps the first 500 words of at most 100 characters and drops the others. The server uses them all, so it may
   refuse a title that the app lets through, never the reverse for the words of this file. Words that a person added on
   their own computer are not known here.
+- A meeting without a title is sent by the app under « Réunion » or « Meeting », which is compared as any title. A word
+  found in it (`union`) refuses such a meeting, which the app does not hold for confidential.
+- A key that is not known is ignored, as in the app: `excluded_title` excludes nothing. The server says at start, and
+  `check-config` says, how many words are in effect, zero included.
 - **What comes from the transcript** is the sentences, the notes, the chapters and the names of the speakers. The app
   sends none of it when the transcript is not ticked; it never writes `speakers` at all. Chapters without sentences are
   refused by the reader already. A field that the format gains does not compile until it is put on one side.
@@ -1068,7 +1074,7 @@ refuses all of it, and nothing of it is given back. A refusal is a name alone: n
 - a field of `manifest.json` given twice, within its limit of 1 MB: the reader keeps the last. In the other entries, a
   known field given twice refuses the file;
 - what the reader corrects or leaves out: the `kind` of a note without text, the `status` of an action, a tag that is
-  too long;
+  too long, a speaker without a name to show, whose label may be 200 characters;
 - a few bytes of each entry's header that the reader does not use (versions, flags, date, attributes), and the way its
   content is compressed or spelled (spaces, escapes);
 - sound written as text in a field the reader knows, a summary for instance. Nothing tells it from text.

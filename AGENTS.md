@@ -231,9 +231,9 @@ Do not settle these in code, in a pull request or in documentation. Write them u
 - Anything that connects goes through `khairan-server-outbound`. Cargo turns a feature on for every
   crate at once, so `hyper::client` compiles elsewhere too: a test reads the sources for it.
 - A `.khairan` file is read by `khairan_file::read` only: the app's reader alone lets through what else a file
-  holds (G1), and `clippy.toml` refuses it, and what opens an archive, elsewhere. It asks for the policy and the team
-  settings, and applies G3 and G4: pass the server's own, never a made-up policy or `None` in their place. Reading is
-  still not the whole check of an upload (docs/design.md, section 7).
+  holds (G1), and `clippy.toml` refuses it, and what opens an archive, elsewhere. It applies G3 and G4 from
+  the `UploadRules`, made from the server's `Info` alone: give them no other constructor. Reading is still not the whole
+  check of an upload (docs/design.md, section 7).
 - `crates/khairan-server/src/from_app.rs` is a copy of the app's comparison of titles, under MIT: never change it here. When
   `khairan-format`'s `rev` is raised and its test fails, copy it again, and write `tests/excluded-titles.json` from what the
   app's code answers, never by hand.

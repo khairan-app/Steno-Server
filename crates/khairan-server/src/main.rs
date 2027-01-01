@@ -207,8 +207,12 @@ async fn listen(config: Config, info: Info, data: Data, updated: bool) -> Result
         let kept = "the database is kept as it was for 30 days, as server.db.before-update in the data directory";
         log(Line::info("database_updated").said("why", kept));
     }
-    if let Some(why) = info.team_settings.as_deref().and_then(TeamSettings::left_out) {
-        log(Line::warn("team_settings_left_out").said("why", &why));
+    if let Some(team) = info.team_settings.as_deref() {
+        let words = u64::try_from(team.excluded_titles()).unwrap_or(u64::MAX);
+        log(Line::info("team_settings_loaded").number("excluded_titles", words));
+        if let Some(why) = team.left_out() {
+            log(Line::warn("team_settings_left_out").said("why", &why));
+        }
     }
     let metrics = Arc::new(Metrics::default());
     let limits = Limits::default();
@@ -241,8 +245,11 @@ fn team_settings_of(config: &Config) -> Result<Option<TeamSettings>, String> {
 }
 
 fn check_config(config: &Config) -> Result<(), String> {
-    if let Some(why) = team_settings_of(config)?.as_ref().and_then(TeamSettings::left_out) {
-        print(format_args!("{why}"))?;
+    if let Some(team) = team_settings_of(config)? {
+        print(format_args!("words of privacy.excluded_titles in effect: {}", team.excluded_titles()))?;
+        if let Some(why) = team.left_out() {
+            print(format_args!("{why}"))?;
+        }
     }
     print(format_args!("the configuration is valid"))
 }

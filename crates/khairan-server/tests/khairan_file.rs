@@ -7,6 +7,7 @@ mod common;
 use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 use std::time::Instant;
 
 use base64::Engine;
@@ -19,7 +20,8 @@ use khairan_format::{
     VERSION, write, write_each,
 };
 use khairan_server::config::Policy;
-use khairan_server::khairan_file::{self, Refused};
+use khairan_server::http::Info;
+use khairan_server::khairan_file::{self, Refused, UploadRules};
 use khairan_server::team_settings::{self, TeamSettings};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
@@ -27,12 +29,35 @@ use zip::{CompressionMethod, ZipWriter};
 /// Entries of the largest file: the manifest, `project.json` and its meetings.
 const MAX_ENTRIES: usize = MAX_PROJECT_MEETINGS + 2;
 
-const ALLOWED: Policy = Policy { transcripts_allowed: true, min_sync_interval_s: 1800, max_file_bytes: 33_554_432 };
-const FORBIDDEN: Policy = Policy { transcripts_allowed: false, ..ALLOWED };
+/// The rules of a server that loaded this.
+fn rules(transcripts_allowed: bool, team_settings: Option<TeamSettings>) -> UploadRules {
+    let (min_sync_interval_s, max_file_bytes) = (1800, 33_554_432);
+    UploadRules::from(&Info {
+        rules: khairan_server_store::Rules {
+            transcripts_allowed,
+            min_sync_interval_s,
+            project_creators: khairan_server_store::Creators::Everyone,
+            audit_retention_days: 365,
+            sign_in_days: 7,
+            max_file_bytes,
+            storage: Default::default(),
+            allowed_groups: None,
+            admin_group: None,
+            team_settings: None,
+        },
+        everyone_creates_projects: true,
+        old_after_days: None,
+        server_id: "6b1f0c9e-2f4a-4c55-9a51-0a9d7e3b4c21".into(),
+        name: "Orbis".into(),
+        public_url: "https://khairan.orbis.example".into(),
+        policy: Policy { transcripts_allowed, min_sync_interval_s, max_file_bytes },
+        team_settings: team_settings.map(Arc::new),
+    })
+}
 
 /// Reads a file as a company that has no rule of its own does.
 fn read(bytes: &[u8]) -> Result<SharedFile, Refused> {
-    khairan_file::read(bytes, &ALLOWED, None)
+    khairan_file::read(bytes, &rules(true, None))
 }
 
 fn id(n: usize) -> String {
@@ -749,11 +774,12 @@ fn a_known_field_given_twice_outside_the_manifest_is_invalid() {
 
 // What the company's rules keep out (guarantees G3 and G4). Each file below is a valid one.
 
-/// Team settings that exclude `words`.
-fn excluding(words: &[&str]) -> TeamSettings {
+/// The rules of a server whose team settings exclude `words`.
+fn excluding(words: &[&str]) -> UploadRules {
     let words = serde_json::to_string(words).unwrap();
     let folder = Folder::new();
-    team_settings::load(&folder.file("team.toml", &format!("[privacy]\nexcluded_titles = {words}\n"), 0o600)).unwrap()
+    let file = folder.file("team.toml", &format!("[privacy]\nexcluded_titles = {words}\n"), 0o600);
+    rules(true, Some(team_settings::load(&file).unwrap()))
 }
 
 fn titled(n: usize, title: &str) -> SharedMeeting {
@@ -781,23 +807,23 @@ fn upload_rejects_confidential_template() {
 #[test]
 fn upload_rejects_excluded_title() {
     let team = excluding(&["Annual review", "Rémunération"]);
-    let refusal = |bytes: &[u8], team: Option<&TeamSettings>| khairan_file::read(bytes, &ALLOWED, team).err();
+    let refusal = |bytes: &[u8], rules: &UploadRules| khairan_file::read(bytes, rules).err();
     let (secret, other) = ("Ada: REMUNERATION 2026", "Kite review");
 
-    assert_eq!(refusal(&meeting_file(titled(1, secret)), Some(&team)), Some(Refused::ExcludedTitle));
-    assert_eq!(refusal(&meeting_file(titled(1, other)), Some(&team)), None);
+    assert_eq!(refusal(&meeting_file(titled(1, secret)), &team), Some(Refused::ExcludedTitle));
+    assert_eq!(refusal(&meeting_file(titled(1, other)), &team), None);
     // No word, no list, no file of settings: nothing is excluded.
-    for none in [Some(&excluding(&[])), Some(&excluding(&["", " ** "])), None] {
-        assert_eq!(refusal(&meeting_file(titled(1, secret)), none), None);
+    for none in [excluding(&[]), excluding(&["", " ** "]), rules(true, None)] {
+        assert_eq!(refusal(&meeting_file(titled(1, secret)), &none), None);
     }
 
     // One of them refuses the whole project file, wherever it is.
     for at in 0..3 {
         let meetings: Vec<_> = (0..3).map(|n| titled(n, if n == at { secret } else { other })).collect();
-        assert_eq!(refusal(&project_file(false, &meetings), Some(&team)), Some(Refused::ExcludedTitle), "{at}");
+        assert_eq!(refusal(&project_file(false, &meetings), &team), Some(Refused::ExcludedTitle), "{at}");
     }
     let meetings: Vec<_> = (0..3).map(|n| titled(n, other)).collect();
-    assert_eq!(refusal(&project_file(false, &meetings), Some(&team)), None);
+    assert_eq!(refusal(&project_file(false, &meetings), &team), None);
 }
 
 /// What the app's own code answered: `PrivacySettings::title_excluded`, with `text.rs` at the pinned
@@ -812,7 +838,7 @@ fn a_title_is_excluded_when_the_app_says_so() {
         let expected = case["excluded"].as_bool().unwrap().then_some(Refused::ExcludedTitle);
         // Alone, and among words that hold nothing of these titles.
         for words in [&[word][..], &["zzz", word, "0zz", "컬"]] {
-            let refused = khairan_file::read(&meeting_file(titled(1, title)), &ALLOWED, Some(&excluding(words))).err();
+            let refused = khairan_file::read(&meeting_file(titled(1, title)), &excluding(words)).err();
             assert_eq!(refused, expected, "{case}");
         }
     }
@@ -852,6 +878,7 @@ fn upload_rejects_segments_without_flag() {
 
 #[test]
 fn upload_rejects_transcript_when_forbidden() {
+    let forbidden = rules(false, None);
     let without = SharedMeeting { segments: vec![], notes: vec![], chapters: vec![], speakers: vec![], ..full(1) };
     for (ticked, meetings) in [
         (true, [full(1), bare(2)]),
@@ -861,13 +888,13 @@ fn upload_rejects_transcript_when_forbidden() {
         (false, [bare(2), full(1)]),
     ] {
         let bytes = project_file(ticked, &meetings);
-        assert_eq!(khairan_file::read(&bytes, &FORBIDDEN, None), Err(Refused::TranscriptForbidden));
+        assert_eq!(khairan_file::read(&bytes, &forbidden), Err(Refused::TranscriptForbidden));
     }
-    assert_eq!(khairan_file::read(&meeting_file(full(1)), &FORBIDDEN, None), Err(Refused::TranscriptForbidden));
+    assert_eq!(khairan_file::read(&meeting_file(full(1)), &forbidden), Err(Refused::TranscriptForbidden));
 
     // The rest of the same meeting, and the same file where the rule is not set.
     let bytes = project_file(false, &[without.clone(), bare(2)]);
-    assert_eq!(khairan_file::read(&bytes, &FORBIDDEN, None).unwrap().meetings, [without, bare(2)]);
+    assert_eq!(khairan_file::read(&bytes, &forbidden).unwrap().meetings, [without, bare(2)]);
     assert_eq!(read(&project_file(true, &[full(1), bare(2)])).unwrap().meetings, [full(1), bare(2)]);
 }
 
@@ -894,12 +921,12 @@ fn the_longest_titles_against_the_most_words() {
         let title = syllable.repeat(MAX_TITLE);
         let meetings: Vec<_> = (0..MAX_PROJECT_MEETINGS).map(|n| titled(n, &title)).collect();
         let bytes = project_file(false, &meetings);
-        let timed = |team: Option<&TeamSettings>| {
+        let timed = |rules: &UploadRules| {
             let start = Instant::now();
-            khairan_file::read(&bytes, &ALLOWED, team).unwrap();
+            khairan_file::read(&bytes, rules).unwrap();
             start.elapsed()
         };
-        let (without, with) = (timed(None), timed(Some(&team)));
+        let (without, with) = (timed(&rules(true, None)), timed(&team));
         println!("{what}, {}: settings read in {loaded:?}; the file in {without:?}, with its titles checked in {with:?}", words.len());
     }
 }
@@ -961,10 +988,13 @@ fn the_file_written_by_the_app_is_from_the_zip_of_the_pinned_commit() {
 fn titles_are_compared_with_the_rule_of_the_pinned_commit() {
     let app = app();
     let read = |path: PathBuf| std::fs::read_to_string(path).unwrap();
-    // The code of a function, without the comments, which the copy has in English.
+    // The code of a function, without the comments, which the copy has in English. It ends at the brace
+    // that stands as far from the margin as the function does.
     let code = |source: &str, function: &str| {
-        let (_, after) = source.split_once(&format!("fn {function}(")).unwrap_or_else(|| panic!("no `{function}`"));
-        let body = after.split_once("\n}\n").unwrap().0;
+        let (before, after) = source.split_once(&format!("fn {function}(")).unwrap_or_else(|| panic!("no `{function}`"));
+        let line = before.lines().next_back().unwrap();
+        let margin = &line[..line.len() - line.trim_start().len()];
+        let body = after.split_once(&format!("\n{margin}}}\n")).unwrap().0;
         body.lines().filter(|line| !line.trim_start().starts_with("//")).map(|line| format!("{line}\n")).collect::<String>()
     };
     let (here, there) =
@@ -972,9 +1002,22 @@ fn titles_are_compared_with_the_rule_of_the_pinned_commit() {
     for function in ["normalize", "normalize_keep"] {
         assert_eq!(code(&here, function), code(&there, function), "the app changed `{function}`: copy it again, and run TITLES again");
     }
-    let rule = "let t = crate::text::normalize(title);
-        self.excluded_titles.iter().map(|w| crate::text::normalize(w)).any(|w| !w.is_empty() && t.contains(&w))";
-    assert!(read(app.join("crates/khairan-core/src/settings/mod.rs")).contains(rule), "the app changed `title_excluded`");
+    let rule = "&self, title: &str) -> bool {
+        let t = crate::text::normalize(title);
+        self.excluded_titles.iter().map(|w| crate::text::normalize(w)).any(|w| !w.is_empty() && t.contains(&w))
+";
+    let settings = read(app.join("crates/khairan-core/src/settings/mod.rs"));
+    assert_eq!(code(&settings, "title_excluded"), rule, "the app changed `title_excluded`: follow it in `excluded_titles.rs`");
+    // A branch before the comparison, or after it, would show.
+    let start = "let t = crate::text::normalize(title);\n";
+    for changed in [
+        format!("if title.is_empty() {{\n            return true;\n        }}\n        {start}"),
+        format!("{start}        let t = t + title;\n"),
+    ] {
+        let changed = settings.replace(start, &changed);
+        assert_ne!(changed, settings);
+        assert_ne!(code(&changed, "title_excluded"), rule);
+    }
 
     // And with the same tables.
     let tables = |lock: PathBuf| {

@@ -14,14 +14,20 @@ use crate::from_app::normalize;
 /// The words as titles are compared with them, sorted, without those that start with another: for
 /// any text, the only one that can start it is the last that does not come after it.
 #[derive(Debug)]
-pub(crate) struct ExcludedTitles(Vec<String>);
+pub(crate) struct ExcludedTitles {
+    words: Vec<String>,
+    /// How many were written that can exclude a title: not the empty ones, nor those without a letter or
+    /// a digit, which the app ignores too.
+    pub(crate) count: usize,
+}
 
 impl ExcludedTitles {
     pub(crate) fn new<'a>(words: impl IntoIterator<Item = &'a str>) -> Self {
         let mut words: Vec<_> = words.into_iter().map(normalize).filter(|word| !word.is_empty()).collect();
+        let count = words.len();
         words.sort_unstable();
         words.dedup_by(|word, kept| word.starts_with(kept.as_str()));
-        Self(words)
+        Self { words, count }
     }
 
     /// The title holds one of the words. What it costs depends on the length of the title, and hardly on
@@ -30,8 +36,8 @@ impl ExcludedTitles {
         let title = normalize(title);
         title.char_indices().any(|(at, _)| {
             let rest = &title[at..];
-            let after = self.0.partition_point(|word| word.as_str() <= rest);
-            after.checked_sub(1).and_then(|last| self.0.get(last)).is_some_and(|word| rest.starts_with(word.as_str()))
+            let after = self.words.partition_point(|word| word.as_str() <= rest);
+            after.checked_sub(1).and_then(|last| self.words.get(last)).is_some_and(|word| rest.starts_with(word.as_str()))
         })
     }
 }

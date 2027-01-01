@@ -41,6 +41,12 @@ impl TeamSettings {
         self.excluded_titles.hold(title)
     }
 
+    /// How many words of `privacy.excluded_titles` can exclude a title. Zero may be a key written wrong,
+    /// which is not refused: a newer app may know it.
+    pub fn excluded_titles(&self) -> usize {
+        self.excluded_titles.count
+    }
+
     /// The keys of the file that are not handed out.
     pub(crate) fn kept_back(&self) -> Vec<String> {
         self.left_out.iter().map(|key| format!("privacy.{key}")).collect()

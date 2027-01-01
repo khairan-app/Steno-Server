@@ -18,13 +18,14 @@
 
 use std::collections::HashSet;
 use std::io::Cursor;
+use std::sync::Arc;
 
 pub use khairan_format::SharedFile;
 use khairan_format::limits::{MAX_FILE_BYTES, MAX_PROJECT_MEETINGS};
 use khairan_format::{Error, ErrorKind, SharedMeeting};
 use zip::ZipArchive;
 
-use crate::config::Policy;
+use crate::http::Info;
 use crate::team_settings::TeamSettings;
 
 /// Entries of the largest file: the manifest, `project.json` and its meetings.
@@ -59,9 +60,25 @@ pub enum Refused {
     Invalid,
 }
 
+/// What the company keeps out of its server, which [`read`] applies to a file.
+///
+/// Made from what the server loaded at start and from nothing else: a route cannot ask for a file
+/// without the rules, nor write others of its own.
+#[derive(Clone, Debug)]
+pub struct UploadRules {
+    transcripts_allowed: bool,
+    /// `None` when the configuration names no file of team settings: no title is excluded then.
+    team_settings: Option<Arc<TeamSettings>>,
+}
+
+impl From<&Info> for UploadRules {
+    fn from(info: &Info) -> Self {
+        Self { transcripts_allowed: info.policy.transcripts_allowed, team_settings: info.team_settings.clone() }
+    }
+}
+
 /// The content of the `.khairan` file `bytes` (untrusted), once the file is known to hold nothing
-/// else, every field the reader knows is checked, and the company's rules let it in: its `policy`, and
-/// the excluded titles of its `team` settings (`None` when the configuration names no file of them).
+/// else, every field the reader knows is checked, and the company's `rules` let it in.
 ///
 /// It takes processor time and, for a large file, several times what the file decompresses to in
 /// memory: an async caller runs it off the async threads and bounds how many run at once.
@@ -71,7 +88,7 @@ pub enum Refused {
 /// [`Refused`], for a file that holds anything but its text, one the app's reader refuses, one
 /// protected by a password, or one the rules keep out.
 #[expect(clippy::disallowed_methods, reason = "the one place that reads a file, with the check around it")]
-pub fn read(bytes: &[u8], policy: &Policy, team: Option<&TeamSettings>) -> Result<SharedFile, Refused> {
+pub fn read(bytes: &[u8], rules: &UploadRules) -> Result<SharedFile, Refused> {
     // Without a password, a protected file is only told apart: no key is derived.
     let plain = khairan_format::unlock(bytes, None).map_err(|e| refused(&e))?;
     let held = entries(&plain)?;
@@ -81,20 +98,20 @@ pub fn read(bytes: &[u8], policy: &Policy, team: Option<&TeamSettings>) -> Resul
     if held.project != file.project.is_some() || held.meetings != listed {
         return Err(Refused::Unexpected);
     }
-    allowed(&file, policy, team)?;
+    allowed(&file, rules)?;
     Ok(file)
 }
 
 /// The company's rules, for the whole file: one meeting they keep out refuses it.
-fn allowed(file: &SharedFile, policy: &Policy, team: Option<&TeamSettings>) -> Result<(), Refused> {
+fn allowed(file: &SharedFile, rules: &UploadRules) -> Result<(), Refused> {
     if file.project.as_ref().is_some_and(|project| project.template.confidential) {
         return Err(Refused::Confidential);
     }
-    if team.is_some_and(|team| file.meetings.iter().any(|meeting| team.exclude(&meeting.title))) {
+    if rules.team_settings.as_ref().is_some_and(|team| file.meetings.iter().any(|meeting| team.exclude(&meeting.title))) {
         return Err(Refused::ExcludedTitle);
     }
     let (ticked, held) = (file.manifest.transcript, file.meetings.iter().any(holds_transcript));
-    if !policy.transcripts_allowed && (ticked || held) {
+    if !rules.transcripts_allowed && (ticked || held) {
         return Err(Refused::TranscriptForbidden);
     }
     if held && !ticked {

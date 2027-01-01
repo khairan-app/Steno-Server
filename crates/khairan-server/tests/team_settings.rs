@@ -67,6 +67,24 @@ fn excluded_titles_that_are_not_a_list_of_texts_are_refused_with_their_line() {
     }
 }
 
+/// Zero shows a key written wrong, which is not refused: a newer app may know it.
+#[test]
+fn the_words_that_can_exclude_a_title_are_counted() {
+    for (text, count) in [
+        ("", 0),
+        ("[privacy]\nexcluded_titles = []\n", 0),
+        ("[privacy]\nexcluded_titles = [\"RH\", \"RH paie\", \"Entretien annuel\"]\n", 3),
+        // Punctuation, an emoji, nothing: none excludes a title.
+        ("[privacy]\nexcluded_titles = [\"***\", \"🔒\", \"\", \" \", \"🔒 RH\"]\n", 1),
+        ("[Privacy]\nexcluded_titles = [\"RH\"]\n", 0),
+        ("[privacy]\nexcluded-titles = [\"RH\"]\n", 0),
+        ("[privacy]\nexcluded_title = [\"RH\"]\n", 0),
+        ("excluded_titles = [\"RH\"]\n", 0),
+    ] {
+        assert_eq!(loaded(text).excluded_titles(), count, "{text}");
+    }
+}
+
 #[test]
 fn a_file_past_what_the_app_accepts_is_refused_as_written_or_as_handed_out() {
     let padding = |bytes: usize| format!("#{}\n", "x".repeat(bytes - 2));
