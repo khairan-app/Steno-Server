@@ -122,7 +122,10 @@ repository; this table lists them so that nothing falls between the two reposito
 | G10 | Khairan works without a server | Server settings are optional; no feature of the app needs them | — | (app repository) |
 
 G1 and G4 cover the fields the server knows: unknown fields are ignored, as the contract says (Between
-versions), so a field added after a server was built is stored unchecked.
+versions), so a field added after a server was built is stored unchecked. Section 7 (Upload checks) says what
+else G1 does not see.
+
+Of the server's side of G1, the check of a file is built (#39) and nothing calls it yet: no route takes a file (#43).
 
 Every server test above is written in the pull request that implements the guarantee (`AGENTS.md`).
 
@@ -990,7 +993,7 @@ Every uploaded file is untrusted input. The server reads it with the **same rule
 app**, using the app's MIT reading code (section 12), and adds:
 
 - G1: the archive holds exactly `manifest.json`, `project.json` for a project file, and the
-  `meetings/<share_id>.json` entries the manifest lists; anything else refuses the whole file;
+  `meetings/<share_id>.json` entries the manifest lists; anything else refuses the whole file (built, below);
 - password-protected files are refused (`protected_file`): they cannot be checked or indexed, and
   TLS already protects them in transit (Q16);
 - G3: a project file whose template is confidential is refused (`confidential`), and a meeting whose
@@ -1005,6 +1008,39 @@ app**, using the app's MIT reading code (section 12), and adds:
   its own `uploaded at`.
 
 A refused file is not stored, not even in part, and the error says which rule refused it.
+
+**Built** (#39): G1, in `khairan_file::read`, which is the only way the server reads a file (`clippy.toml` refuses the
+app's reader elsewhere). Nothing else of this list is, but the refusal of a protected file (#22), and no route calls it
+yet (#43).
+
+- **Before anything is decompressed**, the archive is opened by the code the app's reader opens it with (`zip`, one
+  version in `Cargo.lock`), and every byte must be where the app's writer puts one: the entries one after the other
+  from the first byte, the directory, the end record, and nothing else. So are refused bytes before, between or after
+  the entries, a comment, an extra field, a name given twice, a header that does not say what the directory says,
+  entries that share their bytes, and any name but the three expected forms, compared byte by byte.
+- **Once the reader is done**, since only the manifest says it, the entries must be those it lists: a `project.json` in a
+  meeting file or a meeting that is not listed refuses the file. Neither is decompressed, so such a file costs what a
+  valid one does. An entry that is listed and missing is refused by the reader.
+- The refusal is its own (`Refused::Unexpected`) and quotes nothing of the file. The contract has no code for it:
+  `invalid_file` is the nearest, and #43 chooses. A file of a later version of the format that holds another kind of
+  entry gets this refusal too, and not the one of a newer Khairan.
+- The app writes this layout: the versions of `zip` in its published versions (9.8.2, 9.9.0, 9.10.0) and in the pinned
+  commit (9.10.1) put the same bytes around the entries. An app that wrote another would be refused until the server
+  takes it: the tests read what `khairan_format::write` gives, so raising `rev` (section 12) shows a change.
+
+**What it does not see**, in a file it accepts, and where whoever forges one can still put sound:
+
+- inside an entry, what follows the end of its compressed data, within the size the entry declares: the reader stops
+  before, and finding it takes decompressing the entry a second time;
+- a field of the JSON that the reader does not know, of any size up to the limits of the file (section 2);
+- a few bytes of each entry's header that the reader does not use (versions, flags, date, attributes), and the way its
+  content is compressed or spelled (spaces, escapes);
+- sound written as text in a field the reader knows, a summary for instance. Nothing tells it from text.
+
+**To decide with the upload (#43)**: keep the bytes received, or the file written again from what was read. The second
+leaves out all of this but the last, and gives the same bytes each time for the same content, which `unchanged` and the
+`etag` rest on. It also drops the fields of a newer app, which other computers could have read, and the file kept is no
+longer byte for byte the one sent.
 
 ### Same meeting recorded by several people
 
@@ -1609,14 +1645,17 @@ up disagreeing.
 **Built** (#22). `khairan-format` is a git dependency on the app's repository, pinned to a commit (`rev`,
 never a branch) and raised by hand: `deny.toml` lets that one address in. It brings `khairan-inbound` and
 `khairan-protocol`, of the same repository. `crates/khairan-server/src/khairan_file.rs` is the one way
-in: bytes, then the checked content, or one of four refusals (too large, written by a newer Khairan,
-protected by a password, invalid). The reader's limits are the app's, and no password is ever tried.
-Reading takes several times what the file decompresses to in memory, so the upload will bound how many
-files are read at once.
+in: bytes, then the content with the fields the reader knows checked, or one of five refusals (too large, written by
+a newer Khairan, protected by a password, holding something else than its text (#39), invalid). The reader's limits are
+the app's, and no password is ever tried. Reading takes several times what the file decompresses to in memory, so the
+upload will bound how many files are read at once.
 
-No route takes a file yet, and reading one is not checking an upload: the entries the archive may hold
-(G1), confidential projects and excluded titles (G3) and the rules on transcripts (G4) are still to
-build (sections 2 and 7).
+The server depends on `zip` too (#39), the crate `khairan-format` reads archives with, whose interface does not list
+the entries of a file: same version, no feature of its own.
+
+No route takes a file yet, and a file that is read is not an upload that is checked: confidential projects and
+excluded titles (G3) and the rules on transcripts (G4) are still to build (sections 2 and 7), and G1 has the
+limits section 7 gives.
 
 ## Threat model
 
@@ -1673,8 +1712,8 @@ has reviewed the server. That changes the day somebody does: `SECURITY.md` then 
 | Another account on the host | Reads the data, the secret or the configuration, or changes what the server is told | Data directory and what is written from it private; secret file private; a configuration or authority file that a group or others can write refused, and so are these three files under a folder that others can write to, unless its mount is read-only. Residual: a member of a folder's group can replace a file in it; in a container, who may write to the folder on the host is not seen | `a_new_data_directory_and_its_files_are_private`, `a_data_directory_others_can_read_is_refused`, `a_data_directory_inside_a_world_writable_place_is_refused`, `a_secret_file_that_others_can_reach_is_refused`, `a_configuration_file_that_a_group_or_others_can_write_is_refused`, `an_authority_file_that_a_group_or_others_can_write_is_refused`, `a_file_in_a_folder_that_others_can_write_is_refused_with_what_to_do`, `a_link_does_not_hide_where_a_file_is`, `others_write_into_a_folder_by_its_mode_unless_its_mount_is_read_only` |
 | A member, about what others did | Reads who received a meeting that is not theirs, or what the log says of somebody else | « My trace » answers about the session's own person only: no request names one; who received a meeting is told to who shared it, and to anybody else it is as none | `only_who_shared_a_meeting_is_told_who_received_it`, `removing_somebodys_meeting_does_not_make_it_ones_own` |
 | An administrator | Erases the name of somebody still there, or erases to hide what they did | A closed account only, and an event of the log; the log keeps its ids, so what was done stays joined to one account. Residual: it cannot be undone | `only_an_administrator_erases_and_only_a_closed_account_once` |
-| A contributor, or a forged client | Uploads audio, a confidential meeting, a transcript that was not ticked | Upload checks G1, G3, G4; a refused file is never stored | Upload is not built |
-| A contributor, or a forged client | Uploads a malicious file (zip bomb, huge fields, path tricks, invalid UTF-8) | The app's bounded reader (sizes, entries, decompressed size, field limits); only listed entries read; entry names never used as paths; files stored by hash. The reader and the storage are built, and nothing takes an upload yet; refusing an entry that is not listed is not built (#39) | `an_archive_with_too_many_entries_is_too_large`, `an_archive_that_decompresses_past_the_limit_is_too_large`, `a_field_over_its_limit_makes_the_file_invalid`, `what_is_not_a_khairan_file_is_invalid`, `the_same_bytes_are_one_private_file_named_by_their_hash` |
+| A contributor, or a forged client | Uploads audio, a confidential meeting, a transcript that was not ticked | Upload checks G1, G3, G4; a refused file is never stored. Of these, the check of what a file holds beside its text (G1) is built; G3, G4 and the upload are not. Residual: what hides inside an entry that is expected (section 7) | `upload_rejects_extra_entry`, `upload_rejects_non_zip`, `a_meeting_that_is_not_listed_is_refused`, `a_project_in_a_meeting_file_is_refused`, `bytes_that_belong_to_no_entry_are_refused`, `an_extra_field_counted_in_the_data_is_refused`, `what_hides_inside_an_entry_is_not_seen` |
+| A contributor, or a forged client | Uploads a malicious file (zip bomb, huge fields, path tricks, invalid UTF-8) | The app's bounded reader (sizes, entries, decompressed size, field limits); only the entries the manifest lists, under their exact names; what can be no part of such a file refused before anything is decompressed; entry names never used as paths; files stored by hash. The reader, this check and the storage are built, and nothing takes an upload yet | `an_extra_entry_is_refused_before_anything_is_decompressed`, `a_name_close_to_an_expected_one_is_refused`, `an_entry_given_twice_is_refused`, `a_header_that_differs_from_the_directory_is_refused`, `entries_that_share_their_bytes_are_refused`, `an_entry_that_holds_more_than_it_declares_is_invalid`, `an_archive_with_too_many_entries_is_too_large`, `an_archive_that_decompresses_past_the_limit_is_too_large`, `a_field_over_its_limit_makes_the_file_invalid`, `what_is_not_a_khairan_file_is_invalid`, `the_same_bytes_are_one_private_file_named_by_their_hash` |
 | A contributor | Replaces or withdraws someone else's meeting | Only the person who shared an entry updates it, except a project owner once they have left; a project owner may also remove it, and the log says whose it was. Moving an entry is not built | `the_pages_withdraw_nothing_that_somebody_else_shared`, `nobody_replaces_or_blocks_the_entry_of_another_and_only_an_owner_removes_it`, `an_owner_does_not_change_what_another_shared`, `an_owner_takes_over_what_a_person_who_left_had_shared`, `an_owner_removes_what_another_shared_and_the_log_says_whose_it_was` |
 | An owner, or whoever holds their session | Removes what others shared, or deletes the project | Owners only, the deletion from the pages only, with the CSRF token; each is an event. Those who shared keep their own meetings. Residual: no undo but restoring a backup | `only_an_owner_removes_what_another_shared`, `only_an_owner_archives_reopens_and_deletes`, `the_app_cannot_end_a_project`, `a_deletion_is_asked_in_one_way_only` |
 | An administrator | Destroys a project that is not theirs | Only one with no owner whose account is open. Residual: they can close the owners' accounts or take their role away first, and then delete; the log holds each step, as an administrator | `an_administrator_deletes_only_a_project_with_no_owner_whose_account_is_open`, `an_owner_named_meanwhile_stops_the_administrator`, `an_administrator_who_takes_the_owners_away_first_is_logged_at_each_step` |

@@ -523,6 +523,19 @@ fn bytes_that_belong_to_no_entry_are_refused() {
 }
 
 #[test]
+fn an_extra_field_counted_in_the_data_is_refused() {
+    // Nothing is out of place: the field takes the start of the data, and the reader, which skips it,
+    // reads as much past the end, where a compressed entry no longer looks.
+    let sound = sound(b"OggS\0\x02");
+    let field = [&[0xfe, 0xca][..], &le16(sound.len()), &sound].concat();
+    let mut file = meeting_archive();
+    file.entries[0].data.splice(0..0, field.iter().copied());
+    let mut bytes = file.bytes();
+    bytes[28..30].copy_from_slice(&le16(field.len()));
+    refused_as_unexpected(&bytes, "an extra field that the sizes hide");
+}
+
+#[test]
 fn a_header_that_differs_from_the_directory_is_refused() {
     for file in [meeting_archive(), project_archive()] {
         for n in 0..file.entries.len() {
