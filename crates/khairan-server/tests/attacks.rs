@@ -56,7 +56,7 @@ impl Doors {
     fn filled(&self, path: &str, project: &str) -> String {
         let nobody = Id::random().unwrap().to_string();
         let path = path.replace("{person}", &self.ada.id).replace("{group}", &nobody);
-        path.replace("{id}", project).replace("{project_id}", project).replace("{entry}", &nobody)
+        path.replace("{id}", project).replace("{project_id}", project).replace("{entry}", &nobody).replace("{share_id}", &nobody)
     }
 }
 

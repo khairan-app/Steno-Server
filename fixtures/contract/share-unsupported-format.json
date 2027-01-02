@@ -1,0 +1,24 @@
+{
+  "about": "A file of a newer Khairan than the server reads, which may hold what this one does not know.",
+  "answer": {
+    "body": {
+      "error": {
+        "code": "unsupported_format",
+        "message": "the file is of a newer format than this server reads"
+      }
+    },
+    "headers": {
+      "content-type": "application/json"
+    },
+    "status": 422
+  },
+  "request": {
+    "file": "UEsDBBQAAAAIAAAAIQAyGj2wnAAAAPEAAAANAAAAbWFuaWZlc3QuanNvbkVOzQoCIRC++xTDnNtFJSK8degN9lTEIjkb0q6KSixE7x7qRh/DwPczH/NmADj5uOiMCjBlch53RXxRTNY7VCArf1pnSmQhytY9WojW4GMmM7ZzyeWh46LjchBc8TKXFtQhjP9GlL3oRXMSOUOxiCej4bzqJczUrBy1S/doQymf9JyoytsHCRVcGQAA8g1dXfuyjj+6QSIDuLHPF1BLAwQUAAAACAAAACEAHEAziZIAAADmAAAAMgAAAG1lZXRpbmdzLzAwMDAwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwMi5qc29uRcrBCsIwEATQX5E5p7AWEc0fePekSFmaFYNpDMm2IuK/iyXFOQy8Yd4oN87SeQcLqmnm2vxqt7CmhYF6DQKLQ5wkqrhVlsnLEwZFOau4jhUWLbXbhtYNtUfaWyJLdIKBRFcfcQzBoOcQOk5pcRmHgfNrYZZrgT1fDJz0vvhHrORe/yhJ+C65KnFW3/vEUefl8wVQSwMEFAAAAAgAAAAhAEn7uawIAAAABgAAAA4AAABkcmF3aW5ncy8xLnN2Z7MpLkvXtwMAUEsBAhQDFAAAAAgAAAAhADIaPbCcAAAA8QAAAA0AAAAAAAAAAAAAAKSBAAAAAG1hbmlmZXN0Lmpzb25QSwECFAMUAAAACAAAACEAHEAziZIAAADmAAAAMgAAAAAAAAAAAAAApIHHAAAAbWVldGluZ3MvMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAyLmpzb25QSwECFAMUAAAACAAAACEASfu5rAgAAAAGAAAADgAAAAAAAAAAAAAApIGpAQAAZHJhd2luZ3MvMS5zdmdQSwUGAAAAAAMAAwDXAAAA3QEAAAAA",
+    "headers": {
+      "authorization": "Bearer {access_token}",
+      "content-type": "application/x-khairan"
+    },
+    "method": "PUT",
+    "path": "/api/v1/projects/{project_id}/meetings/00000000-0000-4000-8000-000000000002"
+  }
+}

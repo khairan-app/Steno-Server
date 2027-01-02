@@ -1,0 +1,24 @@
+{
+  "about": "The file holds something a Khairan file does not: here sound. Any other fault of a file is answered this too.",
+  "answer": {
+    "body": {
+      "error": {
+        "code": "invalid_file",
+        "message": "not a file this request can share"
+      }
+    },
+    "headers": {
+      "content-type": "application/json"
+    },
+    "status": 422
+  },
+  "request": {
+    "file": "UEsDBBQAAAAIAAAAIQBT5tmnnQAAAPEAAAANAAAAbWFuaWZlc3QuanNvbkVOTQsCIRC9+yuGObeLSkR569A/6FTEIjkb0q6KSixE/z3Ujd7hwfuYx7wZAI4+zjqjAkyZnMdNMV8Uk/UOFYiqn9aZUpmJsnWPVqIl+JjJDO1ccrnrhOykPPOD4lxxfmlFHcLwX0TZi160JJEzFIt5NBpOi57DRC3KUbt0jzaU8VFPiaq9fpBQwZUBACBf0VXaFtr/5AqJDODGPl9QSwMEFAAAAAgAAAAhABxAM4mSAAAA5gAAADIAAABtZWV0aW5ncy8wMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDIuanNvbkXKwQrCMBAE0F+ROaewFhHNH3j3pEhZmhWDaQzJtiLiv4slxTkMvGHeKDfO0nkHC6pp5tr8arewpoWBeg0Ci0OcJKq4VZbJyxMGRTmruI4VFi2124bWDbVH2lsiS3SCgURXH3EMwaDnEDpOaXEZh4Hza2GWa4E9Xwyc9L74R6zkXv8oSfguuSpxVt/7xFHn5fMFUEsDBBQAAAAIAAAAIQCDt78MDwAAAA0AAAANAAAAcmVjb3JkaW5nLm9nZ/NPTw/WUchNTElVKC0AAFBLAQIUAxQAAAAIAAAAIQBT5tmnnQAAAPEAAAANAAAAAAAAAAAAAACkgQAAAABtYW5pZmVzdC5qc29uUEsBAhQDFAAAAAgAAAAhABxAM4mSAAAA5gAAADIAAAAAAAAAAAAAAKSByAAAAG1lZXRpbmdzLzAwMDAwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwMi5qc29uUEsBAhQDFAAAAAgAAAAhAIO3vwwPAAAADQAAAA0AAAAAAAAAAAAAAKSBqgEAAHJlY29yZGluZy5vZ2dQSwUGAAAAAAMAAwDWAAAA5AEAAAAA",
+    "headers": {
+      "authorization": "Bearer {access_token}",
+      "content-type": "application/x-khairan"
+    },
+    "method": "PUT",
+    "path": "/api/v1/projects/{project_id}/meetings/00000000-0000-4000-8000-000000000002"
+  }
+}

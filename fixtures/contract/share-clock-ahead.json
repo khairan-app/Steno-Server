@@ -1,0 +1,24 @@
+{
+  "about": "The file is dated more than five minutes after the server's clock.",
+  "answer": {
+    "body": {
+      "error": {
+        "code": "clock_ahead",
+        "message": "the file is dated after the server's clock"
+      }
+    },
+    "headers": {
+      "content-type": "application/json"
+    },
+    "status": 422
+  },
+  "request": {
+    "file": "UEsDBBQAAAAIAAAAIQDVmc5nngAAAPEAAAANAAAAbWFuaWZlc3QuanNvbkVOywrCMBC85yuWPdvSpEUkNw/+gSdFSjBbCbZJSIIUxH+XJBXnMDCPHfbNAHByYVEJJWBMZB3usvmiEI2zKIEX/TRW58pClIx91BKt3oVEeqznohP7hotG9OdukD2XA7/UovJ+/C+iaHnLaxLJagrZPGoFp1UtfqYapaBsvAfj8/ik5kjF3j6IKOHKAACw29AUGjIdfnKDQAZwY58vUEsDBBQAAAAIAAAAIQAcQDOJkgAAAOYAAAAyAAAAbWVldGluZ3MvMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAyLmpzb25FysEKwjAQBNBfkTmnsBYRzR9496RIWZoVg2kMybYi4r+LJcU5DLxh3ig3ztJ5Bwuqaeba/Gq3sKaFgXoNAotDnCSquFWWycsTBkU5q7iOFRYttduG1g21R9pbIkt0goFEVx9xDMGg5xA6TmlxGYeB82thlmuBPV8MnPS++Ees5F7/KEn4LrkqcVbf+8RR5+XzBVBLAQIUAxQAAAAIAAAAIQDVmc5nngAAAPEAAAANAAAAAAAAAAAAAACkgQAAAABtYW5pZmVzdC5qc29uUEsBAhQDFAAAAAgAAAAhABxAM4mSAAAA5gAAADIAAAAAAAAAAAAAAKSByQAAAG1lZXRpbmdzLzAwMDAwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwMi5qc29uUEsFBgAAAAACAAIAmwAAAKsBAAAAAA==",
+    "headers": {
+      "authorization": "Bearer {access_token}",
+      "content-type": "application/x-khairan"
+    },
+    "method": "PUT",
+    "path": "/api/v1/projects/{project_id}/meetings/00000000-0000-4000-8000-000000000002"
+  }
+}

@@ -111,6 +111,8 @@ pub(crate) struct Limited {
     pub(crate) syncs: Allowance,
     /// Each file read is an event written.
     pub(crate) files: Allowance,
+    /// Each file sent is read, which is what costs the most here. Only who may share is counted.
+    pub(crate) uploads: Allowance,
 }
 
 /// A person at the identity provider, before this server may know them: the SHA-256 of who they
@@ -149,6 +151,7 @@ impl Default for Limited {
             syncs: Allowance::new("sync_interval", "device", &[(MINUTE, 1)]),
             // Room for the first sync of a large project at the speed of the company's network.
             files: Allowance::new("files", "device", &[(10 * MINUTE, 5_000)]),
+            uploads: Allowance::new("uploads", "person", &[(MINUTE, 30), (DAY, 500)]),
         }
     }
 }

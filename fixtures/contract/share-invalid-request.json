@@ -1,0 +1,25 @@
+{
+  "about": "If-Match takes * alone.",
+  "answer": {
+    "body": {
+      "error": {
+        "code": "invalid_request",
+        "message": "the request cannot be read"
+      }
+    },
+    "headers": {
+      "content-type": "application/json"
+    },
+    "status": 400
+  },
+  "request": {
+    "file": "UEsDBBQAAAAIAAAAIQDQMl6YmwAAAPAAAAANAAAAbWFuaWZlc3QuanNvbkVOSwoCMQzd9xQha2doi4h058IbuFJkKDZK0WlLWmVAvLt0OuIjBN4nj7wFAF4jj7agAcyFQsRVFV/E2ceABtTM7z64GhmJig+3FqIpRS7khnaupd50SndaH5Q0ss6xBW1Kw78Rda961ZxMwRFXcecs7Cc7pgc1q7AN+cI+1fLCT5rV5YGMBk4CAADlgm5e67q2P7pAoQA4i88XUEsDBBQAAAAIAAAAIQDmcD2r8gEAAP8DAAAyAAAAbWVldGluZ3MvMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxLmpzb26NUkFu2zAQ/AqxucqO7MZuy0tRpGlR5JCD3UubwGDIjUWIoghyZTsw/PdiKdlJA7coDxQozs7sDmcPqVIRV9aAhHJYo7xd8fbheBzWBAogSw5BwnUbI2pCIyJuLG6hgEQqEpqVIpAwLafzUTkZldNl+VGWpSzLn1AAenMe8e6I0Mq5lQoBJNzsVBMcimvlHPN3TaPiM8g9NCrWpt16kHBxIRb9xb2/98sKRW0JRapsSMJ6kUK0fj2GAkJsN9ZgBAnYM0MBTWvQvfwZ9edDARGfEshfe6itZ3/I6hoJ8gVIuP2+vBm9NuQ2qxKLQQFdZNKKKCR5eUlR6RrjeBC5PBVvMNoniwYkxQ4L8C0x19e28wYODwUY1DbZ1vetEO7YuR8JhRIRTR4145SmE6rd+jzkZ6PEYCH32dfeRYNRUPWqV9OxpscdiS1i3b8kdQkkmNZzra5Q1+z72wtkQ73m+i/o7AYjmv+fPtOej8PVLMfhwLOlgKrG2A/n1GN+rwUTGJuCU88rrxp8MzAXBhXJahuUp754wH2LSuMfyITrBo8o/pzJ74zTSSXI2bgsgCYg349np+7+5veiUs6JLYpHXFv/KavxK/9Tas5SilYJ5JzFhghy6l+YM5WuVKCjN8MUILm/IZZ3AT0/M4NJrRkIOTUPh99QSwECFAMUAAAACAAAACEA0DJemJsAAADwAAAADQAAAAAAAAAAAAAApIEAAAAAbWFuaWZlc3QuanNvblBLAQIUAxQAAAAIAAAAIQDmcD2r8gEAAP8DAAAyAAAAAAAAAAAAAACkgcYAAABtZWV0aW5ncy8wMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDEuanNvblBLBQYAAAAAAgACAJsAAAAIAwAAAAA=",
+    "headers": {
+      "authorization": "Bearer {access_token}",
+      "content-type": "application/x-khairan",
+      "if-match": "\"sha256:00\""
+    },
+    "method": "PUT",
+    "path": "/api/v1/projects/{project_id}/meetings/00000000-0000-4000-8000-000000000001"
+  }
+}

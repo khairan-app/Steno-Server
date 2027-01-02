@@ -1,0 +1,24 @@
+{
+  "about": "A project the person may not read is as one that does not exist.",
+  "answer": {
+    "body": {
+      "error": {
+        "code": "not_found",
+        "message": "not found"
+      }
+    },
+    "headers": {
+      "content-type": "application/json"
+    },
+    "status": 404
+  },
+  "request": {
+    "file": "UEsDBBQAAAAIAAAAIQCBEN99nAAAAPAAAAANAAAAbWFuaWZlc3QuanNvbkVOTQsCIRC9+yuGObcxSkR569A/6FTEIjmF1KqoxUL038N1o3d48D7mMW8BgNeQBlNQA+bCPuCimi9O2QWPGuSk787bWhmYi/O3VuIxhlTY9u1ckVp3UnVKHWiriTTRsRVNjP1/EdVSLmVLMnvLqZo7a2A/miE+uEUlGZ8vycU6XtKTJ3d+IKOGkwAAQJrRTbSqtPnJGRIFwFl8vlBLAwQUAAAACAAAACEA0VVJDPIBAAD+AwAAMgAAAG1lZXRpbmdzLzAwMDAwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwMS5qc29ujVLBbtswDP0Vgb06qZM12abLMGzdUPTQQ7LL1iJgLTYWLMuCRCcpgvz7QNtJuyIbpoMMWY/vkU9vD6nESCtrQEM+rFG3Xcn24Xgc1gQyYMuOQMON35BnMirSxtIWMkiMkcmskEHDNJ/OR/lklE+X+Ued5zrPf0IG5M15xLsjokDnVhgCaLjeYR0cqS/onPC3dY3xGfQeaoyVabYeNFxcqEV/ce/v/bIkVVkmlUobkrJepRCtX48hgxCbjTUUQQP1zJBB3RhyL39G/fmQQaSnBPrXHirrxR62RUUM3QVouL1ZXo9e+3HbqbKIQQZtFNKSOSR9eckRi4rieBC5PBVvKNonSwY0x5Yy8A0L17em9QYODxkYKmyyje9bYdqJcz8SKVSRTDdqh8OCT6hm67shPxtUg4XSZ197Fw1FxeWrXk0rmp52rLZEVf+S3CbQYBovtUVJRSW+v70gMdQXUv+VnN1QJPP/03e05+NwNevicJDZUiCsKPbDOXzs3mshBMam4PB55bGmNwNLYcDItrABPffFA+57xIL+QCZa13REyedMfmeSTs5Bz8Z5BjwB/X48O3X3N78XJTqntqQeaW39p05NXvmfUnORQl4l0HMRGyIoqX9h7qiKEgMfvRmmAC39DbG8C+TlmQXMuBYgdKl5OPwGUEsBAhQDFAAAAAgAAAAhAIEQ332cAAAA8AAAAA0AAAAAAAAAAAAAAKSBAAAAAG1hbmlmZXN0Lmpzb25QSwECFAMUAAAACAAAACEA0VVJDPIBAAD+AwAAMgAAAAAAAAAAAAAApIHHAAAAbWVldGluZ3MvMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxLmpzb25QSwUGAAAAAAIAAgCbAAAACQMAAAAA",
+    "headers": {
+      "authorization": "Bearer {access_token}",
+      "content-type": "application/x-khairan"
+    },
+    "method": "PUT",
+    "path": "/api/v1/projects/{project_id}/meetings/00000000-0000-4000-8000-000000000001"
+  }
+}

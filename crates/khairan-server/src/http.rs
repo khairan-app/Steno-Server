@@ -5,19 +5,20 @@ use std::io;
 use std::net::IpAddr;
 use std::panic::{AssertUnwindSafe, PanicHookInfo};
 use std::pin::{Pin, pin};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
-use axum::body::{Body, to_bytes};
+use axum::body::{Body, HttpBody as _, to_bytes};
 use axum::extract::{MatchedPath, Request, State};
 use axum::http::{HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::get;
 use axum::{Extension, Router};
-use futures_util::FutureExt as _;
 use futures_util::future::{Either, select};
+use futures_util::{FutureExt as _, StreamExt as _};
 use http_body_util::LengthLimitError;
 use hyper::server::conn::http1;
 use hyper_util::rt::{TokioIo, TokioTimer};
@@ -48,7 +49,7 @@ const PAGE_POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'sel
                            connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
 
 pub use crate::log::{Line, Log};
-use crate::metrics::Metrics;
+use crate::metrics::{Metrics, ShareRefused};
 
 /// Marks the page that asks the person to let the app sign in: the one answer of the server's own
 /// whose form is sent, and whose answer goes to the app on this computer. Only `oauth` makes one.
@@ -66,6 +67,10 @@ pub struct Peer(pub IpAddr);
 /// What is answered to this computer when it is not the declared proxy: what tells that the server
 /// is there, and can work.
 const HEALTH: [&str; 2] = ["/healthz", "/readyz"];
+
+/// The routes that take a file, when they are asked with `PUT`: [`guard`] leaves them the body, which
+/// they read within bounds of their own once they know that the person may send it.
+const UPLOADS: [&str; 2] = ["/api/v1/projects/{id}/meetings/{share_id}", "/api/v1/meetings/{entry}/file"];
 
 /// Between two lines that say a connection was refused.
 const BETWEEN_REFUSALS: Duration = Duration::from_secs(60);
@@ -128,6 +133,15 @@ impl Door {
 #[derive(Clone)]
 struct HealthOnly(Arc<Door>);
 
+/// Set once a request was answered without having been read to its end: its connection then goes on
+/// reading for a while before it closes ([`Stalling`]).
+#[derive(Clone, Default)]
+struct LeftUnread(Arc<AtomicBool>);
+
+/// How long a closing connection goes on reading what nobody asked for, so that a client that is still
+/// sending gets the answer: closed with bytes unread, a connection is reset, and the answer may be lost.
+const LINGER: Duration = Duration::from_secs(5);
+
 /// What the server says about itself.
 #[derive(Debug, Clone)]
 pub struct Info {
@@ -151,11 +165,16 @@ pub struct Info {
 pub struct Limits {
     pub header_bytes: usize,
     pub headers: usize,
-    /// For every route but the upload, which will have its own.
+    /// For every route but the uploads (`UPLOADS`), which have their own.
     pub body_bytes: usize,
     /// To finish a TLS handshake, to send the headers, and to stay idle between two requests.
     pub header_timeout: Duration,
+    /// For a whole body, and for an upload the longest wait between two pieces of it.
     pub body_timeout: Duration,
+    /// For the whole file of an upload.
+    pub upload_timeout: Duration,
+    /// How long an upload waits for room in memory, and then for its turn to be read.
+    pub upload_turn: Duration,
     /// How long an answer may wait for the client to take any of it.
     pub stall_timeout: Duration,
     pub connections: usize,
@@ -171,6 +190,9 @@ impl Default for Limits {
             body_bytes: 64 * 1024,
             header_timeout: Duration::from_secs(10),
             body_timeout: Duration::from_secs(10),
+            // The largest file, at 2.3 Mbit/s.
+            upload_timeout: Duration::from_secs(120),
+            upload_turn: Duration::from_secs(30),
             stall_timeout: Duration::from_secs(30),
             connections: 512,
             shutdown_grace: Duration::from_secs(10),
@@ -278,6 +300,9 @@ async fn guarded(State(guard): State<Guard>, request: Request, next: Next) -> Re
     if let Some(Fault(what)) = response.extensions().get() {
         line = line.said("fault", what);
     }
+    if let Some(ShareRefused(rule)) = response.extensions().get() {
+        line = line.word("rule", rule);
+    }
     guard.metrics.request(route.as_ref(), &response, started.elapsed());
     if let Some(&Reached { limit, first: true, by }) = response.extensions().get() {
         let said = Line::warn("limit_reached").word("limit", limit);
@@ -290,7 +315,7 @@ async fn guarded(State(guard): State<Guard>, request: Request, next: Next) -> Re
     response
 }
 
-/// Reads the body, within its bounds, before the handler runs.
+/// Reads the body, within its bounds, before the handler runs. Only an upload reads its own.
 async fn bounded(guard: &Guard, request: Request, next: Next) -> Response {
     if let Some(HealthOnly(door)) = request.extensions().get()
         && !HEALTH.contains(&request.uri().path())
@@ -299,6 +324,10 @@ async fn bounded(guard: &Guard, request: Request, next: Next) -> Response {
             door.refused(peer);
         }
         return refused(StatusCode::FORBIDDEN);
+    }
+    let route = request.extensions().get::<MatchedPath>().map(MatchedPath::as_str);
+    if request.method() == Method::PUT && route.is_some_and(|route| UPLOADS.contains(&route)) {
+        return shaped(unread(request, next).await);
     }
     let declared = request.headers().get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
     if declared.is_some_and(|length| u64::try_from(guard.body_bytes).is_ok_and(|most| length > most)) {
@@ -315,10 +344,31 @@ async fn bounded(guard: &Guard, request: Request, next: Next) -> Response {
         }
         Err(_) => return refused(StatusCode::BAD_REQUEST),
     };
-    let response = next.run(Request::from_parts(parts, Body::from(body))).await;
+    shaped(next.run(Request::from_parts(parts, Body::from(body))).await)
+}
 
-    // What the framework refuses by itself, in plain text or with nothing, gets the contract's shape.
-    // A handler writes JSON, or a page for a person.
+/// Lets a handler read the body, or answer without it: the connection cannot go on then.
+async fn unread(request: Request, next: Next) -> Response {
+    let left = request.extensions().get::<LeftUnread>().cloned().unwrap_or_default();
+    let (parts, body) = request.into_parts();
+    let ended = Arc::new(AtomicBool::new(body.is_end_stream()));
+    let end = ended.clone();
+    let mark = futures_util::stream::poll_fn(move |_| {
+        end.store(true, Ordering::Relaxed);
+        Poll::Ready(None)
+    });
+    let body = Body::from_stream(body.into_data_stream().chain(mark));
+    let mut response = next.run(Request::from_parts(parts, body)).await;
+    if !ended.load(Ordering::Relaxed) {
+        left.0.store(true, Ordering::Relaxed);
+        response.headers_mut().insert(header::CONNECTION, HeaderValue::from_static("close"));
+    }
+    response
+}
+
+/// What the framework refuses by itself, in plain text or with nothing, gets the contract's shape. A
+/// handler writes JSON, or a page for a person.
+fn shaped(response: Response) -> Response {
     let status = response.status();
     let written =
         response.headers().get(header::CONTENT_TYPE).is_some_and(|kind| kind == "application/json" || kind == "text/html; charset=utf-8");
@@ -427,7 +477,9 @@ pub async fn serve_from(
                         continue;
                     }
                 };
-                let app = app.layer(Extension(Peer(peer.ip())));
+                let left = LeftUnread::default();
+                let app = app.layer(Extension(Peer(peer.ip()))).layer(Extension(left.clone()));
+                let stream = Stalling { stream, limit: limits.stall_timeout, waiting: None, left, lingering: None };
                 let task = connection(stream, tls.clone(), app, limits, closing.subscribe());
                 connections.spawn(async move {
                     task.await;
@@ -445,8 +497,7 @@ pub async fn serve_from(
     connections.shutdown().await;
 }
 
-async fn connection(stream: TcpStream, tls: Option<TlsAcceptor>, app: Router, limits: Limits, mut closing: watch::Receiver<bool>) {
-    let stream = Stalling { stream, limit: limits.stall_timeout, waiting: None };
+async fn connection(stream: Stalling, tls: Option<TlsAcceptor>, app: Router, limits: Limits, mut closing: watch::Receiver<bool>) {
     let Some(tls) = tls else {
         return requests(stream, app, limits, closing).await;
     };
@@ -476,11 +527,15 @@ async fn requests(stream: impl AsyncRead + AsyncWrite + Unpin, app: Router, limi
     }
 }
 
-/// A connection that fails when the client stops taking what is sent to it.
+/// A connection that fails when the client stops taking what is sent to it, and that closes without
+/// losing the answer to a request that was not read to its end.
 struct Stalling {
     stream: TcpStream,
     limit: Duration,
     waiting: Option<Pin<Box<Sleep>>>,
+    left: LeftUnread,
+    /// Until when it goes on reading, once it is closing.
+    lingering: Option<Pin<Box<Sleep>>>,
 }
 
 impl Stalling {
@@ -492,6 +547,23 @@ impl Stalling {
         let limit = self.limit;
         let waiting = self.waiting.get_or_insert_with(|| Box::pin(sleep(limit)));
         waiting.as_mut().poll(cx).map(|()| Err(io::ErrorKind::TimedOut.into()))
+    }
+
+    /// Reads what still comes, and drops it, until the client closes its side or [`LINGER`] passes.
+    fn linger(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+        let until = self.lingering.get_or_insert_with(|| Box::pin(sleep(LINGER)));
+        let mut dropped = [0; 16 * 1024];
+        loop {
+            if until.as_mut().poll(cx).is_ready() {
+                return Poll::Ready(());
+            }
+            let mut piece = ReadBuf::new(&mut dropped);
+            match Pin::new(&mut self.stream).poll_read(cx, &mut piece) {
+                Poll::Ready(Ok(())) if !piece.filled().is_empty() => {}
+                Poll::Ready(_) => return Poll::Ready(()),
+                Poll::Pending => return Poll::Pending,
+            }
+        }
     }
 }
 
@@ -513,8 +585,14 @@ impl AsyncWrite for Stalling {
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        let closed = Pin::new(&mut self.stream).poll_shutdown(cx);
-        self.watch(cx, closed)
+        if self.lingering.is_none() {
+            let closed = Pin::new(&mut self.stream).poll_shutdown(cx);
+            let closed = self.watch(cx, closed);
+            if !matches!(closed, Poll::Ready(Ok(()))) || !self.left.0.load(Ordering::Relaxed) {
+                return closed;
+            }
+        }
+        self.linger(cx).map(Ok)
     }
 }
 

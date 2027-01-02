@@ -1,0 +1,24 @@
+{
+  "about": "A confidential project is never shared, whatever route its file is sent to.",
+  "answer": {
+    "body": {
+      "error": {
+        "code": "confidential",
+        "message": "confidential content is not shared"
+      }
+    },
+    "headers": {
+      "content-type": "application/json"
+    },
+    "status": 422
+  },
+  "request": {
+    "file": "UEsDBBQAAAAIAAAAIQAYEvryjgAAAMMAAAANAAAAbWFuaWZlc3QuanNvbkWMsQrCMBCG9z7FcbMtSQaHbA6+gZMiJTRXibbJcQlSEN9d0gzCLf/3f/d/OgCck6yuoAXMhWLCQ4VvkhxSRAt6z68QfVVY0pOm0iTaOEkhP7Z3o8yxV7pX5qKVVfWuTXTM438RzaAH3ZpM0ZNUePIOzptbeaFWFXExTxK4js9uybTjlaiE+Mho4Xbvvj9QSwMEFAAAAAgAAAAhANHoLUyxAAAAJgEAAAwAAABwcm9qZWN0Lmpzb25VTssKwkAMvPcrhpxVCnrQ3jyKvyCU0Ma6ss2WbeqD4r/Lloqaw8BMZiYZM4D6C0cpXU0FKJ9nOcEmwfZD83w3IS1SyqTtPJtQgTEDAFJuE6OjM5k8AFVBTR6W5L3C6U3UpEYXw1UqW530YLhwD7sHeKfSrz7Jn34dvJ9Vz9oM3Ex3RL9XYhTP5oL+26ugZ1eLmmNPBSwOMm+iWJKDljU/eyqwzucNN6Lp4VSTAa/s9QZQSwECFAMUAAAACAAAACEAGBL68o4AAADDAAAADQAAAAAAAAAAAAAApIEAAAAAbWFuaWZlc3QuanNvblBLAQIUAxQAAAAIAAAAIQDR6C1MsQAAACYBAAAMAAAAAAAAAAAAAACkgbkAAABwcm9qZWN0Lmpzb25QSwUGAAAAAAIAAgB1AAAAlAEAAAAA",
+    "headers": {
+      "authorization": "Bearer {access_token}",
+      "content-type": "application/x-khairan"
+    },
+    "method": "PUT",
+    "path": "/api/v1/projects/{project_id}/meetings/00000000-0000-4000-8000-000000000002"
+  }
+}
