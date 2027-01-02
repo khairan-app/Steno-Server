@@ -158,7 +158,8 @@ fn change(u: &mut Unstructured<'_>, file: &mut Archive, contents: &[(Vec<u8>, Ve
             file.entries[at].local[22..26].copy_from_slice(&size);
             file.entries[at].central[24..28].copy_from_slice(&size);
         }
-        _ => {
+        // Rare: one such file takes the time of hundreds of others.
+        19 if rarely(u, 8)? => {
             let bomb = &*BOMB;
             let entry = &mut file.entries[at];
             entry.data.clone_from(&bomb.data);
@@ -168,6 +169,7 @@ fn change(u: &mut Unstructured<'_>, file: &mut Archive, contents: &[(Vec<u8>, Ve
                 entry.central[16..28].copy_from_slice(&bomb.central[16..28]);
             }
         }
+        _ => {}
     }
     Ok(())
 }
