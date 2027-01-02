@@ -18,21 +18,25 @@
 //! section 7, says what can still hide.
 
 use std::collections::HashSet;
-use std::io::Cursor;
+use std::io::{Cursor, Read as _, Write as _};
 use std::sync::Arc;
 use std::time::Duration;
 
 pub use khairan_format::SharedFile;
 use khairan_format::limits::{MAX_FILE_BYTES, MAX_PROJECT_MEETINGS};
-use khairan_format::{Error, ErrorKind, KIND_MEETING, SharedMeeting, write_each};
+use khairan_format::{Error, ErrorKind, KIND_MEETING, Manifest, SharedMeeting, write_each};
 use khairan_server_store::{CheckedMeeting, Id, MeetingFacts, Time};
-use zip::{ZipArchive, ZipWriter};
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::http::Info;
 use crate::team_settings::TeamSettings;
 
 /// Entries of the largest file: the manifest, `project.json` and its meetings.
 const MAX_ENTRIES: usize = MAX_PROJECT_MEETINGS + 2;
+/// What the app's reader decompresses of a file at most.
+const MAX_UNZIPPED_BYTES: u64 = 128 * 1024 * 1024;
+const MANIFEST: &str = "manifest.json";
 
 /// How far after the server's clock a file may say it was written (the contract). It comes from a
 /// computer, and orders the versions of a meeting: kept, a date a year ahead would make every later
@@ -161,7 +165,17 @@ pub fn check_meeting(bytes: Vec<u8>, rules: &UploadRules, asked: &Asked) -> Resu
     if bytes.len() > asked.most_bytes {
         return Err(Refused::TooLarge);
     }
-    let file = read(&bytes, rules)?;
+    let file = match read(&bytes, rules) {
+        // The app's reader takes a file dated a day ahead for one that is not valid. To who shares it, it is
+        // the clock of their computer: unless the file is not valid either once that is put right.
+        Err(Refused::Invalid) => {
+            let on_time = on_time(&bytes, asked.now).ok_or(Refused::Invalid)?;
+            drop(bytes);
+            facts(&read(&on_time, rules)?, asked)?;
+            return Err(Refused::ClockAhead);
+        }
+        file => file?,
+    };
     facts(&file, asked)?;
     // One copy at a time: together they are what an upload costs in memory.
     drop(bytes);
@@ -193,6 +207,49 @@ fn facts(file: &SharedFile, asked: &Asked) -> Result<MeetingFacts, Refused> {
     })
 }
 
+/// The meeting file `bytes` with the dates that the clock of the computer gave it put at `now`, for one that
+/// says it was written later than a file may; `None` for any other. They are the two that the app's reader
+/// holds to a clock: the file's own, and when an action was checked. All the rest is as it was, what makes
+/// it refused included, and [`read`] then says whether anything does.
+#[expect(clippy::disallowed_methods, reason = "the file is refused already: this only says why")]
+fn on_time(bytes: &[u8], now: Time) -> Option<Vec<u8>> {
+    let latest = now.plus(CLOCK_AHEAD);
+    let late = |date: &str| Time::from_rfc3339(date).is_some_and(|date| date > latest);
+    let mut zip = ZipArchive::new(Cursor::new(bytes)).ok()?;
+    let mut content = |name: &str| {
+        let mut content = Vec::new();
+        zip.by_name(name).ok()?.take(MAX_UNZIPPED_BYTES).read_to_end(&mut content).ok()?;
+        Some(content)
+    };
+    let mut manifest: Manifest = serde_json::from_slice(&content(MANIFEST)?).ok()?;
+    let [listed] = &manifest.meetings[..] else { return None };
+    if !late(&manifest.exported_at) {
+        return None;
+    }
+    let name = format!("meetings/{listed}.json");
+    let mut meeting: SharedMeeting = serde_json::from_slice(&content(&name)?).ok()?;
+    manifest.exported_at = now.rfc3339();
+    for check in meeting.actions.iter_mut().filter_map(|action| action.check.as_mut()).filter(|check| late(&check.checked_at)) {
+        check.checked_at = now.rfc3339();
+    }
+    let mut again = ZipWriter::new(Cursor::new(Vec::new()));
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+    for index in 0..zip.len() {
+        let entry = zip.by_index_raw(index).ok()?;
+        let (name, json) = match entry.name_raw() {
+            raw if raw == MANIFEST.as_bytes() => (MANIFEST, serde_json::to_vec(&manifest).ok()?),
+            raw if raw == name.as_bytes() => (&name[..], serde_json::to_vec(&meeting).ok()?),
+            _ => {
+                again.raw_copy_file(entry).ok()?;
+                continue;
+            }
+        };
+        again.start_file(name, options).ok()?;
+        again.write_all(&json).ok()?;
+    }
+    Some(again.finish().ok()?.into_inner())
+}
+
 /// Whether a file whose layout is not the one of today says it comes from a newer Khairan, which may
 /// well write another: the person is told to have the server updated, and not that the file is damaged.
 /// It is refused either way.
@@ -202,7 +259,7 @@ fn facts(file: &SharedFile, asked: &Asked) -> Result<MeetingFacts, Refused> {
 fn is_newer(bytes: &[u8]) -> bool {
     let manifest = || {
         let mut zip = ZipArchive::new(Cursor::new(bytes)).ok()?;
-        let index = zip.index_for_name("manifest.json")?;
+        let index = zip.index_for_name(MANIFEST)?;
         let mut alone = ZipWriter::new(Cursor::new(Vec::new()));
         alone.raw_copy_file(zip.by_index_raw(index).ok()?).ok()?;
         Some(alone.finish().ok()?.into_inner())
@@ -278,7 +335,7 @@ fn entries(bytes: &[u8]) -> Result<Entries, Refused> {
     let mut held = Entries { project: false, meetings: HashSet::new() };
     for name in zip.file_names_raw() {
         match name {
-            b"manifest.json" => {}
+            name if name == MANIFEST.as_bytes() => {}
             b"project.json" => held.project = true,
             _ => {
                 let id = name.strip_prefix(b"meetings/").and_then(|rest| rest.strip_suffix(b".json"));

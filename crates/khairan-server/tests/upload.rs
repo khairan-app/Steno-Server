@@ -514,8 +514,44 @@ async fn upload_rejects_future_exported_at() {
     // It is the clock that refused it: once it is right, the same file is taken.
     world.passed.store(60, Ordering::SeqCst);
     world.share(&world.bob, 2, &ahead).await.shared("created");
-    // Further than the app's own reader allows, it is no file at all.
-    world.share(&world.bob, 3, &written(&rfc3339(25 * 3600), bare(3))).await.refused(422, "invalid_file");
+}
+
+/// However far ahead, it is the clock that is wrong, though the app's reader takes a file dated more than
+/// a day ahead for one that is not valid.
+#[tokio::test]
+async fn upload_rejects_a_clock_days_or_years_ahead() {
+    let world = World::new().await;
+    let refused = async |what: &str, file: &[u8], code: &str, rule: &str| {
+        world.passed.fetch_add(60, Ordering::SeqCst);
+        world.share(&world.bob, 1, file).await.refused(422, code);
+        assert_eq!((world.last_line()["rule"].as_str(), world.kept()), (Some(rule), [0, 0, 0]), "{what}");
+    };
+    for hours in [23, 25, 48, 24 * 366, 24 * 20_000] {
+        let date = rfc3339(hours * 3600);
+        refused("the file alone", &written(&date, full(1)), "clock_ahead", "clock_ahead").await;
+        // The same clock dated the check of an action.
+        let mut checked = full(1);
+        checked.actions[0].check.as_mut().unwrap().checked_at = date.clone();
+        refused("an action too", &written(&date, checked), "clock_ahead", "clock_ahead").await;
+
+        // What is not a file it could take, were it dated right, is refused for that.
+        refused("another meeting", &written(&date, full(2)), "invalid_file", "another_meeting").await;
+        refused("an excluded title", &written(&date, titled(1, EXCLUDED)), "excluded_title", "excluded_title").await;
+        let listed = Manifest { exported_at: date.clone(), ..manifest(KIND_MEETING, vec![files::id(1)]) };
+        let unticked = write(&listed, None, &[full(1)]).unwrap();
+        refused("not ticked", &unticked, "invalid_file", "transcript_not_ticked").await;
+        let more = Archive::of(&written(&date, full(1))).with(&format!("meetings/{}.json", files::id(2)), &sound(b"RIFF")).bytes();
+        refused("one more entry", &more, "invalid_file", "unexpected_content").await;
+        let broken = SharedMeeting { started_at: "yesterday".to_owned(), ..full(1) };
+        refused("another date", &written(&date, broken), "invalid_file", "invalid").await;
+        let name = format!("meetings/{}.json", files::id(1));
+        let cut = zip_of(&[("manifest.json", &serde_json::to_vec(&listed).unwrap()), (&name, b"{")]);
+        refused("half a meeting", &cut, "invalid_file", "invalid").await;
+    }
+    // An action checked in the future, in a file that is not from there.
+    let mut checked = full(1);
+    checked.actions[0].check.as_mut().unwrap().checked_at = rfc3339(25 * 3600);
+    refused("an action alone", &written(&hour(10), checked), "invalid_file", "invalid").await;
 }
 
 /// What is kept is written again from what was read: nothing that hid in the file stays, and the same
