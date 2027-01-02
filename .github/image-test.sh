@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Runs deploy/compose.yaml as an operator is told to, with a made-up certificate and secret, and asks
 # the server for what an operator asks. Publishes nothing. Needs the image tagged `khairan-server`
-# and sudo on Linux (the secret and the backup folder go to the image's user).
+# and sudo on Linux (the secret and the backup folder go to the image's user). On Linux it also measures
+# what the program of the image takes in memory, which needs cargo, and TARGET when it is not this computer's.
 set -euo pipefail
 
 work=$(mktemp -d)
@@ -101,3 +102,12 @@ exec_server check /backup/first
 compose stop --timeout 15 server
 [ "$(docker inspect --format '{{.State.ExitCode}}' "$id")" = 0 ]
 docker logs "$id" 2>&1 | tail -20
+
+# The program as the image holds it, with the allocator it is linked to: no other tells what it takes.
+if linux; then
+    files=$(docker create khairan-server)
+    docker cp "$files:/khairan-server" "$work/khairan-server"
+    docker rm "$files" >/dev/null
+    KHAIRAN_SERVER="$work/khairan-server" cargo test --locked --release ${TARGET:+--target "$TARGET"} \
+        --package khairan-server --test upload_memory -- --ignored --nocapture
+fi

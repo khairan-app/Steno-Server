@@ -6,7 +6,7 @@ mod common;
 #[path = "common/files.rs"]
 mod files;
 
-use std::io::{Cursor, Write as _};
+use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -26,9 +26,8 @@ use khairan_server::http::Info;
 use khairan_server::khairan_file::{self, Asked, Refused, UploadRules};
 use khairan_server::team_settings::{self, TeamSettings};
 use khairan_server_store::{Id, Time};
-use serde_json::json;
+use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
-use zip::{CompressionMethod, ZipWriter};
 
 /// Entries of the largest file: the manifest, `project.json` and its meetings.
 const MAX_ENTRIES: usize = MAX_PROJECT_MEETINGS + 2;
@@ -722,42 +721,7 @@ const SHAPE: &str = "KHAIRAN_SHAPE";
 #[ignore = "a measure, run by hand in a release build"]
 fn what_an_upload_costs_to_check() {
     let shape = std::env::var(SHAPE).unwrap_or_else(|_| "long".into());
-    let words = |n: usize, most: usize| {
-        let mut seed = u32::try_from(n).unwrap().wrapping_mul(2_654_435_761).wrapping_add(1);
-        let mut text = String::with_capacity(most + 16);
-        while text.len() < most {
-            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-            text.push_str(&format!("{:x} ", (seed >> 16) % 6_000));
-        }
-        text.truncate(most);
-        text
-    };
-    let (count, text): (usize, Box<dyn Fn(usize) -> String>) = match shape.as_str() {
-        "small" => (300, Box::new(|n| words(n, 120))),
-        // One letter all along: the file weighs a hundred kilobytes.
-        "long" => (6_500, Box::new(|_| "a".repeat(20_000))),
-        "many" => (200_000, Box::new(|_| "a".repeat(570))),
-        "accents" => (3_200, Box::new(|_| "é".repeat(19_900))),
-        // As large as a file gets, compressed.
-        "words" => (4_500, Box::new(|n| words(n, 14_000))),
-        other => panic!("{other}"),
-    };
-    let listed = ticked(manifest(KIND_MEETING, vec![id(1)]));
-    let mut zip = ZipWriter::new(Cursor::new(vec![]));
-    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-    zip.start_file("manifest.json", options).unwrap();
-    zip.write_all(&serde_json::to_vec(&listed).unwrap()).unwrap();
-    zip.start_file(format!("meetings/{}.json", id(1)), options).unwrap();
-    let empty = serde_json::to_string(&bare(1)).unwrap();
-    zip.write_all(format!("{},\"segments\":[", empty.strip_suffix('}').unwrap()).as_bytes()).unwrap();
-    let mut unzipped = 0;
-    for n in 0..count {
-        let said = json!({ "ts": "2026-01-02T09:00:05Z", "speaker": "S", "text": text(n) }).to_string();
-        unzipped += said.len() + 1;
-        zip.write_all(format!("{}{said}", if n == 0 { "" } else { "," }).as_bytes()).unwrap();
-    }
-    zip.write_all(b"]}").unwrap();
-    let bytes = zip.finish().unwrap().into_inner();
+    let (bytes, unzipped) = heavy_file(&shape, 1);
     let (sent, company) = (bytes.len(), rules(true, None));
     let asked = Asked { share_id: Id::parse(&id(1)).unwrap(), now: Time::now(), most_bytes: MAX_FILE_BYTES };
     let start = Instant::now();

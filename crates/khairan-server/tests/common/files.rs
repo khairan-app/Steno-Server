@@ -8,6 +8,7 @@ use khairan_format::{
     FORMAT, KIND_MEETING, Manifest, NOTE_MARK, ProjectTemplate, SharedAction, SharedChapter, SharedCheck, SharedDecision, SharedMeeting,
     SharedNote, SharedParticipant, SharedProject, SharedRef, SharedSegment, SharedSpeaker, SharedSummary, VERSION, write,
 };
+use serde_json::json;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
@@ -269,4 +270,63 @@ pub(crate) fn hiding(meeting: SharedMeeting) -> [Vec<u8>; 3] {
         (&name, &serde_json::to_vec(&meeting).unwrap()),
     ]);
     [behind.bytes(), unknown, twice]
+}
+
+/// Made-up draws, the same each time.
+fn draws(seed: usize) -> impl FnMut(usize) -> usize {
+    let mut state = (u64::try_from(seed).unwrap() + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    move |below| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        usize::try_from((state >> 20) % u64::try_from(below).unwrap()).unwrap()
+    }
+}
+
+/// A file made to cost the server a lot, by the name of its shape, and what it decompresses to: nearly all
+/// that a file may, 128 MB, in one meeting. It is made without ever being whole in memory.
+pub(crate) fn heavy_file(shape: &str, n: usize) -> (Vec<u8>, usize) {
+    let words = |n: usize, most: usize| {
+        let (mut draw, mut text) = (draws(n), String::with_capacity(most + 16));
+        while text.len() < most {
+            text.push_str(&format!("{:x} ", draw(6_000)));
+        }
+        text.truncate(most);
+        text
+    };
+    let letters = |n: usize, of: &[u8]| {
+        let mut draw = draws(n);
+        (0..20_000).map(|_| char::from(of[draw(of.len())])).collect::<String>()
+    };
+    let (count, text): (usize, Box<dyn Fn(usize) -> String>) = match shape {
+        // Not heavy: half an hour of a meeting, and then one of eight hours.
+        "small" => (300, Box::new(|n| words(n, 120))),
+        "day" => (5_000, Box::new(|n| words(n, 120))),
+        // One letter all along: the file weighs a hundred kilobytes.
+        "long" => (6_500, Box::new(|_| "a".repeat(20_000))),
+        "many" => (200_000, Box::new(|_| "a".repeat(570))),
+        "accents" => (3_200, Box::new(|_| "é".repeat(19_900))),
+        // As large as a file gets, compressed.
+        "words" => (4_500, Box::new(|n| words(n, 14_000))),
+        // Few letters at random: every place looks like many others, which is what compressing costs the most.
+        "two letters" => (6_400, Box::new(|n| letters(n, b"ab"))),
+        "three letters" => (6_400, Box::new(|n| letters(n, b"abc"))),
+        other => panic!("{other}"),
+    };
+    let listed = ticked(manifest(KIND_MEETING, vec![id(n)]));
+    let mut zip = ZipWriter::new(Cursor::new(vec![]));
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+    zip.start_file("manifest.json", options).unwrap();
+    zip.write_all(&serde_json::to_vec(&listed).unwrap()).unwrap();
+    zip.start_file(format!("meetings/{}.json", id(n)), options).unwrap();
+    let empty = serde_json::to_string(&bare(n)).unwrap();
+    zip.write_all(format!("{},\"segments\":[", empty.strip_suffix('}').unwrap()).as_bytes()).unwrap();
+    let mut unzipped = 0;
+    for n in 0..count {
+        let said = json!({ "ts": "2026-01-02T09:00:05Z", "speaker": "S", "text": text(n) }).to_string();
+        unzipped += said.len() + 1;
+        zip.write_all(format!("{}{said}", if n == 0 { "" } else { "," }).as_bytes()).unwrap();
+    }
+    zip.write_all(b"]}").unwrap();
+    (zip.finish().unwrap().into_inner(), unzipped)
 }
