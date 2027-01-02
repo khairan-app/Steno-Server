@@ -676,13 +676,23 @@ pub(crate) mod tests {
         }
 
         pub(crate) fn share(&self, share_id: Id, exported_at: i64, text: &str) -> Id {
+            self.share_of(share_id, exported_at, text, None)
+        }
+
+        /// Two meetings of the same hour, which are linked.
+        pub(crate) fn linked(&self) -> [Id; 2] {
+            ["one recording", "the other recording"].map(|text| self.share_of(Id::random().unwrap(), 1, text, Some(3_600_000)))
+        }
+
+        fn share_of(&self, share_id: Id, exported_at: i64, text: &str, lasted: Option<i64>) -> Id {
+            let until = lasted.map(Time::from_millis);
             let facts = MeetingFacts {
                 share_id,
                 exported_at: Time::from_millis(exported_at),
                 transcript: false,
-                started_at: None,
-                ended_at: None,
-                lasted_until: None,
+                started_at: lasted.map(|_| Time::from_millis(0)),
+                ended_at: until,
+                lasted_until: until,
             };
             let file = CheckedMeeting::for_tests(facts, text.as_bytes().to_vec());
             self.store
@@ -730,6 +740,25 @@ pub(crate) mod tests {
         let bytes = fs::read(folder.join(DATABASE)).unwrap();
         let hash = FileHash::of(b"to be withdrawn").to_string();
         assert!(!bytes.windows(hash.len()).any(|w| w == hash.as_bytes()));
+    }
+
+    /// Nothing of the one withdrawn stays behind the other (#47).
+    #[test]
+    fn a_link_to_a_meeting_withdrawn_meanwhile_leaves_the_copy() {
+        let server = Server::new();
+        let [gone, kept] = server.linked();
+        let links = |folder: &Path| -> i64 {
+            read_only(&folder.join(DATABASE)).unwrap().query_row("SELECT count(*) FROM same_meeting", [], |r| r.get(0)).unwrap()
+        };
+        assert_eq!(links(&server.root.join("data")), 1);
+        let folder = server
+            .back_up(|| {
+                server.store.transaction(Time::now(), |tx| tx.authorize_entry(&server.ada, gone, Right::Read)?.withdraw(gone)).unwrap();
+            })
+            .unwrap();
+        assert_eq!((links(&folder), check_backup(&folder).unwrap()), (0, vec![]));
+        let rows: Vec<_> = named(&read_only(&folder.join(DATABASE)).unwrap()).unwrap().into_iter().map(|(of, _)| of).collect();
+        assert_eq!(rows, [FileOf::Entry(kept)]);
     }
 
     #[test]

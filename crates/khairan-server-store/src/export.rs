@@ -377,6 +377,25 @@ mod tests {
         assert!(!to.join("projects").join(server.project.to_string()).exists());
     }
 
+    /// The links between meetings are said (#47), and none to one that is not in the export.
+    #[test]
+    fn linked_meetings_name_each_other_unless_one_was_withdrawn_meanwhile() {
+        let server = Server::new();
+        let [one, other] = server.linked();
+        let (to, _) = server.export(|| {}, || {});
+        let listed = fs::read_to_string(to.join("export.json")).unwrap();
+        assert!(listed.contains(&format!("\"same_as\":[\"{one}\"]")) && listed.contains(&format!("\"same_as\":[\"{other}\"]")), "{listed}");
+        for after_the_copy in [false, true] {
+            let server = Server::new();
+            let [gone, kept] = server.linked();
+            let withdraw = || server.withdraw(gone);
+            let (to, _) = if after_the_copy { server.export(|| {}, withdraw) } else { server.export(withdraw, || {}) };
+            // The id of the one withdrawn is nowhere in the list.
+            assert_eq!(server.exported(&to, gone), None);
+            assert!(server.exported(&to, kept).is_some());
+        }
+    }
+
     #[test]
     fn a_meeting_updated_meanwhile_is_exported_as_it_is_now() {
         for after_the_copy in [false, true] {
