@@ -83,7 +83,7 @@ struct Bounds {
 #[derive(Default)]
 struct Theirs {
     count: usize,
-    /// Held by the one of them that is in the line to be read, or being read.
+    /// Held by the one of them that is in the line to be read, being read, or being stored.
     line: Arc<tokio::sync::Mutex<()>>,
 }
 
@@ -171,9 +171,10 @@ impl Bounds {
             return Err(Stopped::Busy(self.no_turn.reached(person, clock())));
         };
         // Again, now that the one before it was read.
-        self.reading_time.over(person, clock()).map_err(Stopped::Over)?;
+        let now = clock();
+        self.reading_time.over(person, now).map_err(Stopped::Over)?;
         let (time, clock) = (self.reading_time.clone(), clock.clone());
-        Ok(Turn { since: Instant::now(), person, time, clock, _place: place, _line: line })
+        Ok(Turn { now, since: Instant::now(), person, time, clock, _place: place, line: Some(line) })
     }
 }
 
@@ -186,12 +187,15 @@ struct Sender<'a> {
 /// The right to read a file, until dropped. How long it was held is then counted, before anybody else has
 /// it, and the place is given back first: the next file of the same person comes after who waits already.
 struct Turn {
+    /// When it came.
+    now: SystemTime,
     since: Instant,
     person: Id,
     time: Arc<Allowance>,
     clock: Clock,
     _place: OwnedSemaphorePermit,
-    _line: tokio::sync::OwnedMutexGuard<()>,
+    /// Taken from here to hold it until the file is stored.
+    line: Option<tokio::sync::OwnedMutexGuard<()>>,
 }
 
 impl Drop for Turn {
@@ -313,7 +317,8 @@ pub(super) async fn share(
     let keep = move |store: &Store, meeting: &CheckedMeeting| {
         store.transaction(Time::now(), |tx| {
             let proof = tx.authorize(&actor, project, Right::Contribute)?;
-            if replace_only { proof.share_replacing(meeting) } else { proof.share(meeting) }
+            let shared = if replace_only { proof.share_replacing(meeting) } else { proof.share(meeting) }?;
+            Ok((shared, tx.events()))
         })
     };
     Ok(ok(&said(&take(&api, actor, request, one(share_id), keep).await?)))
@@ -332,7 +337,10 @@ pub(super) async fn replace(
     let may = move |tx: &Tx<'_>| tx.authorize_entry(&actor, entry, Right::Read)?.may_replace(entry);
     let share_id = api.data.run(move |store| store.transaction(Time::now(), may)).await?;
     let keep = move |store: &Store, meeting: &CheckedMeeting| {
-        store.transaction(Time::now(), |tx| tx.authorize_entry(&actor, entry, Right::Contribute)?.replace(entry, meeting))
+        store.transaction(Time::now(), |tx| {
+            let shared = tx.authorize_entry(&actor, entry, Right::Contribute)?.replace(entry, meeting)?;
+            Ok((shared, tx.events()))
+        })
     };
     Ok(ok(&said(&take(&api, actor, request, one(share_id), keep).await?)))
 }
@@ -347,7 +355,11 @@ pub(super) async fn share_project(
     let project = id(&project)?;
     let may = move |tx: &Tx<'_>| tx.authorize(&actor, project, Right::Contribute)?.may_share_project();
     api.data.run(move |store| store.transaction(Time::now(), may)).await?;
-    let keep = move |store: &Store, file: &CheckedProject| store.share_project(Time::now, &actor, project, file);
+    let keep = move |store: &Store, file: &CheckedProject| {
+        let shared = store.share_project(Time::now, &actor, project, file)?;
+        let events = shared.events;
+        Ok((shared, events))
+    };
     let shared = take(&api, actor, request, check_project, keep).await?;
     Ok(ok(&json!({
         "template": if shared.template_taken { "taken" } else { "kept" },
@@ -360,13 +372,14 @@ fn one(share_id: Id) -> impl FnOnce(Vec<u8>, &UploadRules, Time, usize) -> Resul
     move |bytes, rules, now, most_bytes| check_meeting(bytes, rules, &Asked { share_id, now, most_bytes })
 }
 
-/// Receives the file of somebody who may send it, checks it with `check` and stores what that made with `keep`.
+/// Receives the file of somebody who may send it, checks it with `check` and stores what that made with `keep`, which
+/// says how many events it wrote.
 async fn take<F: Send + 'static, S: Send + 'static>(
     api: &Api,
     actor: Actor,
     request: Request,
     check: impl FnOnce(Vec<u8>, &UploadRules, Time, usize) -> Result<F, Refused> + Send + 'static,
-    keep: impl FnOnce(&Store, &F) -> Result<S, Error> + Send + 'static,
+    keep: impl FnOnce(&Store, &F) -> Result<(S, u32), Error> + Send + 'static,
 ) -> Result<S, Stopped> {
     let Uploads { rules, bounds } = &api.uploads;
     let announced = request.headers().get(header::CONTENT_LENGTH).and_then(|value| value.to_str().ok()?.parse::<u64>().ok());
@@ -376,14 +389,18 @@ async fn take<F: Send + 'static, S: Send + 'static>(
     let (person, now) = (actor.person, (api.clock)());
     let in_progress = bounds.begin(person, now)?;
     bounds.reading_time.over(person, now).map_err(Stopped::Over)?;
+    api.limited.written.over(person, now).map_err(Stopped::Over)?;
     api.limited.uploads.take(person, now).map_err(Stopped::Over)?;
     let (bytes, room) = bounds.receive(&Sender { person, clock: &api.clock }, announced, request.into_body()).await?;
 
-    let turn = bounds.turn(&in_progress, &api.clock).await?;
+    let mut turn = bounds.turn(&in_progress, &api.clock).await?;
+    // Again, now that the file before it is stored: the person's next one waits until this one is.
+    api.limited.written.over(person, turn.now).map_err(Stopped::Over)?;
+    let line = turn.line.take();
     let (rules, most_bytes, clock) = (rules.clone(), bounds.most_bytes, api.clock.clone());
     // The place, the memory and the person's count go with the work: a client that leaves does not stop
     // a file being read, and must not let another one start beside it.
-    let held = (in_progress, room);
+    let held = (in_progress, room, line);
     let read = spawn_blocking(move || {
         let since = clock().duration_since(UNIX_EPOCH).unwrap_or_default();
         let now = Time::from_millis(i64::try_from(since.as_millis()).unwrap_or(i64::MAX));
@@ -394,10 +411,14 @@ async fn take<F: Send + 'static, S: Send + 'static>(
     // A panic was already reported by its place, by the panic hook.
     let (checked, held) = read.await.map_err(|_panicked| Error::Corrupt("a file's reading did not end"))?;
     let file = checked.map_err(Stopped::File)?;
+    let (limited, clock) = (api.limited.clone(), api.clock.clone());
     let keeping = move |store: &Store| {
-        let shared = keep(store, &file);
+        let kept = keep(store, &file);
+        if let Ok((_, events)) = &kept {
+            limited.written.spend(person, *events, clock());
+        }
         drop((file, held));
-        shared
+        kept.map(|(shared, _)| shared)
     };
     Ok(api.data.run(keeping).await?)
 }

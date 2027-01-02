@@ -41,7 +41,8 @@ Where things are:
 answers `GET /api/v1/server` and, to a token, the app's reads (projects, subscriptions, manifest,
 files, templates, withdrawal), and takes a meeting or a whole project it shares or updates, and the move of a meeting,
 which the app cannot ask for yet. A browser signs in at `/sign-in` and the server's own pages (`web/`) call `/web/api/…`
-(session, projects, members, administration, audit log); they show no meeting yet. The operator's commands (`admin`, `audit`, `backup`, `restore`, `check`, `export-all`) work on
+(session, projects, members, administration, audit log, which of one's meetings are the same as another's); they show no
+meeting's text yet. The operator's commands (`admin`, `audit`, `backup`, `restore`, `check`, `export-all`) work on
 the host. The maintainer answered the questions that came before
 any code on 2026-12-27: the first slice (`docs/design.md`, section 14) can be built. A part whose
 question is still open waits for its answer.

@@ -24,6 +24,8 @@ pub struct MeetingFacts {
     pub transcript: bool,
     pub started_at: Option<Time>,
     pub ended_at: Option<Time>,
+    /// When it was over, to compare it with others: its end or, without one, the end of its last sentence.
+    pub lasted_until: Option<Time>,
 }
 
 /// A meeting file that passed the upload checks: the only thing the store takes.
@@ -82,8 +84,8 @@ pub struct Shared {
     pub share_id: Id,
     pub status: Status,
     pub file: FileHash,
-    /// The other entries of the same meeting in this project, in the order of their ids: those with
-    /// the same share id, [`SAME_MEETING`] at most.
+    /// The other entries of the same meeting in this project (`same_meeting.rs`), in the order of their ids,
+    /// [`SAME_MEETING`] at most.
     pub same_as: Vec<Id>,
 }
 
@@ -343,13 +345,6 @@ impl Proof<'_> {
         if after > PROJECT_ENTRIES { Err(Error::LimitReached) } else { Ok(()) }
     }
 
-    /// The other entries of this project that have this share id.
-    fn same_meeting(&self, share_id: Id, entry: Id) -> Result<Vec<Id>, Error> {
-        let sql =
-            format!("SELECT id FROM shared_meeting WHERE project_id = ?1 AND share_id = ?2 AND id <> ?3 ORDER BY id LIMIT {SAME_MEETING}");
-        Ok(self.tx.db.prepare(&sql)?.query_map([self.project, share_id, entry], |r| r.get(0))?.collect::<Result<_, _>>()?)
-    }
-
     fn put(&self, meeting: &CheckedMeeting, replace_only: bool) -> Result<Shared, Error> {
         match self.own_entry(meeting.facts.share_id, replace_only)? {
             Some(mine) => self.update(mine, meeting),
@@ -368,9 +363,10 @@ impl Proof<'_> {
         self.linked(self.apply(&change, meeting, None)?)
     }
 
-    /// With the other entries of the same meeting.
+    /// With the other entries of the same meeting, those the server recognises now included.
     fn linked(&self, shared: Shared) -> Result<Shared, Error> {
-        Ok(Shared { same_as: self.same_meeting(shared.share_id, shared.id)?, ..shared })
+        self.recognise(&[shared.id])?;
+        Ok(Shared { same_as: self.same_as(shared.share_id, shared.id)?, ..shared })
     }
 
     /// What a file does to the person's own entry of its meeting, for who may share here.
@@ -388,8 +384,9 @@ impl Proof<'_> {
                     self.tx.keep_file(file, &meeting.bytes, staged)?;
                     self.tx.db.execute(
                         "INSERT INTO shared_meeting
-                         (id, share_id, shared_by, project_id, file_hash, exported_at, uploaded_at, transcript, started_at, ended_at, size)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                         (id, share_id, shared_by, project_id, file_hash, exported_at, uploaded_at, transcript, started_at, ended_at, size,
+                          lasted_until)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                         params![
                             id,
                             facts.share_id,
@@ -401,7 +398,8 @@ impl Proof<'_> {
                             facts.transcript,
                             facts.started_at,
                             facts.ended_at,
-                            meeting.stored_size()
+                            meeting.stored_size(),
+                            facts.lasted_until
                         ],
                     )?;
                     (id, facts.share_id, Status::Created, Action::MeetingShared)
@@ -411,7 +409,7 @@ impl Proof<'_> {
                     self.tx.keep_file(file, &meeting.bytes, staged)?;
                     self.tx.db.execute(
                         "UPDATE shared_meeting SET file_hash = ?2, exported_at = ?3, uploaded_at = ?4, transcript = ?5,
-                         started_at = ?6, ended_at = ?7, size = ?8 WHERE id = ?1",
+                         started_at = ?6, ended_at = ?7, size = ?8, lasted_until = ?9 WHERE id = ?1",
                         params![
                             old.id,
                             file,
@@ -420,12 +418,18 @@ impl Proof<'_> {
                             facts.transcript,
                             facts.started_at,
                             facts.ended_at,
-                            meeting.stored_size()
+                            meeting.stored_size(),
+                            facts.lasted_until
                         ],
                     )?;
                     (old.id, old.share_id, Status::Updated, Action::MeetingUpdated)
                 }
-                Change::Nothing(old) => (old.id, old.share_id, Status::Unchanged, Action::MeetingUnchanged),
+                Change::Nothing(old) => {
+                    // An entry of before version 3 of the database may not have it: the file says it again.
+                    let sql = "UPDATE shared_meeting SET lasted_until = ?2 WHERE id = ?1 AND lasted_until IS NOT ?2";
+                    self.tx.db.execute(sql, params![old.id, facts.lasted_until])?;
+                    (old.id, old.share_id, Status::Unchanged, Action::MeetingUnchanged)
+                }
             };
             self.tx.record(&Record { entry: Some(id), share_id: Some(share_id), ..self.record(action) })?;
             Ok(Shared { id, share_id, status, file, same_as: Vec::new() })

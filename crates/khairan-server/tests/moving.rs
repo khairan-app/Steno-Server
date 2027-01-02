@@ -9,6 +9,7 @@ mod files;
 mod sharing;
 
 use files::{bare, full, meeting_file};
+use khairan_server::http::Limits;
 use khairan_server_store::{Id, Right, Role, StorageLimits, Store, Time};
 use serde_json::{Value, json};
 use sharing::*;
@@ -66,6 +67,24 @@ impl World {
         let found = all["projects"].as_array().unwrap().iter().find(|one| one["id"] == project.to_string().as_str());
         found.unwrap()["meetings"].as_array().unwrap().clone()
     }
+}
+
+/// A meeting sent back and forth writes what its links cost each time: that counts with what the person shares.
+#[tokio::test]
+async fn a_meeting_moved_back_and_forth_is_stopped() {
+    let limits = Limits { events_written: 10, ..Limits::default() };
+    let world = World::with(Setup { limits, ..Setup::default() }).await;
+    let other = world.other(&world.ada).await;
+    let entry = world.bobs(1).await;
+    let mut moved = 0;
+    while world.take(&world.bob, &entry, if moved % 2 == 0 { other } else { world.project }).await.status == 204 {
+        moved += 1;
+        assert!(moved < 20, "nothing stops it");
+    }
+    assert_eq!(moved, 5, "an event in each project, after the one of the share");
+    world.take(&world.bob, &entry, world.project).await.refused(429, "rate_limited");
+    assert_eq!(world.project_of(&entry), other.to_string());
+    assert_eq!(world.told_of("events_written"), [world.bob.id()]);
 }
 
 #[tokio::test]
@@ -212,7 +231,7 @@ async fn a_project_of_2000_meetings_takes_no_other() {
     let fill = |n: usize| {
         format!(
             "INSERT INTO shared_meeting SELECT printf('10000000-0000-4000-8000-%012d', i), printf('20000000-0000-4000-8000-%012d', i),
-                    '{ada}', '{other}', '{zeroes}', 0, 0, 0, 0, NULL, NULL
+                    '{ada}', '{other}', '{zeroes}', 0, 0, 0, 0, NULL, NULL, NULL
              FROM (WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {n}) SELECT i FROM n);",
             zeroes = "0".repeat(64)
         )

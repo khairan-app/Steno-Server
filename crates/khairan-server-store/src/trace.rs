@@ -7,7 +7,7 @@
 use rusqlite::{OptionalExtension, Row, params};
 
 use crate::audit::reader;
-use crate::journal::{Cursor, Log, LogEvent, Through, Wanted, name, newest, project_name};
+use crate::journal::{Cursor, Log, LogEvent, Through, Wanted, about, name, newest, project_name};
 use crate::members::Named;
 use crate::rights::{DUE, signed_in};
 use crate::value::Time;
@@ -138,11 +138,10 @@ impl Tx<'_> {
     }
 
     /// Who received a meeting the person shared, when and through what, and what else the log says
-    /// of that entry.
+    /// of that entry. A link to another's meeting is said only while the person is a member of the project.
     pub fn shared_log(&self, actor: &Actor, entry: Id, before: Option<Cursor>) -> Result<Log, Error> {
         self.shared_it(actor, entry)?;
-        let ways = [Through::Meeting { entry, project: None }];
-        let mut log = newest(&self.db, &ways, &Wanted { before, ..Wanted::default() }, LOG_PAGE)?;
+        let mut log = newest(&self.db, &about(entry, None, Some(actor.person)), &Wanted { before, ..Wanted::default() }, LOG_PAGE)?;
         name(&self.db, &mut log.events, Some(actor.person))?;
         Ok(log)
     }

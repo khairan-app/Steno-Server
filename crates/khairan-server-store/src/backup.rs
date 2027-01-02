@@ -20,7 +20,7 @@ use sha2::{Digest, Sha256};
 use crate::audit::{self, Action, Record, Verification};
 use crate::files::UNFINISHED;
 use crate::value::Time;
-use crate::{Error, FileHash, Id, Interface, Operator, db};
+use crate::{Error, FileHash, Id, Interface, Operator, db, same_meeting};
 
 const COMPLETE: &str = "complete";
 const DATABASE: &str = "server.db";
@@ -33,7 +33,7 @@ pub(crate) const RESTORING: &str = "restoring";
 /// a table that is in neither list, so that a new one is looked at.
 const CREDENTIALS: [&str; 3] = ["token", "session", "provider_token"];
 #[cfg(test)]
-const KEPT: [&str; 14] = [
+const KEPT: [&str; 15] = [
     "server",
     "person",
     "device",
@@ -43,6 +43,7 @@ const KEPT: [&str; 14] = [
     "group_member",
     "group_grant",
     "shared_meeting",
+    "same_meeting",
     "project_template",
     "subscription",
     "policy",
@@ -124,7 +125,9 @@ impl FileOf {
     /// The table of its row, the key it has there, and what a new version of it changes: first the file.
     fn stored(self) -> (&'static str, &'static str, &'static str) {
         match self {
-            Self::Entry(_) => ("shared_meeting", "id", "file_hash, exported_at, uploaded_at, transcript, started_at, ended_at, size"),
+            Self::Entry(_) => {
+                ("shared_meeting", "id", "file_hash, exported_at, uploaded_at, transcript, started_at, ended_at, lasted_until, size")
+            }
             Self::Template(_) => ("project_template", "project_id", "file_hash"),
         }
     }
@@ -342,16 +345,10 @@ pub(crate) fn copy_named(
         match copy_file(from, hash, Some(&target))? {
             Copied::Whole => break,
             Copied::Altered => return Err(Error::Damaged(vec![Damage::AlteredFile { of }])),
-            Copied::Missing => match live_row(live, of)? {
-                None => {
-                    of.leave(copy)?;
-                    return Ok(None);
-                }
-                // Replaced since the snapshot: the copy takes the row and, next, its file.
-                Some(row) if row.0 != hash => {
-                    follow(copy, of, &row)?;
-                    hash = row.0;
-                }
+            Copied::Missing => match follow(live, copy, of)? {
+                None => return Ok(None),
+                // Replaced since the snapshot: the copy has the row, and takes its file next.
+                Some(now) if now != hash => hash = now,
                 Some(_) => return Err(Error::Damaged(vec![Damage::MissingFile { of }])),
             },
         }
@@ -380,12 +377,31 @@ pub(crate) fn live_row(live: &Connection, of: FileOf) -> Result<Option<(FileHash
     Ok(row.query_row([of.id()], |r| Ok((r.get(0)?, (0..columns).map(|n| r.get(n)).collect::<Result<_, _>>()?))).optional()?)
 }
 
-pub(crate) fn follow(copy: &Connection, of: FileOf, (_, values): &(FileHash, Vec<Value>)) -> Result<(), Error> {
+/// Whether it still has this file, in a database that may be of an earlier version.
+fn still_named(db: &Connection, of: FileOf, hash: FileHash) -> Result<bool, Error> {
+    let (table, key, _) = of.stored();
+    Ok(db.prepare(&format!("SELECT 1 FROM {table} WHERE {key} = ?1 AND file_hash = ?2"))?.exists((of.id(), hash))?)
+}
+
+/// Brings a copy to what the server has now of what names a file: its version and, for a meeting, its links, or takes
+/// it out. Gives its file.
+pub(crate) fn follow(live: &Connection, copy: &Connection, of: FileOf) -> Result<Option<FileHash>, Error> {
+    // One view of the server, so that the links are those of the version.
+    let live = live.unchecked_transaction()?;
+    let Some((hash, values)) = live_row(&live, of)? else {
+        of.leave(copy)?;
+        return Ok(None);
+    };
     let (table, key, version) = of.stored();
     let places = vec!["?"; values.len()].join(", ");
-    let values = values.iter().cloned().chain([Value::Text(of.id().to_string())]);
+    let values = values.into_iter().chain([Value::Text(of.id().to_string())]);
+    let copy = copy.unchecked_transaction()?;
     copy.execute(&format!("UPDATE {table} SET ({version}) = ({places}) WHERE {key} = ?"), params_from_iter(values))?;
-    Ok(())
+    if let FileOf::Entry(entry) = of {
+        same_meeting::follow(&live, &copy, entry)?;
+    }
+    copy.commit()?;
+    Ok(Some(hash))
 }
 
 impl Operator {
@@ -526,7 +542,7 @@ fn inspect(dir: &Path, running: Option<Duration>) -> Result<Vec<Damage>, Error> 
             Copied::Whole => {}
             Copied::Altered => damage.push(Damage::AlteredFile { of }),
             // Withdrawn or replaced since it was listed: the server removed the file.
-            Copied::Missing if live_row(&db, of)?.map(|row| row.0) != Some(hash) => {}
+            Copied::Missing if !still_named(&db, of, hash)? => {}
             Copied::Missing => damage.push(Damage::MissingFile { of }),
         }
     }
@@ -667,12 +683,31 @@ pub(crate) mod tests {
         }
 
         pub(crate) fn share(&self, share_id: Id, exported_at: i64, text: &str) -> Id {
-            let facts =
-                MeetingFacts { share_id, exported_at: Time::from_millis(exported_at), transcript: false, started_at: None, ended_at: None };
+            self.share_of(share_id, exported_at, text, None)
+        }
+
+        /// Two meetings of the same hour, which are linked.
+        pub(crate) fn linked(&self) -> [Id; 2] {
+            ["one recording", "the other recording"].map(|text| self.share_of(Id::random().unwrap(), 1, text, Some(3_600_000)))
+        }
+
+        /// From the start of time, for so many milliseconds.
+        pub(crate) fn share_of(&self, share_id: Id, exported_at: i64, text: &str, lasted: Option<i64>) -> Id {
+            self.share_in(self.project, share_id, exported_at, text, lasted)
+        }
+
+        pub(crate) fn share_in(&self, project: Id, share_id: Id, exported_at: i64, text: &str, lasted: Option<i64>) -> Id {
+            let until = lasted.map(Time::from_millis);
+            let facts = MeetingFacts {
+                share_id,
+                exported_at: Time::from_millis(exported_at),
+                transcript: false,
+                started_at: lasted.map(|_| Time::from_millis(0)),
+                ended_at: until,
+                lasted_until: until,
+            };
             let file = CheckedMeeting::for_tests(facts, text.as_bytes().to_vec());
-            self.store
-                .transaction(Time::now(), |tx| Ok(tx.authorize(&self.ada, self.project, Right::Contribute)?.share(&file)?.id))
-                .unwrap()
+            self.store.transaction(Time::now(), |tx| Ok(tx.authorize(&self.ada, project, Right::Contribute)?.share(&file)?.id)).unwrap()
         }
 
         /// Shares a project file without a meeting, for its template.
@@ -715,6 +750,87 @@ pub(crate) mod tests {
         let bytes = fs::read(folder.join(DATABASE)).unwrap();
         let hash = FileHash::of(b"to be withdrawn").to_string();
         assert!(!bytes.windows(hash.len()).any(|w| w == hash.as_bytes()));
+    }
+
+    /// Nothing of the one withdrawn stays behind the other (#47).
+    #[test]
+    fn a_link_to_a_meeting_withdrawn_meanwhile_leaves_the_copy() {
+        let server = Server::new();
+        let [gone, kept] = server.linked();
+        let links = |folder: &Path| -> i64 {
+            read_only(&folder.join(DATABASE)).unwrap().query_row("SELECT count(*) FROM same_meeting", [], |r| r.get(0)).unwrap()
+        };
+        assert_eq!(links(&server.root.join("data")), 1);
+        let folder = server
+            .back_up(|| {
+                server.store.transaction(Time::now(), |tx| tx.authorize_entry(&server.ada, gone, Right::Read)?.withdraw(gone)).unwrap();
+            })
+            .unwrap();
+        assert_eq!((links(&folder), check_backup(&folder).unwrap()), (0, vec![]));
+        let rows: Vec<_> = named(&read_only(&folder.join(DATABASE)).unwrap()).unwrap().into_iter().map(|(of, _)| of).collect();
+        assert_eq!(rows, [FileOf::Entry(kept)]);
+    }
+
+    /// Of a meeting that changed meanwhile: a link that no longer holds is not in the copy, one that was made is,
+    /// unless the other meeting came after the snapshot (#47).
+    #[test]
+    fn the_links_of_a_meeting_updated_meanwhile_are_those_of_the_version_copied() {
+        let server = Server::new();
+        let links = |folder: &Path| -> Vec<(Id, Id, String)> {
+            let db = read_only(&folder.join(DATABASE)).unwrap();
+            let mut rows = db.prepare("SELECT one, other, state FROM same_meeting ORDER BY one, other").unwrap();
+            rows.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().collect::<Result<_, _>>().unwrap()
+        };
+        let row = |a: Id, b: Id, state: &str| (a.min(b), a.max(b), state.to_owned());
+        let sorted = |mut rows: Vec<_>| {
+            rows.sort();
+            rows
+        };
+        // An hour, or no time at all.
+        let (hour, none) = (Some(3_600_000), Some(0));
+        let [leaves, comes] = [(); 2].map(|()| Id::random().unwrap());
+        let stays = server.share_of(Id::random().unwrap(), 1, "stays", hour);
+        let (left, came) = (server.share_of(leaves, 1, "leaves", hour), server.share_of(comes, 1, "comes", none));
+        let told = server.share_of(Id::random().unwrap(), 1, "told apart", hour);
+        server
+            .store
+            .transaction(Time::now(), |tx| {
+                tx.authorize_entry(&server.ada, left, Right::Read)?.not_same(left, told)?;
+                tx.authorize_entry(&server.ada, stays, Right::Read)?.not_same(stays, told)
+            })
+            .unwrap();
+        let apart = [row(left, told, "undone"), row(stays, told, "undone")];
+        let with = |link| sorted(apart.iter().cloned().chain([link]).collect());
+        assert_eq!(links(&server.root.join("data")), with(row(left, stays, "automatic")));
+        let folder = server
+            .back_up(|| {
+                server.share_of(leaves, 2, "has left", none);
+                server.share_of(comes, 2, "has come", hour);
+                server.share_of(Id::random().unwrap(), 1, "after the snapshot", hour);
+            })
+            .unwrap();
+        // Told apart from nobody: the server linked it to both.
+        let expected = sorted(apart.iter().cloned().chain([row(came, stays, "automatic"), row(came, told, "automatic")]).collect());
+        assert_eq!((links(&folder), check_backup(&folder).unwrap()), (expected, vec![]));
+    }
+
+    /// Two meetings that changed together, one before its turn and the other after: the copy has one version of each,
+    /// and a link only when it holds for these two (#47).
+    #[test]
+    fn a_link_that_does_not_hold_for_the_versions_copied_is_not_in_the_copy() {
+        let server = Server::new();
+        let ids = [(); 2].map(|()| Id::random().unwrap());
+        let [first, second] = ids.map(|share_id| server.share_of(share_id, 1, &share_id.to_string(), Some(0)));
+        let live = Operator::open(&server.root.join("data")).unwrap().connect().unwrap();
+        let copy = snapshot(&live, &server.root.join("copy.db")).unwrap();
+        for share_id in ids {
+            server.share_of(share_id, 2, &format!("{share_id} again"), Some(3_600_000));
+        }
+        let links = || copy.query_row("SELECT count(*) FROM same_meeting", [], |r| r.get::<_, i64>(0)).unwrap();
+        follow(&live, &copy, FileOf::Entry(second)).unwrap();
+        assert_eq!(links(), 0, "the copy has the first as it was, of no length");
+        follow(&live, &copy, FileOf::Entry(first)).unwrap();
+        assert_eq!(links(), 1);
     }
 
     #[test]

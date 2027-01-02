@@ -173,9 +173,9 @@
 <text x="939.6" y="1325.7" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">  the person may read now; the app deletes what is no</text>
 <text x="939.6" y="1342.9" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">  longer listed</text>
 <text x="939.6" y="1360.2" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">- Removal applies at once: rights are checked per request</text>
-<text x="939.6" y="1377.4" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">- Same meeting: recordings in one project, by different</text>
-<text x="939.6" y="1394.7" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">  people, whose spans overlap are linked, never merged</text>
-<text x="939.6" y="1411.9" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">  (rule: #23)</text>
+<text x="939.6" y="1377.4" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">- Same meeting: recordings in one project that overlap by</text>
+<text x="939.6" y="1394.7" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">  half of the shorter one are linked, never merged</text>
+<text x="939.6" y="1411.9" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">  (section 7)</text>
 <text x="939.6" y="1429.2" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">- Policies: transcripts allowed, minimum sync interval,</text>
 <text x="939.6" y="1446.4" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">  who creates projects</text>
 <text x="939.6" y="1463.7" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1e1e1e" xml:space="preserve">- Team settings can only narrow, as a settings import</text>

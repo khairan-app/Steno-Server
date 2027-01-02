@@ -11,7 +11,7 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::Response;
 use khairan_server_store::Id;
 
-use crate::http;
+use crate::http::{self, Limits};
 use crate::oauth::waiting::Rate;
 
 /// Set on an answer that a limit refused, for the log and the metrics.
@@ -139,6 +139,9 @@ pub(crate) struct Limited {
     /// Each file sent is read. Only who may share is counted, and a file that is refused is. What reading
     /// them takes has a bound of its own (`api/upload.rs`).
     pub(crate) uploads: Allowance,
+    /// The events that shares and moves write, links between meetings included: one file may write thousands,
+    /// while everybody waits. They are counted once written, so the last file goes past the bound.
+    pub(crate) written: Allowance,
 }
 
 /// A person at the identity provider, before this server may know them: the SHA-256 of who they
@@ -168,8 +171,8 @@ pub(crate) fn refreshes() -> Allowance {
 pub(crate) const MINUTE: Duration = Duration::from_secs(60);
 const DAY: Duration = Duration::from_secs(24 * 3600);
 
-impl Default for Limited {
-    fn default() -> Self {
+impl Limited {
+    pub(crate) fn new(limits: &Limits) -> Self {
         Self {
             changes: Allowance::new("changes", "person", &[(MINUTE, 120)]),
             projects: Allowance::new("projects_created", "person", &[(DAY, 50)]),
@@ -179,6 +182,7 @@ impl Default for Limited {
             files: Allowance::new("files", "device", &[(10 * MINUTE, 5_000)]),
             // A day takes as many as a project may hold.
             uploads: Allowance::new("uploads", "person", &[(MINUTE, 30), (DAY, 2_000)]),
+            written: Allowance::new("events_written", "person", &[(DAY, limits.events_written)]),
         }
     }
 }
@@ -223,7 +227,7 @@ mod tests {
     /// fill a project, in an hour and seven minutes.
     #[test]
     fn a_person_sends_2000_files_in_a_day() {
-        let uploads = Limited::default().uploads;
+        let uploads = Limited::new(&Limits::default()).uploads;
         let person = Id::random().unwrap();
         for n in 0..2_000 {
             assert!(uploads.take(person, at(n / 30 * 60)).is_ok(), "{n}");
@@ -231,6 +235,18 @@ mod tests {
         let over = uploads.take(person, at(67 * 60)).unwrap_err();
         assert_eq!((over.reached.limit, over.reached.first, over.wait), ("uploads", true, 24 * 3600 - 67 * 60));
         assert!(uploads.take(person, at(24 * 3600)).is_ok());
+    }
+
+    /// A project as full as it may be, sent and then updated whole many times in a day, with every meeting linked.
+    #[test]
+    fn a_full_project_is_updated_many_times_in_a_day() {
+        let written = Limited::new(&Limits::default()).written;
+        let person = Id::random().unwrap();
+        written.spend(person, 2_000 + 20_000, at(0));
+        for n in 1..=80 {
+            assert!(written.over(person, at(n * 600)).is_ok(), "{n}");
+            written.spend(person, 2_000, at(n * 600));
+        }
     }
 
     #[test]

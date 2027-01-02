@@ -100,6 +100,7 @@ impl World {
                     transcript: false,
                     started_at: None,
                     ended_at: None,
+                    lasted_until: None,
                 };
                 let shared =
                     tx.authorize(&bob.actor, project, Right::Contribute)?.share(&CheckedMeeting::for_tests(facts, MINUTES.to_vec()))?;
@@ -794,7 +795,7 @@ async fn a_manifest_past_the_contract_limits_is_an_error_and_never_a_part() {
          INSERT INTO subscription SELECT '{ada}', id FROM project WHERE name = 'Made-up';
          WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 50000)
          INSERT INTO shared_meeting SELECT printf('10000000-0000-4000-8000-%012d', i), printf('20000000-0000-4000-8000-%012d', i), '{ada}',
-                printf('00000000-0000-4000-8000-%012d', i % 26 + 1), '{zeroes}', 0, 0, 0, 0, NULL, NULL FROM n;
+                printf('00000000-0000-4000-8000-%012d', i % 26 + 1), '{zeroes}', 0, 0, 0, 0, NULL, NULL, NULL FROM n;
          COMMIT;",
         zeroes = "0".repeat(64),
     ))

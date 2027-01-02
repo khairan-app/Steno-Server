@@ -19,6 +19,8 @@ impl Proof<'_> {
     /// file whether the company still takes its title, whose rule may have changed since. It is the server that
     /// looks, and nobody is given anything of the file: that is no read, and has no event.
     ///
+    /// It leaves its links behind, and the server looks for the same meeting where it goes.
+    ///
     /// An event in each project says that the entry left or came, and not where: who reads the log of one may
     /// not know of the other.
     pub fn move_to(&self, entry: Id, to: &Proof<'_>, may_enter: impl FnOnce(File) -> Result<bool, Error>) -> Result<(), Error> {
@@ -39,11 +41,12 @@ impl Proof<'_> {
         // Whose it is, when it is somebody else's.
         let person = (old.shared_by != self.actor.person).then_some(old.shared_by);
         self.tx.change(|| {
+            self.part(entry)?;
             self.tx.db.execute("UPDATE shared_meeting SET project_id = ?2 WHERE id = ?1", [entry, to.project])?;
             for (proof, action) in [(self, Action::MeetingMovedOut), (to, Action::MeetingMovedIn)] {
                 self.tx.record(&Record { entry: Some(entry), share_id: Some(old.share_id), person, ..proof.record(action) })?;
             }
-            Ok(())
+            to.recognise(&[entry])
         })
     }
 }

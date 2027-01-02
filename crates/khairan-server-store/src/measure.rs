@@ -8,6 +8,7 @@
 
 use std::cell::RefCell;
 use std::fs;
+use std::iter;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -255,7 +256,14 @@ fn how_long_the_others_wait_while_a_whole_project_is_shared() {
                 let mut bytes = format!("{share_id} {version} ").into_bytes();
                 bytes.resize(size, b'x');
                 let exported_at = Time::from_millis(version);
-                let facts = MeetingFacts { share_id: *share_id, exported_at, transcript: true, started_at: None, ended_at: None };
+                let facts = MeetingFacts {
+                    share_id: *share_id,
+                    exported_at,
+                    transcript: true,
+                    started_at: None,
+                    ended_at: None,
+                    lasted_until: None,
+                };
                 CheckedMeeting::new(facts, bytes)
             });
             CheckedProject::new(format!("template {version}").into_bytes(), meetings.collect())
@@ -295,6 +303,92 @@ fn how_long_the_others_wait_while_a_whole_project_is_shared() {
             });
         }
     }
+}
+
+/// What looking for the same meeting costs (#47) where a project is full: what a share waits for, then all that one
+/// person has there sent again. First with no two meetings at once, as in a real project, then with files made to
+/// link as many as may be, by one person who has them all, and by one of four whose meetings are linked to each
+/// other's: an update mixes the groups, so that links fall and as many are made.
+#[test]
+#[ignore = "a measure, run by hand in a release build"]
+fn how_long_it_takes_to_find_the_same_meeting_among_two_thousand() {
+    const SHARES: usize = 50;
+    /// The hour at which the nth meeting of a person starts, in a version of the project.
+    type Hour = fn(usize, i64) -> usize;
+    let cases: [(&str, usize, Hour); 4] = [
+        ("none at once", 1, |n, _| n),
+        ("all at once, of one person", 1, |_, _| 0),
+        ("groups that change, of one person", 1, |n, version| if version == 1 { n / 100 } else { n % 100 / 5 }),
+        ("groups that change, of four people", 4, |n, version| if version == 1 { n / 25 } else { (n / 25 + 1 + n % 25 % 19) % 20 }),
+    ];
+    let world = world(1);
+    let size = || -> i64 {
+        let sql = "SELECT page_count * page_size FROM pragma_page_count, pragma_page_size";
+        world.store.db.lock().unwrap().query_row(sql, [], |r| r.get(0)).unwrap()
+    };
+    for (what, people, hour) in cases {
+        let sharers: Vec<Actor> = iter::once(world.owner).chain(world.people.iter().copied()).take(people).collect();
+        let made = world.store.transaction(Time::now(), |tx| {
+            let project = tx.create_project(&world.owner, "Made-up")?.project();
+            for who in &sharers[1..] {
+                tx.authorize(&world.owner, project, Right::Manage)?.grant(who.person, Role::Contributor)?;
+            }
+            Ok(project)
+        });
+        let (project, each) = (made.unwrap(), MEETINGS / people);
+        let ids: Vec<Vec<Id>> = sharers.iter().map(|_| (0..each).map(|_| Id::random().unwrap()).collect()).collect();
+        let meeting = |who: usize, n: usize, version: i64| {
+            let start = i64::try_from(hour(n, version)).unwrap() * 3_600_000;
+            let [started_at, lasted_until] = [start, start + 3_000_000].map(|at| Some(Time::from_millis(at)));
+            let (share_id, exported_at) = (ids[who][n], Time::from_millis(version));
+            let facts = MeetingFacts { share_id, exported_at, transcript: false, started_at, ended_at: lasted_until, lasted_until };
+            CheckedMeeting::new(facts, format!("{share_id} {version}").into_bytes())
+        };
+        let whole = |who: usize, version| CheckedProject::new(b"template".to_vec(), (0..each).map(|n| meeting(who, n, version)).collect());
+        for (who, sharer) in sharers.iter().enumerate().skip(1) {
+            world.store.share_project(Time::now, sharer, project, &whole(who, 1)).unwrap();
+        }
+        for (how, version) in [("new", 1), ("all updated", 2), ("nothing changed", 2)] {
+            let (file, asked, before) = (whole(0, version), RefCell::new(Vec::new()), size());
+            let clock = || {
+                asked.borrow_mut().push(Instant::now());
+                Time::now()
+            };
+            let events = world.store.share_project(clock, &world.owner, project, &file).unwrap().events;
+            let took = asked.borrow()[1].elapsed();
+            println!(
+                "{what}, {each} meetings, {how}: {took:?} in the transaction that writes, {events} events, {} kB",
+                (size() - before) / 1000
+            );
+        }
+        let mut shares: Vec<Duration> = (0..SHARES)
+            .map(|n| {
+                let file = meeting(0, n, 3);
+                let start = Instant::now();
+                world.store.transaction(Time::now(), |tx| tx.authorize(&world.owner, project, Right::Contribute)?.share(&file)).unwrap();
+                start.elapsed()
+            })
+            .collect();
+        shares.sort_unstable();
+        let start = Instant::now();
+        let found = world.store.transaction(Time::now(), |tx| tx.authorize(&world.owner, project, Right::Read)?.same_meetings()).unwrap();
+        let (sync, links) = (start.elapsed(), found.values().map(Vec::len).sum::<usize>() / 2);
+        let one = an_entry(&world, project);
+        let start = Instant::now();
+        // Another's is as one that does not exist.
+        let _ = world.store.transaction(Time::now(), |tx| tx.authorize(&world.owner, project, Right::Read)?.related(one));
+        println!(
+            "{what}, {links} links: a meeting updated {:?}, longest {:?}; the links of a sync {sync:?}; those of one meeting {:?}",
+            at(&shares, 50),
+            at(&shares, 100),
+            start.elapsed()
+        );
+    }
+}
+
+/// An entry of this project.
+fn an_entry(world: &World, project: Id) -> Id {
+    world.store.transaction(Time::now(), |tx| Ok(tx.authorize(&world.owner, project, Right::Read)?.meetings()?[0].id)).unwrap()
 }
 
 /// The events of a log at the size the pages have to hold up to.
@@ -851,8 +945,14 @@ fn how_long_a_share_takes_under_the_three_limits() {
     for n in 0..SHARED {
         let set = n % 2;
         store.limit_storage([none, each][set]);
-        let facts =
-            MeetingFacts { share_id: Id::random().unwrap(), exported_at: Time::now(), transcript: false, started_at: None, ended_at: None };
+        let facts = MeetingFacts {
+            share_id: Id::random().unwrap(),
+            exported_at: Time::now(),
+            transcript: false,
+            started_at: None,
+            ended_at: None,
+            lasted_until: None,
+        };
         let file = CheckedMeeting::for_tests(facts, format!("shared under limits {n}").into_bytes());
         let started = Instant::now();
         store.transaction(Time::now(), |tx| tx.authorize(&owner, mine, Right::Contribute)?.share(&file)).unwrap();

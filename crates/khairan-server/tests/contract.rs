@@ -328,6 +328,7 @@ async fn shared_with(setup: Setup) -> Shared {
                     transcript: false,
                     started_at: None,
                     ended_at: None,
+                    lasted_until: None,
                 };
                 let meeting = CheckedMeeting::for_tests(facts, MINUTES.to_vec());
                 let entry = tx.authorize(&bob.actor, project, Right::Contribute)?.share(&meeting)?.id;
@@ -794,6 +795,7 @@ async fn the_moves(fixtures: &mut Fixtures) {
                 transcript: false,
                 started_at: None,
                 ended_at: None,
+                lasted_until: None,
             };
             let titled = SharedMeeting { title: "Annual review of Bob".to_owned(), ..files::bare(2) };
             let excluded = CheckedMeeting::for_tests(facts, meeting_file(WRITTEN, titled));
@@ -810,7 +812,7 @@ async fn the_moves(fixtures: &mut Fixtures) {
         .execute_batch(&format!(
             "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000)
              INSERT INTO shared_meeting SELECT printf('10000000-0000-4000-8000-%012d', i), printf('20000000-0000-4000-8000-%012d', i), '{}',
-                    '{full}', '{}', 0, 0, 0, 0, NULL, NULL FROM n;",
+                    '{full}', '{}', 0, 0, 0, 0, NULL, NULL, NULL FROM n;",
             shared.ada.id(),
             "0".repeat(64),
         ))

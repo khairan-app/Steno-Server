@@ -75,6 +75,8 @@ pub struct LogEvent {
     pub role: Option<String>,
     pub project: Option<Named>,
     pub meeting: Option<Entry>,
+    /// The other meeting of a link. Not said to who is no member of the project any more.
+    pub other_meeting: Option<Entry>,
     pub device: Option<Id>,
     pub target_device: Option<Id>,
     pub deleted_up_to: Option<i64>,
@@ -106,6 +108,14 @@ pub(crate) enum Through {
     Meeting {
         entry: Id,
         project: Option<Id>,
+        /// Who asks as its sharer: a link, which tells of another meeting, only while they are a member of the project.
+        sharer: Option<Id>,
+    },
+    /// The links whose second entry it is. The rest as [`Through::Meeting`].
+    OtherMeeting {
+        entry: Id,
+        project: Option<Id>,
+        sharer: Option<Id>,
     },
     Actor(Id),
     /// The events about a person, whoever did them.
@@ -114,7 +124,7 @@ pub(crate) enum Through {
 
 const COLUMNS: &str = "seq, at, action, interface, as_administrator, actor, person, role, project, entry, device, \
                        target_device, deleted_up_to, backup_at, group_id, source, \
-                       policy, policy_was, policy_now, ends_at";
+                       policy, policy_was, policy_now, ends_at, other_entry";
 
 /// The query of one walk, and its arguments but the last, the number of rows.
 fn walk(through: &Through, action: Action, wanted: &Wanted) -> (String, Vec<Value>) {
@@ -122,14 +132,23 @@ fn walk(through: &Through, action: Action, wanted: &Wanted) -> (String, Vec<Valu
     let (index, mut wheres, mut values) = match *through {
         Through::All => ("audit_event_action", Vec::new(), Vec::new()),
         Through::Project(project) => ("audit_event_project", vec!["project = ?".to_owned()], vec![text(project)]),
-        Through::Meeting { entry, project } => {
-            let mut wheres = vec!["entry = ?".to_owned()];
+        Through::Meeting { entry, project, sharer } | Through::OtherMeeting { entry, project, sharer } => {
+            let (index, column) = match through {
+                Through::OtherMeeting { .. } => ("audit_event_other_entry", "other_entry"),
+                _ => ("audit_event_entry", "entry"),
+            };
+            let mut wheres = vec![format!("{column} = ?")];
             let mut values = vec![text(entry)];
             if let Some(project) = project {
                 wheres.push("project = ?".to_owned());
                 values.push(text(project));
             }
-            ("audit_event_entry", wheres, values)
+            if let Some(sharer) = sharer.filter(|_| action.names_two()) {
+                wheres
+                    .push("EXISTS (SELECT 1 FROM project_role r WHERE r.project_id = audit_event.project AND r.person_id = ?)".to_owned());
+                values.push(text(sharer));
+            }
+            (index, wheres, values)
         }
         Through::Actor(person) => ("audit_event_actor", vec!["actor = ?".to_owned()], vec![text(person)]),
         Through::Person(person) => ("audit_event_person", vec!["person = ?".to_owned()], vec![text(person)]),
@@ -156,6 +175,9 @@ pub(crate) fn newest(db: &Connection, ways: &[Through], wanted: &Wanted, page: u
     let mut events = Vec::new();
     for through in ways {
         for &action in Action::ALL.iter().filter(|a| wanted.kind.is_none_or(|kind| a.kind() == kind)) {
+            if matches!(through, Through::OtherMeeting { .. }) && !action.names_two() {
+                continue;
+            }
             let (sql, mut values) = walk(through, action, wanted);
             values.push(Value::Integer(i64::try_from(page + 1).unwrap_or(i64::MAX)));
             let mut statement = db.prepare(&sql)?;
@@ -183,6 +205,7 @@ pub(crate) fn newest(db: &Connection, ways: &[Through], wanted: &Wanted, page: u
                     policy_was: row.get(17)?,
                     policy_now: row.get(18)?,
                     ends_at: row.get(19)?,
+                    other_meeting: row.get::<_, Option<Id>>(20)?.map(|id| Entry { id, shared_by: None }),
                 });
             }
         }
@@ -243,7 +266,12 @@ pub(crate) fn name(db: &Connection, events: &mut [LogEvent], reader: Option<Id>)
         if let Some(group) = &mut event.group {
             group.name = found(&mut groups, group.id, &|| group_name(db, group.id, reader).map(Some))?;
         }
-        if let Some(meeting) = &mut event.meeting {
+        // Of two meetings, who left the project reads of the first only, as in the events that name one: theirs, or
+        // one they did something to while they could.
+        if reader.is_some() && event.project.as_ref().is_none_or(|project| project.name.as_deref() == Some("")) {
+            event.other_meeting = None;
+        }
+        for meeting in [&mut event.meeting, &mut event.other_meeting].into_iter().flatten() {
             let sharer = match sharers.get(&meeting.id) {
                 Some(sharer) => *sharer,
                 // The log rather than the meeting: it says it of a meeting that is gone too.
@@ -264,8 +292,8 @@ pub(crate) fn name(db: &Connection, events: &mut [LogEvent], reader: Option<Id>)
 }
 
 impl Tx<'_> {
-    fn log(&self, through: &Through, wanted: &Wanted) -> Result<Log, Error> {
-        let mut log = newest(&self.db, std::slice::from_ref(through), wanted, LOG_PAGE)?;
+    fn log(&self, ways: &[Through], wanted: &Wanted) -> Result<Log, Error> {
+        let mut log = newest(&self.db, ways, wanted, LOG_PAGE)?;
         name(&self.db, &mut log.events, None)?;
         Ok(log)
     }
@@ -279,12 +307,17 @@ impl Proof<'_> {
     }
 }
 
-fn within(project: Option<Id>, meeting: Option<Id>) -> Through {
+fn within(project: Option<Id>, meeting: Option<Id>) -> Vec<Through> {
     match (project, meeting) {
-        (project, Some(entry)) => Through::Meeting { entry, project },
-        (Some(project), None) => Through::Project(project),
-        (None, None) => Through::All,
+        (project, Some(entry)) => about(entry, project, None).into(),
+        (Some(project), None) => vec![Through::Project(project)],
+        (None, None) => vec![Through::All],
     }
+}
+
+/// What is about an entry, whichever of the two it is in a link.
+pub(crate) fn about(entry: Id, project: Option<Id>, sharer: Option<Id>) -> [Through; 2] {
+    [Through::Meeting { entry, project, sharer }, Through::OtherMeeting { entry, project, sharer }]
 }
 
 impl Administration<'_> {
@@ -302,7 +335,7 @@ impl Administration<'_> {
             return Err(Error::NotFound);
         }
         self.tx.record(&Record { person: Some(person), ..self.record(Action::PersonLookedUp) })?;
-        self.tx.log(&Through::Actor(person), wanted)
+        self.tx.log(&[Through::Actor(person)], wanted)
     }
 
     /// Allows a download of the log, whole or for a period, and writes in it that it was made. The
@@ -329,8 +362,9 @@ mod tests {
         let ways = [
             (Through::All, "audit_event_action"),
             (Through::Project(id), "audit_event_project"),
-            (Through::Meeting { entry: id, project: None }, "audit_event_entry"),
-            (Through::Meeting { entry: id, project: Some(id) }, "audit_event_entry"),
+            (Through::Meeting { entry: id, project: None, sharer: Some(id) }, "audit_event_entry"),
+            (Through::Meeting { entry: id, project: Some(id), sharer: None }, "audit_event_entry"),
+            (Through::OtherMeeting { entry: id, project: None, sharer: Some(id) }, "audit_event_other_entry"),
             (Through::Actor(id), "audit_event_actor"),
             (Through::Person(id), "audit_event_person"),
         ];

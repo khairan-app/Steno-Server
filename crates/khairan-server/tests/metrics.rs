@@ -148,8 +148,14 @@ async fn what_is_stored_is_said_and_the_limit_of_the_server_only_when_set() {
             };
             let (_, tokens) = store.sign_in(Time::now(), &who, Duration::from_secs(3600))?;
             let noe = store.authenticate(Time::now(), &tokens.access_token)?;
-            let facts =
-                MeetingFacts { share_id: Id::random()?, exported_at: Time::now(), transcript: false, started_at: None, ended_at: None };
+            let facts = MeetingFacts {
+                share_id: Id::random()?,
+                exported_at: Time::now(),
+                transcript: false,
+                started_at: None,
+                ended_at: None,
+                lasted_until: None,
+            };
             let file = CheckedMeeting::for_tests(facts, b"made-up minutes of Orbis".to_vec());
             store.transaction(Time::now(), |tx| {
                 let project = tx.create_project(&noe, "Tamarin API")?.project();

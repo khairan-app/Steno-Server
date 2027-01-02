@@ -6,13 +6,14 @@
   import { change, get } from '../lib/api';
   import { moment } from '../lib/dates';
   import type { Failure } from '../lib/failure';
-  import { called, refusedDownload, short, type LogEvent, type LogPage } from '../lib/log';
+  import { called, refusedDownload, short, type LogEvent, type LoggedMeeting, type LogPage } from '../lib/log';
   import { announce } from '../lib/notice.svelte';
   import type { Named } from '../lib/projects';
   import { recheck, session } from '../lib/session.svelte';
   import Dialog from './Dialog.svelte';
   import LogList from './LogList.svelte';
   import Problem from './Problem.svelte';
+  import SameMeeting from './SameMeeting.svelte';
 
   interface Meeting {
     id: string;
@@ -143,8 +144,11 @@
   }
 
   /** A meeting of an event that the person shared: only those open. */
-  const shared = (event: LogEvent) =>
-    event.meeting?.shared_by?.id === session.me?.id || (event.action === 'meeting_withdrawn' && event.by?.id === session.me?.id);
+  const shared = (event: LogEvent, meeting: LoggedMeeting) =>
+    meeting.shared_by?.id === session.me?.id || (event.action === 'meeting_withdrawn' && event.by?.id === session.me?.id);
+
+  /** How many times something was said of the meeting opened: each is an event of its log. */
+  let saidOfIt = $state(0);
 
   const page = (base: string) => (before: string | null) => get<LogPage>(`${base}${before ? `?before=${before}` : ''}`);
 
@@ -196,7 +200,12 @@
     {#if opened && !isMember(opened)}
       <p class="meta">{t('Vous n’êtes plus membre de ce projet : un de ses propriétaires peut retirer la réunion.')}</p>
     {/if}
-    {#key open}
+    {#if opened && isMember(opened)}
+      {#key open}
+        <SameMeeting meeting={open} onsaid={() => (saidOfIt += 1)} />
+      {/key}
+    {/if}
+    {#key `${open} ${saidOfIt}`}
       <LogList read={page(`/web/api/me/meetings/${open}/log`)} via />
     {/key}
   {:else if meetings === null}

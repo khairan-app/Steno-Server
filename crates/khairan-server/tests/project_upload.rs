@@ -15,6 +15,7 @@ use std::time::Duration;
 use files::{Archive, bare, full, manifest, meeting_file, project, project_file, sound, zip_of};
 use khairan_format::limits::MAX_FILE_BYTES;
 use khairan_format::{KIND_PROJECT, Manifest, SharedMeeting, SharedProject, VERSION, write};
+use khairan_server::http::Limits;
 use khairan_server::khairan_file::{self, UploadRules};
 use khairan_server_store::{Id, Right, Role, StorageLimits, Time};
 use serde_json::{Value, json};
@@ -96,6 +97,48 @@ fn with_context(context: &str) -> SharedProject {
 /// The file of a project, by its manifest.
 fn listing(listed: &Manifest, meetings: &[SharedMeeting]) -> Vec<u8> {
     write(listed, Some(&project()), meetings).unwrap()
+}
+
+/// A project made to be linked again and again: each file changes when its meetings took place, so that links fall
+/// and others are made, each of them an event. What a person's files write in a day is bounded, and the others go on.
+#[tokio::test]
+async fn a_project_sent_again_and_again_to_fill_the_log_is_stopped() {
+    let limits = Limits { events_written: 200, ..Limits::default() };
+    let world = World::with(Setup { limits, ..Setup::default() }).await;
+    let file = |turn: u32| {
+        // Four groups of ten, mixed at each turn.
+        let meetings: Vec<_> = (0..40)
+            .map(|n| {
+                let day = 1 + if turn.is_multiple_of(2) { n / 10 } else { n % 4 };
+                let [started_at, ended_at] = [9, 10].map(|hour| Some(format!("2026-03-{day:02}T{hour:02}:00:00Z")));
+                SharedMeeting { started_at: started_at.unwrap(), ended_at, ..full(n + 1) }
+            })
+            .collect();
+        project_file(&hour(10 + turn), &project(), &meetings)
+    };
+    let events =
+        || -> i64 { world.database().query_row("SELECT count(*) FROM audit_event WHERE actor IS NOT NULL", [], |r| r.get(0)).unwrap() };
+    let (before, mut taken) = (events(), 0);
+    let refused = loop {
+        let answer = world.share_all(&world.bob, &file(taken)).await;
+        if answer.status != 200 {
+            break answer;
+        }
+        taken += 1;
+        assert!(taken < 5, "nothing stops it");
+    };
+    refused.refused(429, "rate_limited");
+    assert!((1..=24 * 3600).contains(&refused.header("retry-after").unwrap().parse::<u64>().unwrap()));
+    // The last file goes past the bound: forty meetings, and five links at most of each, before and after.
+    assert!((200..200 + 40 + 2 * 100 + 1).contains(&(events() - before)), "{taken} files, {} events", events() - before);
+    assert_eq!(world.told_of("events_written"), [world.bob.id()]);
+    // One meeting alone is refused too, and so is a move; the others share, and he reads.
+    let one = written(&hour(23), full(1));
+    world.share(&world.bob, 1, &one).await.refused(429, "rate_limited");
+    world.share(&world.ada, 1, &one).await.shared("created");
+    assert_eq!(world.call(&world.bob, "GET", "/api/v1/projects").await.status, 200);
+    world.passed.store(24 * 3600, Ordering::SeqCst);
+    world.share(&world.bob, 1, &one).await.shared("updated");
 }
 
 /// The largest is looked at last, and that does not show.
@@ -366,7 +409,7 @@ async fn a_project_that_would_pass_2000_meetings_is_refused_whole() {
         .execute_batch(&format!(
             "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1998)
              INSERT INTO shared_meeting SELECT printf('10000000-0000-4000-8000-%012d', i), printf('20000000-0000-4000-8000-%012d', i), '{ada}',
-                    '{project_id}', '{zeroes}', 0, 0, 0, 0, NULL, NULL FROM n;",
+                    '{project_id}', '{zeroes}', 0, 0, 0, 0, NULL, NULL, NULL FROM n;",
             zeroes = "0".repeat(64),
         ))
         .unwrap();

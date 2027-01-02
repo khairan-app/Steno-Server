@@ -92,6 +92,7 @@ impl Seed<'_> {
                 transcript: false,
                 started_at: None,
                 ended_at: None,
+                lasted_until: None,
             };
             let file = CheckedMeeting::for_tests(facts, format!("made-up meeting {n} of {name}").into_bytes());
             let share = |tx: &khairan_server_store::Tx<'_>| tx.authorize(owner, project, Right::Contribute)?.share(&file);
@@ -151,6 +152,7 @@ fn limits(seed: &Seed<'_>) {
         transcript: false,
         started_at: None,
         ended_at: None,
+        lasted_until: None,
     };
     let file = CheckedMeeting::for_tests(facts, vec![b'm'; 5 * 1024 * 1024]);
     let share = |tx: &khairan_server_store::Tx<'_>| {
@@ -159,6 +161,32 @@ fn limits(seed: &Seed<'_>) {
         tx.authorize(&lea, site, Right::Contribute)?.share(&file)
     };
     seed.store.transaction(Time::now(), share).unwrap();
+}
+
+/// One meeting that three people recorded: Léa's and Bruno's are linked by their times, Hugo sent the file of Léa,
+/// and another of Bruno's only overlaps them.
+fn same(seed: &Seed<'_>) {
+    let person = |key: &str| {
+        let (key, name, email) = PEOPLE.iter().find(|(known, ..)| *known == key).unwrap();
+        seed.person(key, name, email)
+    };
+    let [lea, bruno, hugo, chloe] = ["lea", "bruno", "hugo", "chloe"].map(person);
+    let members = [(bruno.0, Role::Contributor), (hugo.0, Role::Contributor), (chloe.0, Role::Reader)];
+    let project = seed.project(&lea.1, "Refonte du site", &members, 0);
+    let nine = Time::from_rfc3339("2027-01-04T09:00:00Z").unwrap();
+    for (share, who, from, until) in [(1, &lea, 0, 60), (2, &bruno, 5, 65), (1, &hugo, 0, 60), (3, &bruno, 45, 105)] {
+        let [from, until] = [from, until].map(|minutes| Some(nine.plus(Duration::from_secs(minutes * 60))));
+        let facts = MeetingFacts {
+            share_id: Id::parse(&format!("00000000-0000-4000-8000-{share:012}")).unwrap(),
+            exported_at: nine,
+            transcript: false,
+            started_at: from,
+            ended_at: until,
+            lasted_until: until,
+        };
+        let file = CheckedMeeting::for_tests(facts, format!("made-up meeting {share}").into_bytes());
+        seed.store.transaction(Time::now(), |tx| tx.authorize(&who.1, project, Right::Contribute)?.share(&file)).unwrap();
+    }
 }
 
 /// What the lists have to hold up to: 2,000 people, 500 projects, all of which `lea` owns.
@@ -251,6 +279,7 @@ async fn serve_for_browsers() {
         "large" => large(&seed),
         "crowd" => crowd(&seed),
         "limits" => limits(&seed),
+        "same" => same(&seed),
         other => panic!("no world is called {other}"),
     }
 

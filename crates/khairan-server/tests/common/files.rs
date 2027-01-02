@@ -8,6 +8,7 @@ use khairan_format::{
     FORMAT, KIND_MEETING, KIND_PROJECT, Manifest, NOTE_MARK, ProjectTemplate, SharedAction, SharedChapter, SharedCheck, SharedDecision,
     SharedMeeting, SharedNote, SharedParticipant, SharedProject, SharedRef, SharedSegment, SharedSpeaker, SharedSummary, VERSION, write,
 };
+use khairan_server_store::Time;
 use serde_json::json;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
@@ -54,10 +55,18 @@ pub(crate) fn bare(n: usize) -> SharedMeeting {
     }
 }
 
+/// This time of the 2nd of January 2026 for the first meeting, of the day before for the second, and so on: no two
+/// took place at once.
+fn day_of(n: usize, time: &str) -> String {
+    let first = Time::from_rfc3339(&format!("2026-01-02T{time}Z")).unwrap().millis();
+    Time::from_millis(first - (i64::try_from(n).unwrap() - 1) * 24 * 3_600_000).rfc3339()
+}
+
 /// A meeting with something in every field.
 pub(crate) fn full(n: usize) -> SharedMeeting {
     SharedMeeting {
-        ended_at: Some("2026-01-02T09:30:00Z".into()),
+        started_at: day_of(n, "09:00:00"),
+        ended_at: Some(day_of(n, "09:30:00")),
         call_app: Some("Example Call".into()),
         summary: Some(SharedSummary {
             markdown: "## Summary\n\nThe kite ships in spring.".into(),
@@ -88,13 +97,13 @@ pub(crate) fn full(n: usize) -> SharedMeeting {
         speakers: vec![SharedSpeaker { label: "S1".into(), display_name: "Ada Example".into() }],
         participants: vec![SharedParticipant { name: "Grace Example".into() }],
         segments: vec![SharedSegment {
-            ts: "2026-01-02T09:00:05Z".into(),
+            ts: day_of(n, "09:00:05"),
             t0: Some(5.0),
             t1: Some(7.5),
             speaker: "Ada Example".into(),
             text: "Shall we begin?".into(),
         }],
-        notes: vec![SharedNote { ts: "2026-01-02T09:00:06Z".into(), at_s: Some(6.0), kind: NOTE_MARK.into(), text: String::new() }],
+        notes: vec![SharedNote { ts: day_of(n, "09:00:06"), at_s: Some(6.0), kind: NOTE_MARK.into(), text: String::new() }],
         chapters: vec![SharedChapter { segment: 0, title: "Opening".into() }],
         tags: vec!["kite".into()],
         ..bare(n)

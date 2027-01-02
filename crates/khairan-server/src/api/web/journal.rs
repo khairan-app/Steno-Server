@@ -10,7 +10,7 @@ use axum::extract::{Extension, Path, RawQuery, State};
 use axum::http::header;
 use axum::response::{IntoResponse, Response};
 use futures_util::stream;
-use khairan_server_store::{Actor, Cursor, Error, Export, Kind, Log, LogEvent, Period, Time, Verification, Wanted};
+use khairan_server_store::{Actor, Cursor, Entry, Error, Export, Kind, Log, LogEvent, Period, Time, Verification, Wanted};
 use serde_json::{Value, json};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::Instant;
@@ -58,6 +58,7 @@ pub(super) fn wanted<'a>(of: impl Fn(&str) -> Option<&'a str>) -> Result<Wanted,
 
 /// An event; the computers it names are for an administrator only.
 pub(super) fn event(e: &LogEvent, administrator: bool) -> Value {
+    let meeting = |of: &Option<Entry>| of.as_ref().map(|m| json!({ "id": m.id.to_string(), "shared_by": m.shared_by.as_ref().map(named) }));
     let mut event = json!({
         "at": e.at.rfc3339(),
         "action": e.action,
@@ -69,7 +70,8 @@ pub(super) fn event(e: &LogEvent, administrator: bool) -> Value {
         "group": e.group.as_ref().map(named),
         "source": e.source,
         "project": e.project.as_ref().map(named),
-        "meeting": e.meeting.as_ref().map(|m| json!({ "id": m.id.to_string(), "shared_by": m.shared_by.as_ref().map(named) })),
+        "meeting": meeting(&e.meeting),
+        "other_meeting": meeting(&e.other_meeting),
         "deleted_up_to": e.deleted_up_to,
         "backup_at": e.backup_at.map(Time::rfc3339),
         "ends_at": e.ends_at.map(Time::rfc3339),

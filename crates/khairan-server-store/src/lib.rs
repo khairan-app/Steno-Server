@@ -24,6 +24,7 @@ mod policy;
 mod projects;
 mod queue;
 mod rights;
+mod same_meeting;
 mod sessions;
 mod state;
 #[cfg(test)]
@@ -58,6 +59,7 @@ pub use operator::{Operator, Person};
 pub use policy::{Creators, Rules};
 pub use projects::{CheckedProject, SharedProject};
 pub use rights::{Administration, Proof, Right, Role};
+pub use same_meeting::{Link, Related};
 pub use sessions::{Opened, SESSION_IDLE, SESSION_LIFETIME, Session};
 pub use state::{Usage, is_read_only};
 pub use tokens::{ACCESS_LIFETIME, Account, Actor, Device, MOST_SIGNED_IN, Refresh, SignIn, Tokens};
@@ -196,7 +198,7 @@ impl Store {
         let mut db = self.db.lock().unwrap_or_else(PoisonError::into_inner);
         self.end_due_roles(&mut db, now)?;
         let inner = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let tx = Tx { db: inner, store: self, now, failed: Cell::new(false), files: RefCell::default() };
+        let tx = Tx { db: inner, store: self, now, failed: Cell::new(false), events: Cell::new(0), files: RefCell::default() };
         let result = work(&tx);
         let (result, files) = tx.end(result);
         // Committed or rolled back: a file that was written or let go, and that nothing names, goes.
@@ -218,7 +220,7 @@ impl Store {
             return Ok(());
         }
         let inner = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let tx = Tx { db: inner, store: self, now, failed: Cell::new(false), files: RefCell::default() };
+        let tx = Tx { db: inner, store: self, now, failed: Cell::new(false), events: Cell::new(0), files: RefCell::default() };
         let result = tx.end_roles();
         tx.end(result).0
     }
@@ -240,11 +242,17 @@ pub struct Tx<'a> {
     store: &'a Store,
     now: Time,
     failed: Cell<bool>,
+    events: Cell<u32>,
     /// Files this transaction wrote or stopped naming, to look at when it ends.
     files: RefCell<Vec<FileHash>>,
 }
 
 impl Tx<'_> {
+    /// How many events of the log this transaction wrote so far: what it costs the disk, and those who wait.
+    pub fn events(&self) -> u32 {
+        self.events.get()
+    }
+
     /// Commits when `result` is a value, rolls back otherwise. Gives back the files to look at.
     fn end<T>(self, result: Result<T, Error>) -> (Result<T, Error>, Vec<FileHash>) {
         let result = result.and_then(|value| {
