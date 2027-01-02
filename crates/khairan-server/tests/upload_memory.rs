@@ -17,12 +17,9 @@ use khairan_server_store::{Right, Role, SignIn, Store, Time};
 
 /// The program to measure.
 const SERVER: &str = "KHAIRAN_SERVER";
-/// What its process may take at most, in MiB. It took 405: more than a hundred above is a change to look at,
+/// What its process may take at most, in MiB. It took some 405: more than a hundred above is a change to look at,
 /// before the 1 GB of docs/operating.md is too little.
 const MOST: usize = 512;
-
-/// The one refusal it asks for: such a file is read twice.
-const AHEAD: &str = r#""clock_ahead""#;
 
 struct Server {
     child: Child,
@@ -38,8 +35,9 @@ impl Drop for Server {
 }
 
 impl Server {
-    /// Shares a file as this person, and says how long the answer took.
-    fn share(&self, token: &str, n: usize, file: &[u8]) -> Duration {
+    /// Shares a file of this shape as this person, and says how long the answer took. One dated ahead is refused
+    /// for that, and is read twice to say so; any other is taken.
+    fn share(&self, token: &str, n: usize, shape: &str, file: &[u8]) -> Duration {
         let start = Instant::now();
         let mut stream = TcpStream::connect(self.address).unwrap();
         stream.set_read_timeout(Some(Duration::from_secs(120))).unwrap();
@@ -53,7 +51,11 @@ impl Server {
         stream.write_all(file).unwrap();
         let mut answer = String::new();
         stream.read_to_string(&mut answer).unwrap();
-        assert!(answer.starts_with("HTTP/1.1 200 ") || answer.contains(AHEAD), "{answer}");
+        let (head, body) = answer.split_once("\r\n\r\n").unwrap();
+        let body: serde_json::Value = serde_json::from_str(body).unwrap();
+        let (status, code) = if shape.starts_with("ahead ") { ("422", Some("clock_ahead")) } else { ("200", None) };
+        let said = (head.split(' ').nth(1), body["error"]["code"].as_str());
+        assert_eq!(said, (Some(status), code), "{shape}: {answer}");
         start.elapsed()
     }
 
@@ -135,7 +137,7 @@ fn files_made_to_be_heavy_take_so_much_memory_and_no_more() {
     };
     println!("at rest: {} MiB", held[0]);
     for (n, token) in people.by_ref().take(30) {
-        let took = server.share(token, n, &long(n));
+        let took = server.share(token, n, "long", &long(n));
         seen("one long file", &mut held, took);
     }
     for (what, shape, together, times) in [
@@ -152,7 +154,7 @@ fn files_made_to_be_heavy_take_so_much_memory_and_no_more() {
             let start = Instant::now();
             std::thread::scope(|scope| {
                 for (n, token, file) in &sent {
-                    scope.spawn(|| server.share(token, *n, file));
+                    scope.spawn(|| server.share(token, *n, shape, file));
                 }
             });
             seen(what, &mut held, start.elapsed());
@@ -160,5 +162,5 @@ fn files_made_to_be_heavy_take_so_much_memory_and_no_more() {
     }
     let most = server.memory().1.into_iter().chain(held).max().unwrap();
     println!("{most} MiB at most");
-    assert!(most <= MOST, "{most} MiB, and docs/operating.md counts on {MOST}");
+    assert!(most <= MOST, "{most} MiB, more than {MOST}: docs/design.md, section 12. On a Mac it always is");
 }

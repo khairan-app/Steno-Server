@@ -106,7 +106,7 @@ the other way for a large company.
   teams to start a new project.
 - One computer gets at most 500 projects and 50,000 meetings, one manifest a minute and 5,000 files in
   10 minutes; a person stays signed in on 20 computers and 20 browsers.
-- One person sends at most 2 files at once, 30 a minute and 2,000 a day, refused ones included: a project of 300
+- One person sends at most 2 files at once, 30 a minute and 2,000 a day, those refused once received included: a project of 300
   meetings takes 10 minutes. Their files take at most 30 s to check in 10 minutes, which only files made to be slow
   reach. A file has two minutes to arrive, which takes
   2.3 Mbit/s for one of 32 MB. `max_file_bytes` lowers that size. A proxy in front of the server must let a body of

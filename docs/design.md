@@ -1648,7 +1648,7 @@ refused (`tests/company.rs`).
 | `token_refresh` | 10 rotations a minute for a device. A token that opens nothing is not counted |
 | `sync_interval` | 1 manifest a minute for a device |
 | `files` | 5,000 files asked for in 10 minutes for a device, `HEAD` included |
-| `uploads` | 30 files a minute and 2,000 a day for a person, counted once they may share there, refused or not |
+| `uploads` | 30 files a minute and 2,000 a day for a person, of the files the server starts to receive: taken or refused in the end. One refused before that, by the rights, the size it announces or another limit of this table, is not counted |
 | `uploads_reading_time` | 30 s in 10 minutes for a person: how long their files took to check |
 | `uploads_in_progress` | 2 files at once for a person, from the first byte to the answer |
 | `sign_in_starts`, `token_guesses` | The two of section 5, for an address |
@@ -1725,7 +1725,7 @@ change is refused. A release is not measured again: its commit is one that the C
 | At rest | 5 | 6 |
 | After each file | 8 to 9 | 9 to 10 |
 | At most, 30 files of one letter all along, one after the other, then two at a time 15 times | 313 | 314 |
-| At most, with the other shapes, and three files of 30 MB at once | **405** | **405** |
+| At most, with the other shapes, and three files of 30 MB at once | **404 to 405** | **405 to 406** |
 
 The 200,000 sentences are what takes the most. Dated by a clock that is ahead, a file is read twice, and takes no more.
 
@@ -1733,7 +1733,7 @@ The binary is linked with musl, whose allocator gives back what a reading frees.
 program built there grew to 3.7 GB over thirty files, and came down later by itself. A server built on a Mac is for
 trying. A build with glibc was not measured.
 
-**Why one at a time**: the worst reading makes the process 425 MB (405 MiB). With 128 MB of files received and 165 MB for
+**Why one at a time**: the worst reading makes the process 425 MB (406 MiB). With 128 MB of files received and 165 MB for
 the rest of the service (5,000 people, `operating.md`, measured on a Mac), that is 720 MB by addition. **1 GB of memory**
 is what `operating.md` recommends; a second reading at once would go past it.
 
@@ -1749,7 +1749,8 @@ to its end:
 - **The others wait a few seconds**, for eight such files in 10 minutes, and not all day.
 
 **The day a company starts** (2,000 a day, 30 a minute): 300 meetings take a person 10 minutes, and a whole project,
-2,000 meetings, 67 minutes. A refused file counts too, or a script that is always refused would have no limit.
+2,000 meetings, 67 minutes. A file refused once received counts too, or a
+script that is always refused would have no limit.
 
 **Who holds room and sends nothing.** A large file has its room once more than a megabyte of it came: to announce it is
 not enough, and ordinary files have room of their own. Residual: two people who really send three large files slowly
