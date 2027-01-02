@@ -33,7 +33,7 @@ pub(crate) const RESTORING: &str = "restoring";
 /// a table that is in neither list, so that a new one is looked at.
 const CREDENTIALS: [&str; 3] = ["token", "session", "provider_token"];
 #[cfg(test)]
-const KEPT: [&str; 14] = [
+const KEPT: [&str; 15] = [
     "server",
     "person",
     "device",
@@ -43,6 +43,7 @@ const KEPT: [&str; 14] = [
     "group_member",
     "group_grant",
     "shared_meeting",
+    "same_meeting",
     "project_template",
     "subscription",
     "policy",
@@ -124,7 +125,9 @@ impl FileOf {
     /// The table of its row, the key it has there, and what a new version of it changes: first the file.
     fn stored(self) -> (&'static str, &'static str, &'static str) {
         match self {
-            Self::Entry(_) => ("shared_meeting", "id", "file_hash, exported_at, uploaded_at, transcript, started_at, ended_at, size"),
+            Self::Entry(_) => {
+                ("shared_meeting", "id", "file_hash, exported_at, uploaded_at, transcript, started_at, ended_at, lasted_until, size")
+            }
             Self::Template(_) => ("project_template", "project_id", "file_hash"),
         }
     }
@@ -380,6 +383,12 @@ pub(crate) fn live_row(live: &Connection, of: FileOf) -> Result<Option<(FileHash
     Ok(row.query_row([of.id()], |r| Ok((r.get(0)?, (0..columns).map(|n| r.get(n)).collect::<Result<_, _>>()?))).optional()?)
 }
 
+/// Whether it still has this file, in a database that may be of an earlier version.
+fn still_named(db: &Connection, of: FileOf, hash: FileHash) -> Result<bool, Error> {
+    let (table, key, _) = of.stored();
+    Ok(db.prepare(&format!("SELECT 1 FROM {table} WHERE {key} = ?1 AND file_hash = ?2"))?.exists((of.id(), hash))?)
+}
+
 pub(crate) fn follow(copy: &Connection, of: FileOf, (_, values): &(FileHash, Vec<Value>)) -> Result<(), Error> {
     let (table, key, version) = of.stored();
     let places = vec!["?"; values.len()].join(", ");
@@ -526,7 +535,7 @@ fn inspect(dir: &Path, running: Option<Duration>) -> Result<Vec<Damage>, Error> 
             Copied::Whole => {}
             Copied::Altered => damage.push(Damage::AlteredFile { of }),
             // Withdrawn or replaced since it was listed: the server removed the file.
-            Copied::Missing if live_row(&db, of)?.map(|row| row.0) != Some(hash) => {}
+            Copied::Missing if !still_named(&db, of, hash)? => {}
             Copied::Missing => damage.push(Damage::MissingFile { of }),
         }
     }
@@ -667,8 +676,14 @@ pub(crate) mod tests {
         }
 
         pub(crate) fn share(&self, share_id: Id, exported_at: i64, text: &str) -> Id {
-            let facts =
-                MeetingFacts { share_id, exported_at: Time::from_millis(exported_at), transcript: false, started_at: None, ended_at: None };
+            let facts = MeetingFacts {
+                share_id,
+                exported_at: Time::from_millis(exported_at),
+                transcript: false,
+                started_at: None,
+                ended_at: None,
+                lasted_until: None,
+            };
             let file = CheckedMeeting::for_tests(facts, text.as_bytes().to_vec());
             self.store
                 .transaction(Time::now(), |tx| Ok(tx.authorize(&self.ada, self.project, Right::Contribute)?.share(&file)?.id))

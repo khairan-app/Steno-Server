@@ -15,7 +15,7 @@ use crate::audit::{self, Action, json_string};
 use crate::backup::{FileOf, copy_named, create, follow, live_row, new_folder, outside, sign_everyone_out, snapshot, sync_directory};
 use crate::rights::forget_ended_roles;
 use crate::value::Time;
-use crate::{Error, FileHash, Id, Operator, Role};
+use crate::{Error, FileHash, Id, Operator, Role, same_meeting};
 
 /// What `export.json` says of the server it comes from.
 #[derive(Clone, Copy, Debug)]
@@ -250,6 +250,7 @@ impl Export<'_> {
     }
 
     fn meetings(&self, out: &mut impl Write, project: Id) -> Result<u64, Error> {
+        let same = same_meeting::of_project(self.copy, project)?;
         let sql = "SELECT p.id, iif(p.erased_at IS NULL, p.name, NULL), p.email, p.closed_at IS NOT NULL,
                           m.id, m.share_id, m.uploaded_at, m.exported_at, m.started_at, m.ended_at, m.transcript
                    FROM shared_meeting m JOIN person p ON p.id = m.shared_by WHERE m.project_id = ?1 ORDER BY m.id";
@@ -258,16 +259,18 @@ impl Export<'_> {
             let time = |column| -> Result<String, Error> {
                 Ok(r.get::<_, Option<Time>>(column)?.map_or_else(|| "null".to_owned(), |at| text(&at.rfc3339())))
             };
+            let same_as: Vec<String> = same.get(&entry).into_iter().flatten().map(|other| format!("\"{other}\"")).collect();
             Ok(format!(
                 "\n{{\"entry_id\":\"{entry}\",\"share_id\":\"{share_id}\",\"file\":\"{}\",\"shared_by\":{{{}}},\
-                 \"uploaded_at\":{},\"exported_at\":{},\"started_at\":{},\"ended_at\":{},\"transcript\":{}}}",
+                 \"uploaded_at\":{},\"exported_at\":{},\"started_at\":{},\"ended_at\":{},\"transcript\":{},\"same_as\":[{}]}}",
                 file_path(project, FileOf::Entry(entry)),
                 person(r, 0)?,
                 time(6)?,
                 time(7)?,
                 time(8)?,
                 time(9)?,
-                r.get::<_, bool>(10)?
+                r.get::<_, bool>(10)?,
+                same_as.join(",")
             ))
         })
     }

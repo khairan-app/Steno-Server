@@ -255,7 +255,14 @@ fn how_long_the_others_wait_while_a_whole_project_is_shared() {
                 let mut bytes = format!("{share_id} {version} ").into_bytes();
                 bytes.resize(size, b'x');
                 let exported_at = Time::from_millis(version);
-                let facts = MeetingFacts { share_id: *share_id, exported_at, transcript: true, started_at: None, ended_at: None };
+                let facts = MeetingFacts {
+                    share_id: *share_id,
+                    exported_at,
+                    transcript: true,
+                    started_at: None,
+                    ended_at: None,
+                    lasted_until: None,
+                };
                 CheckedMeeting::new(facts, bytes)
             });
             CheckedProject::new(format!("template {version}").into_bytes(), meetings.collect())
@@ -851,8 +858,14 @@ fn how_long_a_share_takes_under_the_three_limits() {
     for n in 0..SHARED {
         let set = n % 2;
         store.limit_storage([none, each][set]);
-        let facts =
-            MeetingFacts { share_id: Id::random().unwrap(), exported_at: Time::now(), transcript: false, started_at: None, ended_at: None };
+        let facts = MeetingFacts {
+            share_id: Id::random().unwrap(),
+            exported_at: Time::now(),
+            transcript: false,
+            started_at: None,
+            ended_at: None,
+            lasted_until: None,
+        };
         let file = CheckedMeeting::for_tests(facts, format!("shared under limits {n}").into_bytes());
         let started = Instant::now();
         store.transaction(Time::now(), |tx| tx.authorize(&owner, mine, Right::Contribute)?.share(&file)).unwrap();

@@ -18,8 +18,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use futures_util::stream;
 use khairan_server_store::{
-    Account, Actor, Error, FileHash, Id, Limit, MANIFEST_ENTRIES, MANIFEST_PROJECTS, Meeting, Project, Right, Role, SAME_MEETING, Store,
-    Time, Tx,
+    Account, Actor, Error, FileHash, Id, Limit, MANIFEST_ENTRIES, MANIFEST_PROJECTS, Meeting, Project, Right, Role, Store, Time, Tx,
 };
 use serde_json::{Value, json};
 use tokio::io::AsyncReadExt as _;
@@ -519,9 +518,12 @@ async fn team_settings(State(api): State<Arc<Api>>, uri: Uri, headers: HeaderMap
     Ok((StatusCode::OK, [(header::CONTENT_TYPE, "application/toml".to_owned()), (header::ETAG, tag)], team.body.clone()).into_response())
 }
 
+/// A project, its meetings and, for those that have some, the others of the same meeting.
+type InProject = (Project, Vec<Meeting>, HashMap<Id, Vec<Id>>);
+
 struct Listed {
     person: Id,
-    projects: Vec<(Project, Vec<Meeting>)>,
+    projects: Vec<InProject>,
 }
 
 /// Everything the person subscribed to and may read now, or nothing: the app deletes the copies
@@ -539,7 +541,7 @@ fn manifest(store: &Store, actor: &Actor) -> Result<Option<Listed>, Error> {
             if entries > MANIFEST_ENTRIES {
                 return Ok(None);
             }
-            projects.push((proof.info()?, meetings));
+            projects.push((proof.info()?, meetings, proof.same_meetings()?));
         }
         Ok(Some(Listed { person: actor.person, projects }))
     })
@@ -551,17 +553,12 @@ impl Listed {
         let projects: Vec<Value> = self
             .projects
             .iter()
-            .map(|(project, meetings)| {
-                let mut same = HashMap::<Id, Vec<Id>>::new();
-                for m in meetings {
-                    same.entry(m.share_id).or_default().push(m.id);
-                }
+            .map(|(project, meetings, same)| {
                 let meetings: Vec<Value> = meetings
                     .iter()
                     .map(|m| {
                         // Within one project: who reads one of them reads the others.
-                        let others = same.get(&m.share_id).into_iter().flatten().filter(|other| **other != m.id);
-                        let same_as: Vec<String> = others.take(SAME_MEETING).map(Id::to_string).collect();
+                        let same_as: Vec<String> = same.get(&m.id).into_iter().flatten().map(Id::to_string).collect();
                         json!({ "id": m.id.to_string(), "share_id": m.share_id.to_string(), "etag": format!("sha256:{}", m.file),
                                 "exported_at": m.exported_at.rfc3339(), "shared_by": m.shared_by, "sharer_left": m.sharer_left,
                                 "transcript": m.transcript, "same_as": same_as })

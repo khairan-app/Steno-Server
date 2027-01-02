@@ -31,6 +31,7 @@ macro_rules! history_index {
 pub(crate) const MIGRATIONS: &[&str] = &[
     concat!(include_str!("migrations/0001_first_slice.sql"), history_index!()),
     concat!(include_str!("migrations/0002_project_template.sql"), history_index!()),
+    include_str!("migrations/0003_same_meeting.sql"),
 ];
 
 /// The version the database is at. Read before anything is changed: a database of a newer version

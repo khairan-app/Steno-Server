@@ -92,6 +92,7 @@ impl Seed<'_> {
                 transcript: false,
                 started_at: None,
                 ended_at: None,
+                lasted_until: None,
             };
             let file = CheckedMeeting::for_tests(facts, format!("made-up meeting {n} of {name}").into_bytes());
             let share = |tx: &khairan_server_store::Tx<'_>| tx.authorize(owner, project, Right::Contribute)?.share(&file);
@@ -151,6 +152,7 @@ fn limits(seed: &Seed<'_>) {
         transcript: false,
         started_at: None,
         ended_at: None,
+        lasted_until: None,
     };
     let file = CheckedMeeting::for_tests(facts, vec![b'm'; 5 * 1024 * 1024]);
     let share = |tx: &khairan_server_store::Tx<'_>| {

@@ -369,7 +369,26 @@ fn facts(file: &SharedFile, asked: &Asked) -> Result<MeetingFacts, Refused> {
         transcript: file.manifest.transcript,
         started_at: Some(time(&meeting.started_at)?),
         ended_at: meeting.ended_at.as_deref().map(time).transpose()?,
+        lasted_until: Some(lasted_until(meeting).ok_or(Refused::Invalid)?),
     })
+}
+
+/// When a meeting was over, as the app takes it to look for the same one (`file_span`, in `share/merge.rs` of
+/// `khairan-core`): its end or, without one, the end of its last sentence, its start when it has none.
+fn lasted_until(meeting: &SharedMeeting) -> Option<Time> {
+    if let Some(end) = &meeting.ended_at {
+        return Time::from_rfc3339(end);
+    }
+    let said = meeting.segments.iter().filter_map(|sentence| {
+        let length = match (sentence.t0, sentence.t1) {
+            (Some(from), Some(until)) if until >= from => until - from,
+            _ => 0.0,
+        };
+        // A length that no time holds is that of a forged file: its sentence counts for its start.
+        let length = Duration::try_from_secs_f64(length).unwrap_or_default();
+        Some(Time::from_rfc3339(&sentence.ts)?.plus(length))
+    });
+    Time::from_rfc3339(&meeting.started_at).map(|start| said.fold(start, Time::max))
 }
 
 /// The file `bytes` with the dates that the clock of the computer gave it put at `now`, for one that says it was

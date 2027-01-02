@@ -48,8 +48,14 @@ impl Server {
     }
 
     fn share(&self, share_id: Id, exported_at: i64, text: &str) -> Result<Shared, Error> {
-        let facts =
-            MeetingFacts { share_id, exported_at: Time::from_millis(exported_at), transcript: false, started_at: None, ended_at: None };
+        let facts = MeetingFacts {
+            share_id,
+            exported_at: Time::from_millis(exported_at),
+            transcript: false,
+            started_at: None,
+            ended_at: None,
+            lasted_until: None,
+        };
         let file = CheckedMeeting::for_tests(facts, text.as_bytes().to_vec());
         self.store.transaction(Time::now(), |tx| tx.authorize(&self.ada, self.project, Right::Contribute)?.share(&file))
     }

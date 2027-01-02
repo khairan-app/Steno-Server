@@ -1,6 +1,5 @@
 //! A whole project shared in one file, and the template it brings. Everything here asks for a [`Proof`].
 
-use std::collections::HashMap;
 use std::fs::File;
 
 use rusqlite::{OptionalExtension, params};
@@ -8,7 +7,7 @@ use rusqlite::{OptionalExtension, params};
 use crate::audit::Action;
 use crate::files::Staged;
 use crate::meetings::Change;
-use crate::{Actor, CheckedMeeting, Error, FileHash, Id, Proof, Right, Role, SAME_MEETING, Shared, Store, Time, Tx};
+use crate::{Actor, CheckedMeeting, Error, FileHash, Id, Proof, Right, Role, Shared, Store, Time, Tx};
 
 /// A project file that passed the upload checks, as the files the server keeps of it: the template, a project
 /// file without a meeting, and each meeting as if it had been sent alone.
@@ -151,7 +150,7 @@ impl Proof<'_> {
                 meetings.push(self.apply(change, meeting, Some(staged))?);
             }
             self.tx.store.files.flush()?;
-            self.link(&mut meetings)?;
+            self.linked_all(&mut meetings)?;
             Ok(SharedProject { template_taken, meetings })
         })
     }
@@ -171,21 +170,15 @@ impl Proof<'_> {
         self.tx.record(&self.record(Action::TemplateTaken))
     }
 
-    /// Says with each of these the other entries of the same meeting in this project. All are read at once: one
-    /// query each would walk the project as many times.
-    fn link(&self, shared: &mut [Shared]) -> Result<(), Error> {
+    /// Says with each of these the other entries of the same meeting in this project.
+    fn linked_all(&self, shared: &mut [Shared]) -> Result<(), Error> {
         if shared.is_empty() {
             return Ok(());
         }
-        let mut same: HashMap<Id, Vec<Id>> = HashMap::new();
-        let sql = "SELECT share_id, id FROM shared_meeting WHERE project_id = ?1 ORDER BY id";
-        for row in self.tx.db.prepare(sql)?.query_map([self.project], |r| Ok((r.get(0)?, r.get(1)?)))? {
-            let (share_id, id): (Id, Id) = row?;
-            same.entry(share_id).or_default().push(id);
-        }
+        self.recognise(&shared.iter().map(|one| one.id).collect::<Vec<_>>())?;
+        let mut same = self.same_meetings()?;
         for one in shared {
-            let others = same.get(&one.share_id).into_iter().flatten().filter(|id| **id != one.id);
-            one.same_as = others.take(SAME_MEETING).copied().collect();
+            one.same_as = same.remove(&one.id).unwrap_or_default();
         }
         Ok(())
     }

@@ -366,7 +366,7 @@ async fn a_project_that_would_pass_2000_meetings_is_refused_whole() {
         .execute_batch(&format!(
             "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1998)
              INSERT INTO shared_meeting SELECT printf('10000000-0000-4000-8000-%012d', i), printf('20000000-0000-4000-8000-%012d', i), '{ada}',
-                    '{project_id}', '{zeroes}', 0, 0, 0, 0, NULL, NULL FROM n;",
+                    '{project_id}', '{zeroes}', 0, 0, 0, 0, NULL, NULL, NULL FROM n;",
             zeroes = "0".repeat(64),
         ))
         .unwrap();

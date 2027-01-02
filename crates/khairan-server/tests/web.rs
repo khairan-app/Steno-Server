@@ -911,7 +911,14 @@ impl World {
         let (actor, now, project) = (self.web_actor(by).await, self.now(), Id::parse(project).unwrap());
         let shared = self.data.run(move |store| {
             store.transaction(now, |tx| {
-                let facts = MeetingFacts { share_id: Id::random()?, exported_at: now, transcript: false, started_at: None, ended_at: None };
+                let facts = MeetingFacts {
+                    share_id: Id::random()?,
+                    exported_at: now,
+                    transcript: false,
+                    started_at: None,
+                    ended_at: None,
+                    lasted_until: None,
+                };
                 tx.authorize(&actor, project, Right::Contribute)?.share(&CheckedMeeting::for_tests(facts, SAID.to_vec()))
             })
         });
@@ -1954,7 +1961,14 @@ async fn what_is_held_of_a_limit_is_said_to_those_it_concerns_and_only_of_a_limi
         let (_, tokens) = store.sign_in(Time::now(), &who, Duration::from_secs(3600))?;
         let actor = store.authenticate(Time::now(), &tokens.access_token)?;
         assert_eq!(actor.person.to_string(), author);
-        let facts = MeetingFacts { share_id: Id::random()?, exported_at: at, transcript: false, started_at: None, ended_at: None };
+        let facts = MeetingFacts {
+            share_id: Id::random()?,
+            exported_at: at,
+            transcript: false,
+            started_at: None,
+            ended_at: None,
+            lasted_until: None,
+        };
         let file = CheckedMeeting::for_tests(facts, vec![b'm'; 1000]);
         store.transaction(Time::now(), |tx| {
             let project = tx.member_projects(&actor)?.remove(0).info()?.id;

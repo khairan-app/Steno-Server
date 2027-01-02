@@ -166,6 +166,7 @@ impl Orbis {
 }
 
 pub(crate) fn file(share_id: Id, exported_at: i64, text: &str) -> CheckedMeeting {
-    let facts = MeetingFacts { share_id, exported_at: at(exported_at), transcript: false, started_at: None, ended_at: None };
+    let facts =
+        MeetingFacts { share_id, exported_at: at(exported_at), transcript: false, started_at: None, ended_at: None, lasted_until: None };
     CheckedMeeting::for_tests(facts, text.as_bytes().to_vec())
 }

@@ -75,6 +75,7 @@ fn export_json_says_who_may_read_what_and_nothing_else() {
         transcript: true,
         started_at: Some(Time::from_millis(1_799_990_000_000)),
         ended_at: None,
+        lasted_until: None,
     };
     let entry = store
         .transaction(Time::now(), |tx| {
@@ -157,7 +158,7 @@ fn export_json_says_who_may_read_what_and_nothing_else() {
             "file": format!("projects/{project}/{entry}.khairan"),
             "shared_by": { "id": bob.person.to_string(), "name": lines, "email": "bob@orbis.example", "account_closed": false },
             "uploaded_at": uploaded, "exported_at": "2027-01-15T08:00:00Z", "started_at": "2027-01-15T05:13:20Z",
-            "ended_at": null, "transcript": true,
+            "ended_at": null, "transcript": true, "same_as": [],
         })
     );
     assert_eq!(std::fs::read(to.join(meeting["file"].as_str().unwrap())).unwrap(), b"made-up minutes");
@@ -183,6 +184,7 @@ fn export_json_says_who_may_read_what_and_nothing_else() {
         "name",
         "projects",
         "role",
+        "same_as",
         "server_name",
         "server_version",
         "share_id",

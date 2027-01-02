@@ -24,6 +24,7 @@ mod policy;
 mod projects;
 mod queue;
 mod rights;
+mod same_meeting;
 mod sessions;
 mod state;
 #[cfg(test)]
@@ -58,6 +59,7 @@ pub use operator::{Operator, Person};
 pub use policy::{Creators, Rules};
 pub use projects::{CheckedProject, SharedProject};
 pub use rights::{Administration, Proof, Right, Role};
+pub use same_meeting::{Link, Related};
 pub use sessions::{Opened, SESSION_IDLE, SESSION_LIFETIME, Session};
 pub use state::{Usage, is_read_only};
 pub use tokens::{ACCESS_LIFETIME, Account, Actor, Device, MOST_SIGNED_IN, Refresh, SignIn, Tokens};

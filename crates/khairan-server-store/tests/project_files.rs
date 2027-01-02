@@ -105,7 +105,7 @@ fn a_project_is_taken_whole_or_refused_whole() {
         .execute_batch(&format!(
             "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1997)
              INSERT INTO shared_meeting SELECT printf('10000000-0000-4000-8000-%012d', i), printf('20000000-0000-4000-8000-%012d', i),
-                    '{}', '{}', '{}', 0, 0, 0, 0, NULL, NULL FROM n;",
+                    '{}', '{}', '{}', 0, 0, 0, 0, NULL, NULL, NULL FROM n;",
             o.ada.person,
             o.project,
             FileHash::of(b"already here"),

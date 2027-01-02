@@ -105,6 +105,11 @@ macro_rules! actions {
                     $(Self::$action => Kind::$kind,)*
                 }
             }
+
+            /// Whether its events name a second entry.
+            pub(crate) fn names_two(self) -> bool {
+                matches!(self, Self::MeetingLinked | Self::MeetingLinkEnded | Self::MeetingLinkedByHand | Self::MeetingUnlinked)
+            }
         }
     };
 }
@@ -159,6 +164,14 @@ actions! {
     /// reads the log of one may not see the other.
     MeetingMovedOut "meeting_moved_out" Sharing,
     MeetingMovedIn "meeting_moved_in" Sharing,
+    /// The server saw that two entries are of the same meeting, when one of them was shared, updated or moved.
+    MeetingLinked "meeting_linked" Sharing,
+    /// An update changed when a meeting took place: a link the server had made no longer holds.
+    MeetingLinkEnded "meeting_link_ended" Sharing,
+    /// Who shared one of two entries said that they are of the same meeting.
+    MeetingLinkedByHand "meeting_linked_by_hand" Sharing,
+    /// Who shared one of two entries said that they are not: linked until then, or only suggested.
+    MeetingUnlinked "meeting_unlinked" Sharing,
     /// An owner's project file set or replaced the project's template.
     TemplateTaken "template_taken" Projects,
     FileFetched "file_fetched" Reading,
@@ -191,6 +204,8 @@ pub(crate) struct Record {
     pub(crate) project: Option<Id>,
     pub(crate) entry: Option<Id>,
     pub(crate) share_id: Option<Id>,
+    /// The other entry of a link.
+    pub(crate) other_entry: Option<Id>,
     /// The person acted on.
     pub(crate) person: Option<Id>,
     pub(crate) target_device: Option<Id>,
@@ -228,6 +243,7 @@ impl Record {
             project: None,
             entry: None,
             share_id: None,
+            other_entry: None,
             person: None,
             target_device: None,
             role: None,
@@ -247,7 +263,7 @@ impl Record {
 }
 
 /// The columns that are hashed, in the order of the table. A new one goes at the end.
-const COLUMNS: [&str; 22] = [
+const COLUMNS: [&str; 23] = [
     "seq",
     "at",
     "actor",
@@ -270,10 +286,17 @@ const COLUMNS: [&str; 22] = [
     "policy_was",
     "policy_now",
     "ends_at",
+    "other_entry",
 ];
 
-fn select(filter: &str) -> String {
-    format!("SELECT {}, prev, hash FROM audit_event {filter} ORDER BY seq", COLUMNS.join(", "))
+/// A backup, or a data directory not yet brought up to date, may be of a version that had fewer columns: what it
+/// lacks is read as empty, which is what its hashes say.
+fn select(db: &Connection, filter: &str) -> Result<String, Error> {
+    let mut there = db.prepare("SELECT name FROM pragma_table_info('audit_event')")?;
+    let there: Vec<String> = there.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+    let columns =
+        COLUMNS.map(|column| if there.iter().any(|name| name == column) { column.to_owned() } else { format!("NULL AS {column}") });
+    Ok(format!("SELECT {}, prev, hash FROM audit_event {filter} ORDER BY seq", columns.join(", ")))
 }
 
 /// Every value with its column, its type and its length, so that no two different events read the
@@ -338,6 +361,7 @@ pub(crate) fn append(db: &Connection, now: Time, record: &Record) -> Result<(), 
         record.policy.map_or(Value::Null, |change| Value::Text(change.was.text())),
         record.policy.map_or(Value::Null, |change| Value::Text(change.now.text())),
         record.ends_at.map_or(Value::Null, |at| Value::Integer(at.millis())),
+        id(record.other_entry),
     ];
     let hash = chain(&prev, &values);
     values.extend([Value::Blob(prev), Value::Blob(hash.clone())]);
@@ -360,7 +384,7 @@ pub(crate) fn append_alone(db: &mut Connection, now: Time, action: Action) -> Re
 fn walk(db: &Connection, upto: i64) -> Result<Result<(i64, Vec<u8>), i64>, Error> {
     let (mut seq, mut hash): (i64, Vec<u8>) =
         db.query_row("SELECT start_seq, start_hash FROM audit_head", [], |r| Ok((r.get(0)?, r.get(1)?)))?;
-    let mut statement = db.prepare(&select("WHERE seq <= ?1"))?;
+    let mut statement = db.prepare(&select(db, "WHERE seq <= ?1")?)?;
     let mut rows = statement.query([upto])?;
     while let Some(row) = rows.next()? {
         let values = (0..COLUMNS.len()).map(|i| row.get(i)).collect::<Result<Vec<Value>, _>>()?;
@@ -440,7 +464,7 @@ fn line(names: &[String], row: &Row<'_>) -> Result<String, Error> {
 /// time. The caller is the operator, or an administrator.
 pub(crate) fn export(database: &Path, out: &mut impl Write) -> Result<u64, Error> {
     let db = reader(database)?;
-    let mut statement = db.prepare(&select(""))?;
+    let mut statement = db.prepare(&select(&db, "")?)?;
     let names = export_names(&statement);
     let mut rows = statement.query([])?;
     let mut events = 0;
@@ -487,7 +511,7 @@ pub(crate) fn export_piece(database: &Path, export: &mut Export) -> Result<Optio
             return Err(Error::Conflict);
         }
         let end = export.after.saturating_add(PIECE).min(export.upto);
-        let mut statement = snapshot.prepare(&select("WHERE seq > ?1 AND seq <= ?2 AND (at >= ?3 AND at < ?4 OR seq = ?5)"))?;
+        let mut statement = snapshot.prepare(&select(&snapshot, "WHERE seq > ?1 AND seq <= ?2 AND (at >= ?3 AND at < ?4 OR seq = ?5)")?)?;
         let names = export_names(&statement);
         let mut rows = statement.query(params![export.after, end, export.from, export.until, export.upto])?;
         while let Some(row) = rows.next()? {

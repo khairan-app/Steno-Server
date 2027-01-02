@@ -253,7 +253,7 @@ fn a_project_holds_2000_entries_at_most() {
     let db = raw(&o.tmp.data());
     db.execute(
         "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000)
-         INSERT INTO shared_meeting SELECT 'e' || i, 's' || i, ?1, ?2, '', 0, 0, 0, 0, NULL, NULL FROM n",
+         INSERT INTO shared_meeting SELECT 'e' || i, 's' || i, ?1, ?2, '', 0, 0, 0, 0, NULL, NULL, NULL FROM n",
         [o.ada.person.to_string(), o.project.to_string()],
     )
     .unwrap();
@@ -340,7 +340,7 @@ fn a_share_names_the_other_entries_of_the_same_meeting() {
             "PRAGMA foreign_keys = OFF;
              WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 150)
              INSERT INTO shared_meeting SELECT printf('10000000-0000-4000-8000-%012d', i), '{id}', printf('20000000-0000-4000-8000-%012d', i),
-                    '{project}', '{zeroes}', 0, 0, 0, 0, NULL, NULL FROM n;",
+                    '{project}', '{zeroes}', 0, 0, 0, 0, NULL, NULL, NULL FROM n;",
             zeroes = "0".repeat(64),
         ))
         .unwrap();
