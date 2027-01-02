@@ -44,16 +44,26 @@ pub(crate) fn meeting(meeting: &CheckedMeeting, company: &Company, asked: &Asked
     let (manifest, read) = kept(bytes, KIND_MEETING, &[asked.share_id], company, asked.most_bytes);
     told(&meeting.facts_for_tests(), asked.share_id, &manifest, &read[0]);
     title_enters(bytes, company);
-    // The same content gives the same file, which is what « unchanged » rests on: other bytes are another content, by what
-    // `same` lets move.
+    // The same content gives the same file, which is what « unchanged » rests on.
     let again = khairan_file::check_meeting(bytes.to_vec(), &company.rules, asked).expect("a file that is kept is not taken again");
     if again.file_for_tests() != bytes {
-        let read = |bytes: &[u8]| khairan_file::read(bytes, &company.rules).expect("a file that is kept is not read");
-        let (before, after) = (read(bytes), read(again.file_for_tests()));
-        let (before_it, after_it) = (&before.meetings[0], &after.meetings[0]);
-        assert!(before.manifest == after.manifest && same(before_it, after_it), "a file that is kept changes when it is sent again");
-        assert!(before_it != after_it, "the same content gives another file when it is sent again");
+        moved(bytes, again.file_for_tests(), asked.share_id, company);
     }
+}
+
+/// The file `before`, sent again, gave other bytes: by what [`same`] lets move, and by nothing else. The texts of the meeting
+/// are compared, and not only what is read of them: `#x` and `x` are both read as `x`.
+fn moved(before: &[u8], after: &[u8], share_id: Id, company: &Company) {
+    let name = format!("meetings/{share_id}.json");
+    let (text, text_after) = (text(before, &name), text(after, &name));
+    let written: SharedMeeting = serde_json::from_str(&text).expect("a meeting");
+    let read = |bytes: &[u8]| khairan_file::read(bytes, &company.rules).expect("a file that is kept is not read");
+    let (before, after) = (read(before), read(after));
+    let (meeting, meeting_after) = (&before.meetings[0], &after.meetings[0]);
+    let allowed = before.manifest == after.manifest && same(&written, meeting) && same(meeting, meeting_after);
+    assert!(allowed, "a file that is kept changes when it is sent again");
+    let expected = serde_json::to_string(meeting).expect("a meeting");
+    assert!(text != text_after && text_after == expected, "the same content gives another file when it is sent again");
 }
 
 /// A project the store would keep: a template without a meeting, and each meeting as if it had been sent alone.
@@ -197,13 +207,17 @@ fn folded(text: &str) -> String {
     letters.map(|letter| accents.iter().find(|(with, _)| with.contains(letter)).map_or(letter, |(_, without)| *without)).collect()
 }
 
-/// The entry, which has no field but those.
-fn entry(bytes: &[u8], name: &str, fields: &str) -> Value {
+fn text(bytes: &[u8], name: &str) -> String {
     #[expect(clippy::disallowed_methods, reason = "looks at what the server wrote")]
     let mut zip = ZipArchive::new(Cursor::new(bytes)).expect("an archive");
     let mut text = String::new();
     zip.by_name(name).expect("the entry").read_to_string(&mut text).expect("a text");
-    let value: Value = serde_json::from_str(&text).expect("JSON");
+    text
+}
+
+/// The entry, which has no field but those.
+fn entry(bytes: &[u8], name: &str, fields: &str) -> Value {
+    let value: Value = serde_json::from_str(&text(bytes, name)).expect("JSON");
     let mut left = vec![&value];
     while let Some(value) = left.pop() {
         if let Value::Object(object) = value {
@@ -273,32 +287,55 @@ mod tests {
         text.or_else(|| stopped.downcast_ref::<&str>().map(|text| (*text).to_owned()))
     }
 
-    #[test]
-    fn the_same_content_in_other_bytes_and_wrong_facts_are_found() {
-        let content = read(&["x"], 1.5);
+    /// The request for a meeting, and a file of it as somebody sends it: its JSON is not spelled as the server does.
+    fn sent(content: &SharedMeeting) -> (Asked, Vec<u8>) {
         let manifest = serde_json::json!({
             "format": FORMAT, "version": VERSION, "kind": KIND_MEETING, "exported_at": "2026-02-01T11:00:00Z", "transcript": true,
             "meetings": [content.share_id],
         });
-        let texts = [manifest.to_string().into_bytes(), serde_json::to_vec(&content).expect("a meeting")];
-        let sent = from_texts(&texts.join(BETWEEN));
+        let texts = [manifest.to_string().into_bytes(), serde_json::to_vec_pretty(content).expect("a meeting")];
         let asked = Asked { share_id: Id::parse(&content.share_id).expect("an id"), now: now(), most_bytes: 1 << 20 };
-        let taken = khairan_file::check_meeting(sent, &COMPANIES[0].rules, &asked).expect("a file that is right");
-        let (facts, bytes) = (taken.facts_for_tests(), taken.file_for_tests());
-        assert_eq!(said(facts, bytes, &asked), None);
+        (asked, from_texts(&texts.join(BETWEEN)))
+    }
 
+    fn taken(content: &SharedMeeting) -> (Asked, MeetingFacts, Vec<u8>) {
+        let (asked, sent) = sent(content);
+        let taken = khairan_file::check_meeting(sent, &COMPANIES[0].rules, &asked).expect("a file that is right");
+        (asked, taken.facts_for_tests(), taken.file_for_tests().to_vec())
+    }
+
+    #[test]
+    fn a_kept_file_sent_again_moves_by_a_tag_and_by_nothing_else() {
+        for tags in [&["x"][..], &["# #x"], &["# # #x"], &["# #x", "x", "# #"]] {
+            let (asked, facts, bytes) = taken(&read(tags, 1.5));
+            assert_eq!(said(facts, &bytes, &asked), None, "{tags:?}");
+        }
+
+        let (asked, facts, bytes) = taken(&read(&["x"], 1.5));
         // Another date of the first entry, in both of its headers.
-        let mut dated = bytes.to_vec();
+        let mut dated = bytes.clone();
         let directory = dated.windows(4).position(|bytes| bytes == b"PK\x01\x02").expect("a directory");
         for at in [12, directory + 14] {
             dated[at] ^= 1;
         }
-        let why = said(facts, &dated, &asked).expect("other bytes are found");
-        assert!(why.contains("the same content gives another file"), "{why}");
+        // The same meeting, spelled otherwise.
+        let (_, spelled) = sent(&read(&["x"], 1.5));
+        for (other, what) in
+            [(dated, "gives another file"), (sent(&SharedMeeting { title: "Kite ".into(), ..read(&["x"], 1.5) }).1, "changes")]
+        {
+            let why = said(facts, &other, &asked).expect("it is found");
+            assert!(why.contains(what), "{why}");
+        }
+        let why = std::panic::catch_unwind(|| moved(&bytes, &spelled, asked.share_id, &COMPANIES[0]));
+        assert!(why.is_err(), "a server that spells the same meeting in two ways is found");
+    }
 
-        let why = said(MeetingFacts { transcript: false, ..facts }, bytes, &asked).expect("a wrong fact is found");
+    #[test]
+    fn what_the_store_is_told_is_what_the_file_says() {
+        let (asked, facts, bytes) = taken(&read(&["x"], 1.5));
+        let why = said(MeetingFacts { transcript: false, ..facts }, &bytes, &asked).expect("a wrong fact is found");
         assert!(why.contains("something else of the transcript"), "{why}");
-        let why = said(MeetingFacts { ended_at: Some(now()), ..facts }, bytes, &asked).expect("a wrong date is found");
+        let why = said(MeetingFacts { ended_at: Some(now()), ..facts }, &bytes, &asked).expect("a wrong date is found");
         assert!(why.contains("other dates"), "{why}");
     }
 
