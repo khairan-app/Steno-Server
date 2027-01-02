@@ -166,7 +166,8 @@ actions! {
     MeetingMovedIn "meeting_moved_in" Sharing,
     /// The server saw that two entries are of the same meeting, when one of them was shared, updated or moved.
     MeetingLinked "meeting_linked" Sharing,
-    /// An update changed when a meeting took place: a link the server had made no longer holds.
+    /// A link the server had made is no more: an update changed when a meeting took place, or a copy of its file came
+    /// when it had as many links as there may be.
     MeetingLinkEnded "meeting_link_ended" Sharing,
     /// Who shared one of two entries said that they are of the same meeting.
     MeetingLinkedByHand "meeting_linked_by_hand" Sharing,

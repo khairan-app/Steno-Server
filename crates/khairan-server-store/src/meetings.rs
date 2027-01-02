@@ -424,7 +424,12 @@ impl Proof<'_> {
                     )?;
                     (old.id, old.share_id, Status::Updated, Action::MeetingUpdated)
                 }
-                Change::Nothing(old) => (old.id, old.share_id, Status::Unchanged, Action::MeetingUnchanged),
+                Change::Nothing(old) => {
+                    // An entry of before version 3 of the database may not have it: the file says it again.
+                    let sql = "UPDATE shared_meeting SET lasted_until = ?2 WHERE id = ?1 AND lasted_until IS NOT ?2";
+                    self.tx.db.execute(sql, params![old.id, facts.lasted_until])?;
+                    (old.id, old.share_id, Status::Unchanged, Action::MeetingUnchanged)
+                }
             };
             self.tx.record(&Record { entry: Some(id), share_id: Some(share_id), ..self.record(action) })?;
             Ok(Shared { id, share_id, status, file, same_as: Vec::new() })

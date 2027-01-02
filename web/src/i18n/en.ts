@@ -400,8 +400,8 @@ export default {
   '{by} a déplacé une réunion d’un autre projet vers celui-ci.': '{by} moved a meeting from another project to this one.',
   '{by} a déplacé d’un autre projet vers celui-ci une réunion partagée par {person}.': '{by} moved from another project to this one a meeting shared by {person}.',
   'Le serveur a lié deux réunions qui ont eu lieu en même temps, après une action de {by}.': 'The server linked two meetings that took place at the same time, after something {by} did.',
-  'Le serveur a défait le lien entre deux réunions : leurs heures ne se recouvrent plus assez, après une action de {by}.':
-    'The server undid the link between two meetings: their times no longer overlap enough, after something {by} did.',
+  'Le serveur a défait le lien entre deux réunions, après une action de {by} : leurs heures ne se recouvrent plus assez, ou l’une des deux en avait plus de 100.':
+    'The server undid the link between two meetings, after something {by} did: their times no longer overlap enough, or one of the two had more than 100 links.',
   '{by} a dit que deux réunions sont la même.': '{by} said that two meetings are the same one.',
   '{by} a dit que deux réunions ne sont pas la même.': '{by} said that two meetings are not the same one.',
   '{by} a envoyé le modèle du projet, avec son contexte.': '{by} sent the template of the project, with its context.',

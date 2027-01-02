@@ -447,17 +447,20 @@ next start removes; a refusal removes them before it is answered.
 **Looking for the same meeting** (#47) reads the times of the whole project at each share. Measured on the same
 machine (`measure.rs`), in a project that is full, 2,000 meetings:
 
-| | When no two took place at once | When all took place at once, 99,000 links |
-|---|---|---|
-| A meeting updated | 13 ms, 22 ms at the longest | 15 ms, 30 ms at the longest |
-| The whole project, new, in the transaction that writes | 0.25 s | 3.1 s |
-| The same, each updated | 0.34 s | 1.5 s |
-| The same, nothing changed | 0.06 s | 0.7 s |
-| The links a sync says | 2 ms | 0.13 s |
-| What the page of a meeting asks | 1.4 ms | 1.7 ms |
+| | When no two took place at once | When all took place at once, 99,000 links | In groups of 100 that the update mixes, 99,000 links before and after |
+|---|---|---|---|
+| A meeting updated | 13 ms, 22 ms at the longest | 15 ms, 30 ms at the longest | 17 ms, 25 ms at the longest |
+| The whole project, new, in the transaction that writes | 0.25 s | 3.1 s | 3.4 s |
+| The same, each updated | 0.34 s | 1.5 s | **6.4 s** |
+| The same, nothing changed | 0.06 s | 0.7 s | 0.9 s |
+| The links a sync says | 2 ms | 0.13 s | 0.10 s |
+| What the page of a meeting asks | 1.4 ms | 1.7 ms | 1.3 ms |
 
-The second column is no real project: it is the most that a file made for it costs, nearly all of it the 99,000 events.
-The others wait meanwhile, and whoever sent it is in the log. On a machine busy with other things it took up to 12 s.
+The last two columns are no real project: they are what a file made for it costs, nearly all of it the events, one for
+each link made and one for each that falls. The update of the last column writes 190,000 of them, 95,000 of each, and no
+file writes more than 200,000: 2,000 meetings have 100,000 links at most before it, and as many after. The others wait
+meanwhile, and whoever sent it is in the log. A machine busy with other things took up to 12 s for the 99,000 events of a
+new project: the update was not measured on one, and has twice as many.
 
 **Deleting a project** of 2,000 meetings with files of 50 kB, on the same machine, holds the connection
 for **0.3 s**, once: 5 ms up to the commit, the rest removing the files. They go before the connection
@@ -1267,14 +1270,18 @@ its content is compressed or spelled. Test: `what_hides_in_a_file_is_not_kept_an
 - **A meeting that lasted no whole second** is neither linked nor suggested. That of a file without an end is over with
   its last sentence, as in the app, so one sent without its transcript has no length.
 - **What was on the server before the update** is not linked by it: two that overlap are suggested, and compared at the
-  next share of one of them.
+  next share of one of them, the same file again included.
 
 **Built** (#47). The server compares on a share, an update, a whole project and a move, in the transaction that writes.
 Links go by pairs: A with B and B with C say nothing of A and C, so a wrong link stays alone. `same_meeting` holds one row
 for two entries: a link of the server, one somebody made, or one somebody undid. A suggestion is no row: it is found
 when the page asks. The page of each meeting under « Mon compte », « Ce que vous avez partagé », shows the links, the
 suggestions and what was undone, with who shared each and when it took place, never a title, and the buttons: this is not
-in the contract with the app. Who did not share a meeting gets there the answer of one that does not exist, and two that
+in the contract with the app. A copy of a file is never refused for the links of its meeting: where it makes more than
+100, the server lets go of links it had made, the shortest overlap first, and the log says so. Otherwise a list cut at 100
+would leave out a meeting that names this one. It lets go of none that somebody made: with more than 100 of those and
+of copies, `same_as` is cut in the order of the ids, and the page still shows every link that can be undone. A backup and
+an export take the links of a meeting with the version they copy. Who did not share a meeting gets there the answer of one that does not exist, and two that
 did not take place at the same time answer as if the other did not exist either. The code is in `same_meeting.rs`, and
 the tests are in the file of that name:
 
@@ -1282,12 +1289,12 @@ the tests are in the file of that name:
 |---|---|
 | Half of the shorter one, in whole seconds | `half_of_the_shorter_one_is_enough_and_less_is_not`, `the_overlap_is_in_whole_seconds_as_in_the_app`, `two_recordings_that_overlap_by_half_of_the_shorter_one_are_linked`, `recordings_that_overlap_are_said_to_be_the_same_meeting` |
 | Suggested below half, to who shared them only | `below_half_they_are_only_suggested_to_who_shared_them`, `a_suggestion_is_answered_by_one_of_those_who_shared_them`, `who_shared_one_of_two_meetings_says_whether_they_are_the_same` |
-| Undone for good, unless by hand | `what_one_of_them_undoes_the_server_does_not_link_again` |
+| Undone, and made again by hand only | `what_one_of_them_undoes_the_server_does_not_link_again` |
 | Nobody else decides, nor learns of a meeting they cannot read | `nobody_else_says_what_two_meetings_are`, `nobody_else_sees_or_says_what_two_meetings_are`, `an_entry_of_another_project_is_never_linked_nor_said`, `the_log_says_links_to_who_reads_the_project_only` |
 | An update, a withdrawal, a move | `an_update_that_changes_the_time_changes_the_links_the_server_made`, `a_withdrawn_entry_leaves_no_link_and_nothing_is_remembered_of_it`, `a_moved_entry_leaves_its_links_and_finds_those_of_where_it_goes` |
 | A project archived or deleted, somebody gone | `an_archived_project_undoes_links_and_takes_none`, `a_deleted_project_leaves_no_link`, `who_left_keeps_their_links_until_their_meetings_go` |
-| 100 at most, and no length | `an_entry_has_a_hundred_links_at_most_and_the_longest_overlaps_come_first`, `a_meeting_that_lasted_no_time_is_neither_linked_nor_suggested` |
-| A backup, and what an earlier version held | `a_backup_brings_back_the_links_and_what_was_undone`, `what_an_earlier_version_held_is_suggested_then_linked_at_the_next_share` |
+| 100 at most, and no length | `an_entry_has_a_hundred_links_at_most_and_the_longest_overlaps_come_first`, `a_copy_of_a_meeting_that_has_a_hundred_links_takes_the_place_of_the_shortest_overlap`, `links_made_by_hand_are_all_on_the_page_of_a_meeting_that_has_a_copy_too`, `a_meeting_that_lasted_no_time_is_neither_linked_nor_suggested` |
+| A backup and an export, and what an earlier version held | `a_backup_brings_back_the_links_and_what_was_undone`, `the_links_of_a_meeting_updated_meanwhile_are_those_of_the_version_copied`, `a_meeting_updated_meanwhile_names_those_it_is_now_linked_to`, `what_an_earlier_version_held_is_suggested_then_linked_at_the_next_share`, `the_same_file_again_after_the_update_says_how_long_the_meeting_lasted` |
 
 ## 8. Team settings
 
@@ -1332,8 +1339,8 @@ titles (G3) is applied to every file that is received (section 7).
   (`role_end_changed`, `role_ended`: the end is a field of the event);
   policy and team settings changed;
   link between two meetings made by the server or by a person (`meeting_linked`, `meeting_linked_by_hand`), no longer
-  holding after an update (`meeting_link_ended`) or undone by a person (`meeting_unlinked`): each names both meetings, to
-  who reads the project; administrator actions.
+  holding after an update or given up for a copy (`meeting_link_ended`), or undone by a person (`meeting_unlinked`):
+  each names both meetings, to who reads the project; administrator actions.
 - A project renamed is an event too. A browser's sign-in and sign-out name the session, not a device.
 - A rule the operator changed in the configuration is an event when the server next starts
   (`policy_changed`): transcripts allowed, the shortest time between syncs, who creates projects,
@@ -2060,7 +2067,7 @@ has reviewed the server. That changes the day somebody does: `SECURITY.md` then 
 | An administrator | Destroys a project that is not theirs | Only one with no owner whose account is open. Residual: they can close the owners' accounts or take their role away first, and then delete; the log holds each step, as an administrator | `an_administrator_deletes_only_a_project_with_no_owner_whose_account_is_open`, `an_owner_named_meanwhile_stops_the_administrator`, `an_administrator_who_takes_the_owners_away_first_is_logged_at_each_step` |
 | An administrator | Opens again the account of somebody who left | The account gives nothing by itself: the person must pass the company's provider again. Roles removed meanwhile stay removed; the event names the administrator | `an_administrator_opens_a_closed_account_again`, `a_reopened_account_gets_no_device_back`, `a_reopened_administrator_is_one_again_only_if_the_directory_says_so` |
 | A contributor holding a copy of someone else's file | Shares it before them, to claim the meeting or to block them (#85) | Each person has their own entry of a share id: nobody is blocked, and the copy is « shared by » the one who sent it. Residual: a changed copy can be shared, under the name of who changed it | `nobody_replaces_or_blocks_the_entry_of_another_and_only_an_owner_removes_it`, `a_meeting_shared_first_by_somebody_else_is_still_its_authors` |
-| A contributor, or a forged client | Gives a meeting false times, to have it linked to others or to learn of some | A link changes no file and merges nothing; any of those who shared undoes it, for good. Only meetings of the same project are compared, for who reads it already. 100 links at most for a meeting. Residual: a file made for it writes up to 100,000 events and makes the others wait for seconds (section 4); false links stay until somebody undoes them | `what_one_of_them_undoes_the_server_does_not_link_again`, `an_entry_of_another_project_is_never_linked_nor_said`, `nobody_else_sees_or_says_what_two_meetings_are`, `an_entry_has_a_hundred_links_at_most_and_the_longest_overlaps_come_first` |
+| A contributor, or a forged client | Gives a meeting false times, to have it linked to others or to learn of some | A link changes no file and merges nothing; any of those who shared undoes it. The server never makes it again, one of them may by hand. Only meetings of the same project are compared, for who reads it already. 100 links at most for a meeting. Residual: a file made for it writes up to 200,000 events and makes the others wait for seconds (section 4); false links stay until somebody undoes them | `what_one_of_them_undoes_the_server_does_not_link_again`, `an_entry_of_another_project_is_never_linked_nor_said`, `nobody_else_sees_or_says_what_two_meetings_are`, `an_entry_has_a_hundred_links_at_most_and_the_longest_overlaps_come_first` |
 | A reader | Shares a fetched copy into another project | The app does not send fetched copies, nor what was merged from them. Residual: a forged client, or an export opened elsewhere; the entry and the audit log name who shared it | The app repository |
 | A reader | Has their own AI agent, a cloud service included, read what colleagues shared | Allowed (#104), and said to whoever shares. Residual: what is shared leaves the company through the agents its members chose, until a setting forbids it | The app repository |
 | A contributor | Fakes the name of who shared | `shared_by` comes from the authenticated person, never from the file's free-text `sender` | `a_meeting_is_shared_updated_and_read_back`, `the_manifest_lists_what_one_subscribed_to_and_has_the_same_bytes_when_nothing_changed` |

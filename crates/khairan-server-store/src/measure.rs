@@ -305,17 +305,26 @@ fn how_long_the_others_wait_while_a_whole_project_is_shared() {
 }
 
 /// What looking for the same meeting costs (#47) where a project is full: what a share waits for, then a whole
-/// project sent again, when no two of its meetings took place at once and when all of them did.
+/// project sent again, when no two of its meetings took place at once, when all of them did, and when they are in
+/// groups of a hundred that the update mixes: nearly every link falls, and as many are made.
 #[test]
 #[ignore = "a measure, run by hand in a release build"]
 fn how_long_it_takes_to_find_the_same_meeting_among_two_thousand() {
     const SHARES: i64 = 50;
     let world = world(1);
-    for (what, apart) in [("none at once", 3_600_000), ("all at once", 0)] {
+    /// The hour at which a meeting starts, in a version of the project.
+    type Hour = fn(usize, i64) -> usize;
+    let cases: [(&str, Hour); 3] = [
+        ("none at once", |n, _| n),
+        ("all at once", |_, _| 0),
+        // Five of each group of the first version are in each group of the next.
+        ("in groups that change", |n, version| if version == 1 { n / 100 } else { n % 100 / 5 }),
+    ];
+    for (what, hour) in cases {
         let project = world.store.transaction(Time::now(), |tx| Ok(tx.create_project(&world.owner, "Made-up")?.project())).unwrap();
         let ids: Vec<Id> = (0..MEETINGS).map(|_| Id::random().unwrap()).collect();
         let meeting = |n: usize, version: i64| {
-            let start = i64::try_from(n).unwrap() * apart;
+            let start = i64::try_from(hour(n, version)).unwrap() * 3_600_000;
             let [started_at, lasted_until] = [start, start + 3_000_000].map(|at| Some(Time::from_millis(at)));
             let (share_id, exported_at) = (ids[n], Time::from_millis(version));
             let facts = MeetingFacts { share_id, exported_at, transcript: false, started_at, ended_at: lasted_until, lasted_until };

@@ -141,17 +141,12 @@ impl Export<'_> {
     fn catch_up(&self, project: Id) -> Result<(), Error> {
         for (of, hash) in files_of(self.copy, project)? {
             let target = self.to.join(file_path(project, of));
-            match live_row(self.live, of)? {
-                None => {
-                    fs::remove_file(target)?;
-                    of.leave(self.copy)?;
-                }
-                Some(row) if row.0 != hash => {
-                    fs::remove_file(target)?;
-                    follow(self.copy, of, &row)?;
-                    self.copy_file(project, (of, row.0))?;
-                }
-                Some(_) => {}
+            if live_row(self.live, of)?.is_some_and(|(now, _)| now == hash) {
+                continue;
+            }
+            fs::remove_file(target)?;
+            if let Some(now) = follow(self.live, self.copy, of)? {
+                self.copy_file(project, (of, now))?;
             }
         }
         Ok(())
@@ -393,6 +388,38 @@ mod tests {
             // The id of the one withdrawn is nowhere in the list.
             assert_eq!(server.exported(&to, gone), None);
             assert!(server.exported(&to, kept).is_some());
+        }
+    }
+
+    /// What no longer overlaps is not said to be the same, and what now does is (#47). A meeting that moved stays
+    /// in the export where it was, and is linked to none of the project it went to.
+    #[test]
+    fn a_meeting_updated_meanwhile_names_those_it_is_now_linked_to() {
+        let (hour, none) = (Some(3_600_000), Some(0));
+        for after_the_copy in [false, true] {
+            let server = Server::new();
+            let there = server.other_project("Lynx");
+            let ids = [(); 3].map(|()| Id::random().unwrap());
+            let [leaves, comes, goes] = ids;
+            let stays = server.share_of(Id::random().unwrap(), 1, "stays", hour);
+            let [left, came, gone] =
+                [(leaves, hour), (comes, none), (goes, hour)].map(|(id, lasted)| server.share_of(id, 1, &id.to_string(), lasted));
+            let elsewhere = server.share_in(there, Id::random().unwrap(), 1, "elsewhere", hour);
+            let change = || {
+                server.share_of(leaves, 2, "has left", none);
+                server.share_of(comes, 2, "has come", hour);
+                server.move_to(gone, there);
+                server.share_in(there, goes, 2, "has gone", hour);
+            };
+            let (to, _) = if after_the_copy { server.export(|| {}, change) } else { server.export(change, || {}) };
+            let listed = fs::read_to_string(to.join("export.json")).unwrap();
+            let same_as = |entry: Id| {
+                let line = listed.lines().find(|line| line.contains(&format!("\"entry_id\":\"{entry}\""))).unwrap();
+                line.split("\"same_as\":").nth(1).unwrap().split(']').next().unwrap().to_owned() + "]"
+            };
+            let found = [stays, left, came, gone, elsewhere].map(same_as);
+            let expected = [format!("[\"{came}\"]"), "[]".into(), format!("[\"{stays}\"]"), "[]".into(), "[]".into()];
+            assert_eq!(found, expected, "after the copy: {after_the_copy}");
         }
     }
 

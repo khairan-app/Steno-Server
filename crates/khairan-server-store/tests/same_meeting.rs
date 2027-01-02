@@ -409,6 +409,70 @@ fn an_entry_has_a_hundred_links_at_most_and_the_longest_overlaps_come_first() {
     assert!(second.same_as.len() == SAME_MEETING && !second.same_as.contains(&whole.id));
 }
 
+/// Another copy of a file is never refused for the links its meeting has: the server lets go of those it made, the
+/// shortest overlap first, so that two linked meetings always name each other.
+#[test]
+fn a_copy_of_a_meeting_that_has_a_hundred_links_takes_the_place_of_the_shortest_overlap() {
+    for moved in [false, true] {
+        let o = Orbis::new();
+        let most = i64::try_from(SAME_MEETING).unwrap();
+        let mut from = 0;
+        let parts: Vec<Id> = (1..=most)
+            .map(|length| {
+                let shared = o.record(&o.bob, (from, from + length));
+                from += length;
+                shared.id
+            })
+            .collect();
+        let whole = o.record(&o.ada, (0, from));
+        assert_eq!(whole.same_as.len(), SAME_MEETING);
+        // One that a person made stays, though it is the shortest.
+        o.not_same(&o.bob, parts[0], whole.id).unwrap();
+        o.same(&o.bob, parts[0], whole.id).unwrap();
+
+        // Of no length, so that it is linked to its copy alone.
+        let file = lasting(whole.share_id, (0, 0), 1);
+        let copy = if moved {
+            let other = o.other(&[&o.bob]);
+            let copy = o.put(&o.bob, other, &file).id;
+            o.take(&o.bob, copy, o.project);
+            copy
+        } else {
+            o.put(&o.bob, o.project, &file).id
+        };
+        let mut expected: Vec<Id> = parts.iter().copied().filter(|part| *part != parts[1]).chain([copy]).collect();
+        expected.sort();
+        assert_eq!(o.same_as(&o.ada, whole.id), expected, "moved: {moved}");
+        assert_eq!(o.links(ENDED), [event(&o.bob, whole.id, parts[1])]);
+        // Each of them says it of the other.
+        for other in parts.iter().chain([&copy]) {
+            assert_eq!(o.same_as(&o.ada, *other).contains(&whole.id), expected.contains(other));
+        }
+        assert!(o.related(&o.bob, parts[1]).unwrap().contains(&(whole.id, Link::Suggested)));
+        // It is full: the one that left does not come back by itself.
+        assert!(!o.put(&o.bob, o.project, &lasting(new_id(), (0, from), 1)).same_as.contains(&whole.id));
+        assert_eq!(o.links(ENDED).len(), 1);
+    }
+}
+
+/// Made by hand, they all stay: the page still has each of them, to undo it.
+#[test]
+fn links_made_by_hand_are_all_on_the_page_of_a_meeting_that_has_a_copy_too() {
+    let o = Orbis::new();
+    let most = i64::try_from(SAME_MEETING).unwrap();
+    let whole = o.record(&o.ada, (0, most));
+    let others: Vec<Id> = (0..most).map(|minute| o.record(&o.bob, (minute, minute + 1)).id).collect();
+    for other in &others {
+        o.not_same(&o.bob, *other, whole.id).unwrap();
+        o.same(&o.bob, *other, whole.id).unwrap();
+    }
+    let copy = o.put(&o.bob, o.project, &lasting(whole.share_id, (0, 0), 1)).id;
+    assert!(o.links(ENDED).is_empty());
+    let page = o.related(&o.ada, whole.id).unwrap();
+    assert_eq!(page.len(), SAME_MEETING);
+    assert!(others.iter().all(|other| page.contains(&(*other, Link::Linked))) && !page.contains(&(copy, Link::SameFile)));
+}
+
 #[test]
 fn a_whole_project_is_linked_meeting_by_meeting() {
     let o = Orbis::new();

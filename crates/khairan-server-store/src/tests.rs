@@ -185,6 +185,53 @@ fn what_an_earlier_version_held_is_suggested_then_linked_at_the_next_share() {
     }
 }
 
+/// The first share of the same file after the update gives the length that the update could not know, and the
+/// meeting is compared with it: one by one and in a whole project.
+#[test]
+fn the_same_file_again_after_the_update_says_how_long_the_meeting_lasted() {
+    for whole in [false, true] {
+        let server = Server::new();
+        let hour = Time::from_millis(3_600_000);
+        let (first, second) = (Id::random().unwrap(), Id::random().unwrap());
+        let file = |share_id: Id, ended_at, lasted_until| {
+            let facts = MeetingFacts {
+                share_id,
+                exported_at: Time::from_millis(1),
+                transcript: true,
+                started_at: Some(Time::from_millis(0)),
+                ended_at,
+                lasted_until: Some(lasted_until),
+            };
+            CheckedMeeting::for_tests(facts, share_id.to_string().into_bytes())
+        };
+        // The first has no end, only a last sentence, which the version before did not look at.
+        let before = [file(first, None, Time::from_millis(0)), file(second, Some(hour), hour)];
+        let share = |store: &Store, who: &Actor, file: &CheckedMeeting| {
+            store.transaction(Time::now(), |tx| tx.authorize(who, server.project, Right::Contribute)?.share(file)).unwrap()
+        };
+        let [first_entry, second_entry] = before.map(|file| share(&server.store, &server.ada, &file).id);
+        let data = server.root.0.join("data");
+        drop(server.store);
+        as_version_2(&data.join("server.db"));
+
+        let store = Store::open(&data).unwrap();
+        let ada = sign_in(&store);
+        let same = file(first, None, hour);
+        let again = if whole {
+            let file = CheckedProject::for_tests(b"template".to_vec(), vec![same]);
+            store.share_project(Time::now, &ada, server.project, &file).unwrap().meetings.remove(0)
+        } else {
+            share(&store, &ada, &same)
+        };
+        assert_eq!(
+            (again.id, again.status, again.same_as),
+            (first_entry, Status::Unchanged, vec![second_entry]),
+            "a whole project: {whole}"
+        );
+        assert!(matches!(store.verify_audit().unwrap(), Verification::Intact { .. }));
+    }
+}
+
 /// A next version of the schema, made up: the tests give it, the binary does not hold it.
 const NEXT: &str = "ALTER TABLE project ADD COLUMN made_up TEXT;";
 
