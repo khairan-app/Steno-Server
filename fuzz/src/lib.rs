@@ -88,6 +88,11 @@ pub fn file(data: &[u8]) -> bool {
     sent(data)
 }
 
+/// What [`archive()`] makes once, which takes seconds: not while a file is timed, since the time is the server's.
+pub fn before_archive() {
+    made::prepare();
+}
+
 /// The bytes say how the archive is put together.
 pub fn archive(data: &[u8]) -> bool {
     sent(&made::archive(data))

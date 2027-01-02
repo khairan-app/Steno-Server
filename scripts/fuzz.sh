@@ -56,7 +56,7 @@ KHAIRAN_SEEDS=$PWD/corpus cargo test --locked --quiet
 cargo fuzz build $build
 
 # More than 20 s for one file, 300 MB asked for at once or 2 GB in all stop a target as a panic does. What is decompressed
-# of a file, 128 MB at most, asks for 256 MB at once as it grows; the entry made to go past it holds 600 MB.
+# of a file, 128 MB at most, asks for 256 MB at once as it grows; the entry made to go past it holds 300 MB.
 pids=
 for target in $targets; do
     # shellcheck disable=SC2086

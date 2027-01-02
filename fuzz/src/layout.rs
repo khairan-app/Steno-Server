@@ -24,17 +24,18 @@ pub(crate) struct Entry {
 impl Entry {
     /// As the app writes it.
     pub(crate) fn of(name: &[u8], content: &[u8]) -> Self {
-        Self::written(name, std::iter::once(content))
+        Self::written(name, std::iter::once(content), None)
     }
 
-    /// An entry that decompresses to this many megabytes, made a megabyte at a time.
+    /// An entry that decompresses to this many megabytes, made a megabyte at a time and as fast as can be.
     pub(crate) fn spaces(megabytes: usize) -> Self {
-        Self::written(b"", std::iter::repeat_n(&[b' '; 1024 * 1024][..], megabytes))
+        Self::written(b"", std::iter::repeat_n(&[b' '; 1024 * 1024][..], megabytes), Some(1))
     }
 
-    fn written<'a>(name: &[u8], contents: impl Iterator<Item = &'a [u8]>) -> Self {
+    fn written<'a>(name: &[u8], contents: impl Iterator<Item = &'a [u8]>, level: Option<i64>) -> Self {
         let mut zip = ZipWriter::new(Cursor::new(vec![]));
-        zip.start_file("x", SimpleFileOptions::default().compression_method(CompressionMethod::Deflated)).expect("an entry");
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated).compression_level(level);
+        zip.start_file("x", options).expect("an entry");
         for content in contents {
             zip.write_all(content).expect("its content");
         }

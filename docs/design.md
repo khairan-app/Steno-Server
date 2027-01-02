@@ -1255,7 +1255,7 @@ excluded titles or without.
 | Target | What the fuzzer makes | What it reaches |
 |---|---|---|
 | `file` | The bytes of the file, from files that the tests make | The opening of the archive, and what comes before |
-| `archive` | The way an archive is put together around a content that is right: bytes hidden in each place, names, headers, entries given twice, taken out or not compressed, false sizes, an entry of 600 MB | G1, and the bound on what is decompressed |
+| `archive` | The way an archive is put together around a content that is right: bytes hidden in each place, names, headers, entries given twice, taken out or not compressed, false sizes, an entry of 300 MB | G1, and the bound on what is decompressed |
 | `text` | The text of each entry, in an archive that is right | The reading of the manifest, of the template and of the meetings |
 | `content` | A valid content, and what is wrong with it, or nothing | G3, G4, the clock and the request: the answer is known, and must be that one |
 

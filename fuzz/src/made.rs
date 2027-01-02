@@ -47,7 +47,11 @@ const SOUND: &[u8] = b"OggS\0\x02 invented sound";
 
 /// Far more than is decompressed of a whole file, in few bytes: read whole, it would ask for more memory at once than
 /// `scripts/fuzz.sh` lets a target take.
-static BOMB: LazyLock<Entry> = LazyLock::new(|| Entry::spaces(600));
+static BOMB: LazyLock<Entry> = LazyLock::new(|| Entry::spaces(300));
+
+pub(crate) fn prepare() {
+    LazyLock::force(&BOMB);
+}
 
 pub(crate) fn archive(data: &[u8]) -> Vec<u8> {
     put_together(&mut Unstructured::new(data)).unwrap_or_default()
