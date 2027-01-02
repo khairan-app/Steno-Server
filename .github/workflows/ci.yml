@@ -46,6 +46,7 @@ jobs:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo fmt --all --check
+      - run: cargo fmt --manifest-path fuzz/Cargo.toml --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo doc --locked --workspace --no-deps --document-private-items
         env:
@@ -199,13 +200,14 @@ jobs:
         env:
           KHAIRAN_TEST_REGISTRY: localhost:5000
 
-  # Whether this change can make those scripts fail on a Mac alone.
+  # Whether this change can make those scripts fail on a Mac alone, and whether it is about what reads an upload.
   changes:
     name: Changed paths
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       mac: ${{ steps.diff.outputs.mac }}
+      fuzz: ${{ steps.diff.outputs.fuzz }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -216,11 +218,18 @@ jobs:
           BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before }}
         run: |
           mac=true
-          # Started by hand, or nothing to compare with: the Mac runs.
+          fuzz=true
+          # Started by hand, or nothing to compare with: both run.
           if [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] && files=$(git diff --name-only "$BASE" HEAD); then
             grep -qE '^(scripts/|\.github/workflows/|docs/khairan-server\.example\.toml$)' <<< "$files" || mac=false
+            # What reads an upload, what the targets are built on, and the versions of both.
+            server='khairan-server/(Cargo\.toml|src/(config|excluded_titles|from_app|http|khairan_file|team_settings)\.rs|tests/common/files\.rs)'
+            store='khairan-server-store/(Cargo\.toml|src/(limits|meetings|policy|projects|value)\.rs)'
+            others='fuzz/.*|scripts/fuzz\.sh|Cargo\.(toml|lock)|deny\.toml|\.github/workflows/(ci|fuzz)\.yml'
+            grep -qE "^(crates/($server|$store)|$others)$" <<< "$files" || fuzz=false
           fi
           echo "mac=$mac" >> "$GITHUB_OUTPUT"
+          echo "fuzz=$fuzz" >> "$GITHUB_OUTPUT"
 
   # The same with macOS's own shell (bash 3.2) and tools, where a release is signed. Macs are rare:
   # one is asked for only when it can say something the Linux job does not.
@@ -236,13 +245,39 @@ jobs:
       - run: sh scripts/tests/workflow.sh
       - run: sh scripts/tests/release.sh
 
+  # What the server reads of an upload, with files made to break it (docs/design.md, section 7). fuzz.yml runs the same for
+  # longer, every week. The repository is public: the log does not show what is found.
+  fuzz:
+    name: Fuzz targets (short)
+    needs: changes
+    if: needs.changes.outputs.fuzz == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The nightly compiler of fuzz/rust-toolchain.toml, by its date.
+      - run: rustup toolchain install
+        working-directory: fuzz
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: fuzz
+      - run: cargo install --locked cargo-fuzz --version 0.13.2 # the version of scripts/fuzz.sh
+        working-directory: fuzz
+      - run: sh scripts/fuzz.sh --quiet 60
+      - run: cargo clippy --locked --all-targets -- -D warnings
+        working-directory: fuzz
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          command: check
+          manifest-path: fuzz/Cargo.toml
+
   # The one check that `main` requires: any job that failed, or was cancelled, fails it. `always()`
   # makes it report even then: a skipped required check would count as passed. List every new job
-  # in `needs`. Only the Mac may be skipped, and only when `changes` said that it was not needed.
+  # in `needs`. Only the Mac and the fuzz targets may be skipped, and only when `changes` said that they were not needed.
   ci-ok:
     name: CI
     if: always()
-    needs: [test, lint, web, web-engines, static, release-scripts, changes, release-scripts-mac]
+    needs: [test, lint, web, web-engines, static, release-scripts, changes, release-scripts-mac, fuzz]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -251,5 +286,6 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
         run: |
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
-          jq -e '.changes.outputs.mac as $mac | length > 0 and all(to_entries[]; .value.result == "success"
-            or (.key == "release-scripts-mac" and .value.result == "skipped" and $mac == "false"))' <<< "$NEEDS" >/dev/null
+          jq -e '.changes.outputs as $needed | length > 0 and all(to_entries[]; .value.result == "success"
+            or (.key == "release-scripts-mac" and .value.result == "skipped" and $needed.mac == "false")
+            or (.key == "fuzz" and .value.result == "skipped" and $needed.fuzz == "false"))' <<< "$NEEDS" >/dev/null

@@ -111,7 +111,8 @@ whole projects are shared, updated and moved through the API, which the app cann
 ### Abuse
 
 Sizes and times are bounded before anything is read, and what a person or a device may ask is counted
-(`docs/design.md`, section 12). Only the sign-in counts client addresses, so that a company behind
+(`docs/design.md`, section 12). What reads a shared file is fuzzed: shortly when it changes, for longer every week
+(section 7 there). Only the sign-in counts client addresses, so that a company behind
 one is not stopped. The server does not bound the connections of one machine: a proxy or a firewall
 does, if that matters.
 

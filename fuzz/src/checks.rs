@@ -1,0 +1,234 @@
+//! What must be true of every file the server takes, whatever it was sent.
+
+use std::collections::BTreeSet;
+use std::fs::File;
+use std::io::{Cursor, Read as _, Seek as _, Write as _};
+use std::sync::{LazyLock, Mutex};
+use std::time::Duration;
+
+use khairan_format::{KIND_MEETING, KIND_PROJECT, SharedFile, SharedMeeting};
+use khairan_server::khairan_file::{self, Asked};
+use khairan_server_store::{CheckedMeeting, CheckedProject, Id, Time};
+use serde_json::Value;
+use zip::ZipArchive;
+
+use crate::{Company, EXCLUDED, layout, now};
+
+/// The fields of the format, all depths together: a file that is kept holds no other. One the format gains is added
+/// here once somebody has said whether it comes from the transcript (`holds_transcript`, in `khairan_file.rs`).
+const MANIFEST: &str = "format version kind exported_at app_version sender transcript meetings";
+const PROJECT: &str = "share_id template name context language correlation confidential retention_days agent search summary \
+    quick model effort";
+const MEETING: &str = "share_id title started_at ended_at call_app summary markdown provider model refs kind ref url verified \
+    note decisions text actions owner due status check evidence checked_at speakers label display_name \
+    participants name segments ts t0 t1 speaker notes at_s chapters segment tags";
+/// Those of a meeting that come from its transcript (guarantee G4).
+const TRANSCRIPT: [&str; 4] = ["segments", "notes", "chapters", "speakers"];
+
+/// A file that [`khairan_file::read`] gave back: nothing in it but the entries its manifest lists (G1), and nothing the
+/// company keeps out (G3, G4).
+pub(crate) fn read(bytes: &[u8], file: &SharedFile, company: &Company) {
+    only_what_is_listed(bytes, &file.manifest.meetings, file.project.is_some());
+    assert_eq!(file.project.is_some(), file.manifest.kind == KIND_PROJECT);
+    assert!(!file.project.as_ref().is_some_and(|project| project.template.confidential), "G3: a confidential template is read");
+    for meeting in &file.meetings {
+        let meeting = serde_json::to_value(meeting).expect("a meeting");
+        enters(&meeting, file.manifest.transcript, company);
+    }
+    assert!(company.transcripts || !file.manifest.transcript, "G4: a transcript is read where they are forbidden");
+}
+
+/// A meeting the store would keep.
+pub(crate) fn meeting(meeting: &CheckedMeeting, company: &Company, asked: &Asked) {
+    let bytes = meeting.file_for_tests();
+    kept(bytes, KIND_MEETING, &[asked.share_id], company, asked.most_bytes);
+    title_enters(bytes, company);
+    // The same content gives the same file, which is what « unchanged » rests on.
+    let again = khairan_file::check_meeting(bytes.to_vec(), &company.rules, asked).expect("a file that is kept is not taken again");
+    let read = |bytes: &[u8]| khairan_file::read(bytes, &company.rules).expect("a file that is kept is not read").meetings;
+    let same = again.file_for_tests() == bytes || same(&read(bytes)[0], &read(again.file_for_tests())[0]);
+    assert!(same, "a file that is kept changes when it is sent again");
+}
+
+/// A project the store would keep: a template without a meeting, and each meeting as if it had been sent alone.
+pub(crate) fn project(project: &CheckedProject, company: &Company, most_bytes: usize) {
+    let (template, meetings) = project.files_for_tests();
+    kept(template, KIND_PROJECT, &[], company, most_bytes);
+    let again = khairan_file::check_project(template.to_vec(), &company.rules, now(), most_bytes).expect("a template is not taken again");
+    assert!(again.files_for_tests().0 == template, "a template that is kept changes when it is sent again");
+    let mut ids = BTreeSet::new();
+    for alone in meetings {
+        let share_id = khairan_file::read(alone.file_for_tests(), &company.rules).expect("a file that is kept is not read").meetings[0]
+            .share_id
+            .clone();
+        let asked = Asked { share_id: Id::parse(&share_id).expect("an id"), now: now(), most_bytes };
+        meeting(alone, company, &asked);
+        assert!(ids.insert(share_id), "a meeting is kept twice");
+    }
+}
+
+/// What is kept of each meeting is what was read of it.
+pub(crate) fn same_meetings(read: &SharedFile, kept: &[&CheckedMeeting], company: &Company) {
+    assert_eq!(read.meetings.len(), kept.len(), "a meeting is lost");
+    for (read, kept) in read.meetings.iter().zip(kept) {
+        let file = khairan_file::read(kept.file_for_tests(), &company.rules).expect("a file that is kept is not read");
+        assert!(same(read, &file.meetings[0]), "what is kept of a meeting is not what was read");
+    }
+}
+
+pub(crate) fn same_template(read: &SharedFile, kept: &[u8], company: &Company) {
+    let file = khairan_file::read(kept, &company.rules).expect("a template that is kept is not read");
+    assert!(file.project == read.project, "what is kept of a template is not what was read");
+}
+
+/// The meeting `before`, read once more, is `after`. Two things of a forged file still move then, neither of which the app
+/// writes, and nothing else may:
+///
+/// - a tag that kept a `#` too many: the app's reader takes off those at the start and then the spaces, once, so
+///   `# #x` gives `#x`, which gives `x`;
+/// - the last digit of a number written with more digits than a time has, or a size no time has: `serde_json` reads it
+///   within two of the nearest values (five million of each size tried) without its feature `float_roundtrip`.
+fn same(before: &SharedMeeting, after: &SharedMeeting) -> bool {
+    let apart = |meeting: &SharedMeeting| {
+        let (mut meeting, mut numbers) = (meeting.clone(), vec![]);
+        for sentence in &mut meeting.segments {
+            numbers.extend([sentence.t0.take(), sentence.t1.take()]);
+        }
+        numbers.extend(meeting.notes.iter_mut().map(|note| note.at_s.take()));
+        (std::mem::take(&mut meeting.tags), numbers, meeting)
+    };
+    let ((tags, numbers, before), (tags_after, numbers_after, after)) = (apart(before), apart(after));
+    let close = |(before, after): (&Option<f64>, &Option<f64>)| match (before, after) {
+        (Some(before), Some(after)) => before.to_bits().abs_diff(after.to_bits()) <= 2,
+        (before, after) => before == after,
+    };
+    before == after
+        && (tags == tags_after || read_once_more(&tags) == tags_after)
+        && numbers.len() == numbers_after.len()
+        && numbers.iter().zip(&numbers_after).all(close)
+}
+
+/// Tags that were read already: those that start with a `#` still lose it, and go when nothing is left or when another
+/// comes before that is the same but for the case.
+fn read_once_more(tags: &[String]) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    let tags = tags.iter().map(|tag| if tag.starts_with('#') { tag.trim_start_matches('#').trim() } else { tag });
+    tags.filter(|tag| !tag.is_empty() && seen.insert(tag.to_lowercase())).map(str::to_owned).collect()
+}
+
+fn only_what_is_listed(bytes: &[u8], meetings: &[String], project: bool) {
+    let names = layout::names(bytes).unwrap_or_else(|why| panic!("G1: {why}"));
+    let found: BTreeSet<_> = names.iter().map(|name| String::from_utf8_lossy(name).into_owned()).collect();
+    assert_eq!(found.len(), names.len(), "G1: an entry given twice");
+    let mut expected: BTreeSet<_> = meetings.iter().map(|id| format!("meetings/{id}.json")).collect();
+    expected.insert("manifest.json".into());
+    expected.extend(project.then(|| "project.json".into()));
+    assert!(found == expected, "G1: an entry that the manifest does not list");
+}
+
+/// The bytes of a file that is kept: read as JSON, so that what the reader passes over is seen.
+fn kept(bytes: &[u8], kind: &str, meetings: &[Id], company: &Company, most_bytes: usize) {
+    assert!(bytes.len() <= most_bytes, "a file is kept that is over the limit");
+    let meetings: Vec<_> = meetings.iter().map(ToString::to_string).collect();
+    only_what_is_listed(bytes, &meetings, kind == KIND_PROJECT);
+
+    let manifest = entry(bytes, "manifest.json", MANIFEST);
+    assert_eq!(manifest["kind"], kind);
+    assert_eq!(manifest["meetings"], serde_json::json!(meetings));
+    let exported_at = manifest["exported_at"].as_str().and_then(Time::from_rfc3339).expect("a date");
+    assert!(exported_at <= now().plus(Duration::from_secs(300)), "a file is kept that is dated ahead");
+    let ticked = manifest["transcript"] == true;
+    assert!(company.transcripts || !ticked, "G4: a transcript is kept where they are forbidden");
+    if kind == KIND_PROJECT {
+        let project = entry(bytes, "project.json", PROJECT);
+        assert_eq!(project["template"]["confidential"], false, "G3: a confidential template is kept");
+    }
+    for id in &meetings {
+        let meeting = entry(bytes, &format!("meetings/{id}.json"), MEETING);
+        assert_eq!(meeting["share_id"], **id);
+        enters(&meeting, ticked, company);
+    }
+}
+
+/// G3 and G4, for one meeting.
+fn enters(meeting: &Value, ticked: bool, company: &Company) {
+    let title = meeting["title"].as_str().expect("a title").to_lowercase();
+    let excluded = company.excludes && EXCLUDED.iter().any(|word| title.contains(&word.to_lowercase()));
+    assert!(!excluded, "G3: a meeting of an excluded title");
+    let held = TRANSCRIPT.iter().any(|field| meeting[field].as_array().is_some_and(|list| !list.is_empty()));
+    assert!(!held || (ticked && company.transcripts), "G4: a transcript that is not ticked, or is forbidden");
+}
+
+/// The entry, which has no field but those.
+fn entry(bytes: &[u8], name: &str, fields: &str) -> Value {
+    #[expect(clippy::disallowed_methods, reason = "looks at what the server wrote")]
+    let mut zip = ZipArchive::new(Cursor::new(bytes)).expect("an archive");
+    let mut text = String::new();
+    zip.by_name(name).expect("the entry").read_to_string(&mut text).expect("a text");
+    let value: Value = serde_json::from_str(&text).expect("JSON");
+    let mut left = vec![&value];
+    while let Some(value) = left.pop() {
+        if let Value::Object(object) = value {
+            assert!(object.keys().all(|key| fields.split(' ').any(|field| field == key)), "G1: a field that the format does not have");
+            left.extend(object.values());
+        } else if let Value::Array(list) = value {
+            left.extend(list);
+        }
+    }
+    value
+}
+
+/// One file for all: made anew each time, it would be most of what a target does.
+static ON_DISK: LazyLock<Mutex<File>> = LazyLock::new(|| {
+    let path = std::env::temp_dir().join(format!("khairan-fuzz-{}", std::process::id()));
+    let file = File::options().read(true).write(true).create_new(true).open(&path).expect("a file");
+    std::fs::remove_file(path).expect("its name is removed");
+    Mutex::new(file)
+});
+
+/// Moving a meeting looks at its title again, in the file that is kept: it finds what the upload did.
+fn title_enters(bytes: &[u8], company: &Company) {
+    let mut file = ON_DISK.lock().expect("one thread");
+    file.set_len(0).expect("an empty file");
+    file.rewind().expect("its start");
+    file.write_all(bytes).expect("a file on the disk");
+    file.rewind().expect("its start");
+    let enters = khairan_file::title_enters(file.try_clone().expect("the same file"), &company.rules);
+    assert!(enters.expect("the title is found"), "a title that was taken is refused when the meeting moves");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(tags: &[&str], t0: f64) -> SharedMeeting {
+        let sentence = serde_json::json!({ "ts": "2026-02-01T10:00:00Z", "t0": t0, "speaker": "Ada Example", "text": "A kite." });
+        let id = "00000000-0000-4000-8000-000000000001";
+        let meeting = serde_json::json!({
+            "share_id": id, "title": "Kite", "started_at": "2026-02-01T10:00:00Z", "tags": tags, "segments": [sentence],
+        });
+        serde_json::from_value(meeting).expect("a meeting")
+    }
+
+    #[test]
+    fn a_tag_loses_the_hash_it_kept_and_nothing_else_moves() {
+        let before = read(&["#x", "# #y", "X", "#", "z"], 1.5);
+        for after in [&["#x", "# #y", "X", "#", "z"][..], &["x", "#y", "z"]] {
+            assert!(same(&before, &read(after, 1.5)), "{after:?}");
+        }
+        for after in [&["x", "y", "z"][..], &["x", "#y"], &["x", "z", "#y"], &["x", "#y", "Z"], &["x", "#y", "X", "z"], &[]] {
+            assert!(!same(&before, &read(after, 1.5)), "{after:?}");
+        }
+    }
+
+    #[test]
+    fn a_number_moves_by_its_last_digit_at_most() {
+        let moved = |steps: u64| f64::from_bits(1234.5_f64.to_bits() + steps);
+        let before = read(&[], moved(0));
+        assert!(same(&before, &read(&[], moved(2))) && same(&read(&[], moved(2)), &before));
+        assert!(!same(&before, &read(&[], moved(3))) && !same(&before, &read(&[], 1234.501)));
+        let mut without = before.clone();
+        without.segments[0].t0 = None;
+        assert!(!same(&before, &without));
+    }
+}

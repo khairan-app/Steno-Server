@@ -36,6 +36,10 @@ allow = [
 ]
 confidence-threshold = 0.93
 unused-allowed-license = "allow"
+# What the fuzz targets alone are built with (fuzz/): the licence of LLVM's libFuzzer, permissive too. Nothing of it is in
+# the server.
+unused-license-exception = "allow"
+exceptions = [{ crate = "libfuzzer-sys", allow = ["NCSA"] }]
 
 # The crates of this repository: `LICENSE`, never published on crates.io.
 [licenses.private]

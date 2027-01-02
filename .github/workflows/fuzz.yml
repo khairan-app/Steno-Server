@@ -1,0 +1,29 @@
+name: Fuzzing
+
+# What the server reads of an upload, for longer than on a pull request (ci.yml, job `fuzz`). A failed scheduled run
+# notifies the maintainer by e-mail. The repository is public: the log says which target stopped and nothing of what it
+# found, and no file leaves the machine. docs/design.md, section 7, says how to find it again.
+on:
+  schedule:
+    - cron: "23 4 * * 3"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    name: Fuzz targets (long)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The nightly compiler of fuzz/rust-toolchain.toml, by its date.
+      - run: rustup toolchain install
+        working-directory: fuzz
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: fuzz
+      - run: cargo install --locked cargo-fuzz --version 0.13.2 # the version of scripts/fuzz.sh
+        working-directory: fuzz
+      - run: sh scripts/fuzz.sh --quiet 2700

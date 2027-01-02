@@ -53,6 +53,13 @@ impl CheckedMeeting {
         Self::new(facts, bytes)
     }
 
+    /// The file the store would keep. Not in the server that is built for use: content leaves the store through what
+    /// writes its event, and this is for tests.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn file_for_tests(&self) -> &[u8] {
+        &self.bytes
+    }
+
     pub(crate) fn size(&self) -> u64 {
         u64::try_from(self.bytes.len()).unwrap_or(u64::MAX)
     }
