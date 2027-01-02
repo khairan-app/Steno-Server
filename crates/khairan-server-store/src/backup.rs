@@ -88,6 +88,10 @@ const BEFORE_UPDATE_KEPT: Duration = Duration::from_secs(30 * 24 * 3600);
 /// nobody's: a share writes its file just before it commits.
 const SETTLE: Duration = Duration::from_secs(1);
 
+/// How many times [`SETTLE`] is waited when the file was written lately: those of a whole project all have their
+/// name before the database names the first.
+const SETTLE_TIMES: u32 = 30;
+
 /// How long one that is still being written is left alone beside a running server: those of a whole project are
 /// all written before the first has its name.
 const WRITING: Duration = Duration::from_secs(3600);
@@ -482,12 +486,16 @@ fn plain_database(dir: &Path) -> io::Result<bool> {
     Ok(true)
 }
 
+/// Whether this file was written so lately that the share it is of may not have ended.
+fn written_lately(path: &Path) -> bool {
+    let written = fs::symlink_metadata(path).and_then(|metadata| metadata.modified());
+    // A date in the future is a clock that went back.
+    written.is_ok_and(|at| at.elapsed().map_or(true, |age| age < WRITING))
+}
+
 /// Whether the server may still be writing this file beside, before it gives it its name.
 fn being_written(path: &Path) -> bool {
-    let unfinished = path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with(UNFINISHED));
-    let written = || fs::symlink_metadata(path).and_then(|metadata| metadata.modified()).ok();
-    // A date in the future is a clock that went back.
-    unfinished && written().is_some_and(|at| at.elapsed().map_or(true, |age| age < WRITING))
+    path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with(UNFINISHED)) && written_lately(path)
 }
 
 /// What is damaged in a data directory or a backup, which have the same layout. `running` is for a
@@ -529,12 +537,18 @@ fn inspect(dir: &Path, running: Option<Duration>) -> Result<Vec<Damage>, Error> 
     };
     let listed = fs::read_dir(&files)?.map(|e| e.map(|e| e.path())).collect::<Result<Vec<_>, _>>()?;
     let mut nobody = unused(listed)?;
-    if let Some(settle) = running
-        && !nobody.is_empty()
-    {
-        std::thread::sleep(settle);
-        nobody = unused(nobody)?;
-        nobody.retain(|path| path.exists() && !being_written(path));
+    if let Some(settle) = running {
+        for _ in 0..SETTLE_TIMES {
+            if nobody.is_empty() {
+                break;
+            }
+            std::thread::sleep(settle);
+            nobody = unused(nobody)?;
+            nobody.retain(|path| path.exists() && !being_written(path));
+            if !nobody.iter().any(|path| written_lately(path)) {
+                break;
+            }
+        }
     }
     nobody.sort();
     damage.extend(nobody.iter().map(|p| Damage::UnusedFile { hash: p.file_name().and_then(|n| n.to_str()).and_then(FileHash::parse) }));
@@ -730,6 +744,35 @@ pub(crate) mod tests {
         let old = SystemTime::now() - WRITING - Duration::from_secs(1);
         File::options().write(true).open(&unfinished).unwrap().set_modified(old).unwrap();
         assert_eq!(inspect(&server.root.join("data"), Some(Duration::ZERO)).unwrap(), [Damage::UnusedFile { hash: None }]);
+    }
+
+    /// The files of a project all have their name before the database names the first, and that can take longer
+    /// than one wait.
+    #[test]
+    fn a_file_the_database_is_about_to_name_is_no_damage_beside_a_running_server() {
+        let server = Server::new();
+        let named_later = FileHash::of(b"minutes");
+        let path = server.root.join("data").join("files").join(named_later.to_string());
+        fs::write(&path, b"minutes").unwrap();
+        let settle = Duration::from_millis(100);
+        let found = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(settle * 4);
+                server.share(Id::random().unwrap(), 1, "minutes");
+            });
+            inspect(&server.root.join("data"), Some(settle)).unwrap()
+        });
+        assert_eq!(found, []);
+
+        // One that nothing ever names is said, at once when it is old.
+        let lost = server.root.join("data").join("files").join(FileHash::of(b"lost").to_string());
+        fs::write(&lost, b"lost").unwrap();
+        let said = [Damage::UnusedFile { hash: Some(FileHash::of(b"lost")) }];
+        assert_eq!(inspect(&server.root.join("data"), Some(Duration::ZERO)).unwrap(), said);
+        File::options().write(true).open(&lost).unwrap().set_modified(SystemTime::now() - WRITING * 2).unwrap();
+        let start = std::time::Instant::now();
+        assert_eq!(inspect(&server.root.join("data"), Some(settle)).unwrap(), said);
+        assert!(start.elapsed() < settle * 10, "{:?}", start.elapsed());
     }
 
     #[test]
