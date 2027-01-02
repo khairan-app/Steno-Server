@@ -6,7 +6,7 @@ mod common;
 use std::os::unix::fs::PermissionsExt;
 
 use common::*;
-use khairan_server_store::{Error, Id, Right, Role, Status, Store};
+use khairan_server_store::{Actor, Error, Id, Right, Role, Status, Store};
 
 fn new_id() -> Id {
     Id::random().unwrap()
@@ -287,4 +287,62 @@ fn no_name_is_printed() {
         groups: &[],
     };
     assert!(!format!("{who:?}").contains("orbis"));
+}
+
+/// What the upload asks before it takes a file is what sharing answers with one.
+#[test]
+fn what_may_be_shared_is_told_before_the_file() {
+    for o in Orbis::both() {
+        let (id, other) = (new_id(), new_id());
+        let entry = o.share(&o.bob, id, 1, "made up").unwrap().id;
+        let asked = |who: &Actor, project, replace_only| {
+            o.store.transaction(at(4), |tx| tx.authorize(who, project, Right::Contribute)?.may_share(id, replace_only))
+        };
+        assert!(asked(&o.bob, o.project, true).is_ok() && asked(&o.ada, o.project, false).is_ok());
+        assert!(matches!(asked(&o.ada, o.project, true), Err(Error::NotShared)));
+        assert!(matches!(asked(&o.cleo, o.project, false), Err(Error::Forbidden)));
+        let bobs = o.store.transaction(at(4), |tx| Ok(tx.create_project(&o.bob, "Ocelot")?.project())).unwrap();
+        assert!(matches!(asked(&o.bob, bobs, false), Err(Error::Conflict)));
+
+        let replaced =
+            |who: &Actor, entry| o.store.transaction(at(4), |tx| tx.authorize_entry(who, entry, Right::Read)?.may_replace(entry));
+        assert_eq!(replaced(&o.bob, entry).unwrap(), id);
+        for who in [&o.ada, &o.cleo] {
+            assert!(matches!(replaced(who, entry), Err(Error::NotYours)));
+        }
+        assert!(matches!(replaced(&o.ada, other), Err(Error::NotFound)));
+        // Nothing of it is written.
+        assert_eq!(raw(&o.tmp.data()).query_row("SELECT count(*) FROM shared_meeting", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+
+        o.close_account(&o.bob);
+        assert_eq!(replaced(&o.ada, entry).unwrap(), id);
+        assert!(matches!(replaced(&o.cleo, entry), Err(Error::NotYours)));
+        o.store.transaction(at(7), |tx| tx.authorize(&o.ada, o.project, Right::Manage)?.archive()).unwrap();
+        assert!(matches!(asked(&o.ada, o.project, false), Err(Error::Archived)));
+        assert!(matches!(replaced(&o.ada, entry), Err(Error::Archived)));
+    }
+}
+
+#[test]
+fn a_share_names_the_other_entries_of_the_same_meeting() {
+    let o = Orbis::new();
+    let id = new_id();
+    let first = o.share(&o.bob, id, 1, "made up").unwrap();
+    o.share(&o.bob, new_id(), 1, "another meeting").unwrap();
+    let second = o.share(&o.ada, id, 1, "made up").unwrap();
+    assert_eq!((first.same_as, &second.same_as, second.share_id), (vec![], &vec![first.id], id));
+    assert_eq!(o.share(&o.bob, id, 2, "later").unwrap().same_as, [second.id]);
+    assert_eq!(o.share(&o.bob, id, 2, "later").unwrap().same_as, [second.id]);
+    // At most as many as the contract lists.
+    let project = o.project;
+    raw(&o.tmp.data())
+        .execute_batch(&format!(
+            "PRAGMA foreign_keys = OFF;
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 150)
+             INSERT INTO shared_meeting SELECT printf('10000000-0000-4000-8000-%012d', i), '{id}', printf('20000000-0000-4000-8000-%012d', i),
+                    '{project}', '{zeroes}', 0, 0, 0, 0, NULL, NULL FROM n;",
+            zeroes = "0".repeat(64),
+        ))
+        .unwrap();
+    assert_eq!(o.share(&o.ada, id, 1, "made up").unwrap().same_as.len(), khairan_server_store::SAME_MEETING);
 }

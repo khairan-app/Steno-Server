@@ -17,5 +17,13 @@ rustix = { version = "1.1.6", default-features = false, features = ["fs", "std"]
 sha2 = { version = "0.11.3", default-features = false }
 subtle = { version = "2.6.1", default-features = false }
 
+[features]
+# What tests need and the server must not have: a file that nothing checked, a disk said to be full.
+# Only `dev-dependencies` ask for it, so `cargo build` never does.
+test-hooks = []
+
+[dev-dependencies]
+khairan-server-store = { path = ".", features = ["test-hooks"] }
+
 [lints]
 workspace = true

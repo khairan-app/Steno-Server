@@ -12,6 +12,8 @@ use crate::{Actor, Error, FileHash, Id, Proof, Right, Role, Store, Time, Tx};
 const PROJECT_ENTRIES: i64 = 2_000;
 pub const MANIFEST_PROJECTS: i64 = 500;
 pub const MANIFEST_ENTRIES: i64 = 50_000;
+/// The most entries said to be of the same meeting as another (the contract).
+pub const SAME_MEETING: usize = 100;
 
 /// What the upload check read in a file it accepted.
 #[derive(Clone, Copy, Debug)]
@@ -25,18 +27,23 @@ pub struct MeetingFacts {
 
 /// A meeting file that passed the upload checks: the only thing the store takes.
 ///
-/// Not all of them are written. `khairan_file::read` of `khairan-server` refuses what a file holds
-/// beside its text, what is confidential, and a transcript not ticked or forbidden (#39, #42). What
-/// depends on the request and on the clock comes with the upload (#43), and so does the way from a file
-/// it read to this type. Until then, [`CheckedMeeting::for_tests`] is the one way to make one, **for
-/// tests only**: nothing that reads an upload may call it.
+/// The store checks nothing of a file: it takes the word of whoever makes one of these. That is
+/// `khairan_file::check_meeting` of `khairan-server` and nothing else, once the file passed every rule:
+/// `clippy.toml` refuses [`CheckedMeeting::new`] anywhere else.
 pub struct CheckedMeeting {
     facts: MeetingFacts,
     bytes: Vec<u8>,
 }
 
 impl CheckedMeeting {
-    /// For tests only: nothing is checked.
+    /// The file `bytes`, which passed every check, and what was read in it. **Nothing is checked
+    /// here**: only the function that checks a file may call this.
+    pub fn new(facts: MeetingFacts, bytes: Vec<u8>) -> Self {
+        Self { facts, bytes }
+    }
+
+    /// Nothing is checked. Not in the server that is built for use: the feature is for tests.
+    #[cfg(any(test, feature = "test-hooks"))]
     pub fn for_tests(facts: MeetingFacts, bytes: Vec<u8>) -> Self {
         Self { facts, bytes }
     }
@@ -61,12 +68,16 @@ pub enum Status {
 }
 
 /// The answer to a share.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Shared {
     /// The contract's entry.
     pub id: Id,
+    pub share_id: Id,
     pub status: Status,
     pub file: FileHash,
+    /// The other entries of the same meeting in this project, in the order of their ids: those with
+    /// the same share id, [`SAME_MEETING`] at most.
+    pub same_as: Vec<Id>,
 }
 
 /// A project as one of its members sees it.
@@ -247,20 +258,40 @@ impl Proof<'_> {
         self.put(meeting, true)
     }
 
-    fn put(&self, meeting: &CheckedMeeting, replace_only: bool) -> Result<Shared, Error> {
+    /// Whether a file of this share id would be taken, as far as that can be told without it: asked
+    /// before a file is received. Sharing asks again, in the transaction that writes.
+    pub fn may_share(&self, share_id: Id, replace_only: bool) -> Result<(), Error> {
+        self.own_entry(share_id, replace_only).map(drop)
+    }
+
+    /// The person's entry of this share id that a share replaces, `None` when it creates one.
+    fn own_entry(&self, share_id: Id, replace_only: bool) -> Result<Option<Entry>, Error> {
         self.need(Right::Contribute)?;
         self.takes_new()?;
-        let facts = meeting.facts;
-        match self.tx.find_entry("shared_by = ?1 AND share_id = ?2", [self.actor.person, facts.share_id])? {
+        match self.tx.find_entry("shared_by = ?1 AND share_id = ?2", [self.actor.person, share_id])? {
             Some(mine) if mine.project != self.project => Err(Error::Conflict),
-            Some(mine) => self.update(&mine, meeting),
+            Some(mine) => Ok(Some(mine)),
             None if replace_only => Err(Error::NotShared),
             None => {
                 let count: i64 =
                     self.tx.db.query_row("SELECT count(*) FROM shared_meeting WHERE project_id = ?1", [self.project], |r| r.get(0))?;
-                if count >= PROJECT_ENTRIES {
-                    return Err(Error::LimitReached);
-                }
+                if count >= PROJECT_ENTRIES { Err(Error::LimitReached) } else { Ok(None) }
+            }
+        }
+    }
+
+    /// The other entries of this project that have this share id.
+    fn same_meeting(&self, share_id: Id, entry: Id) -> Result<Vec<Id>, Error> {
+        let sql =
+            format!("SELECT id FROM shared_meeting WHERE project_id = ?1 AND share_id = ?2 AND id <> ?3 ORDER BY id LIMIT {SAME_MEETING}");
+        Ok(self.tx.db.prepare(&sql)?.query_map([self.project, share_id, entry], |r| r.get(0))?.collect::<Result<_, _>>()?)
+    }
+
+    fn put(&self, meeting: &CheckedMeeting, replace_only: bool) -> Result<Shared, Error> {
+        let facts = meeting.facts;
+        match self.own_entry(facts.share_id, replace_only)? {
+            Some(mine) => self.update(&mine, meeting),
+            None => {
                 self.within_limits(meeting.bytes.len().try_into().unwrap_or(u64::MAX), None, true)?;
                 let id = Id::random()?;
                 self.tx.change(|| {
@@ -285,7 +316,8 @@ impl Proof<'_> {
                     )?;
                     let record = self.record(Action::MeetingShared);
                     self.tx.record(&Record { entry: Some(id), share_id: Some(facts.share_id), ..record })?;
-                    Ok(Shared { id, status: Status::Created, file })
+                    let same_as = self.same_meeting(facts.share_id, id)?;
+                    Ok(Shared { id, share_id: facts.share_id, status: Status::Created, file, same_as })
                 })
             }
         }
@@ -326,7 +358,8 @@ impl Proof<'_> {
                 )?;
             }
             self.tx.record(&Record { entry: Some(old.id), share_id: Some(old.share_id), ..self.record(action) })?;
-            Ok(Shared { id: old.id, status, file })
+            let same_as = self.same_meeting(old.share_id, old.id)?;
+            Ok(Shared { id: old.id, share_id: old.share_id, status, file, same_as })
         })
     }
 
@@ -337,6 +370,20 @@ impl Proof<'_> {
         }
         let left: bool = self.tx.db.query_row("SELECT closed_at IS NOT NULL FROM person WHERE id = ?1", [entry.shared_by], |r| r.get(0))?;
         if left && self.role == Role::Owner { Ok(()) } else { Err(Error::NotYours) }
+    }
+
+    /// The share id a file must have to replace this entry, once it is known that the person may
+    /// replace it: asked before a file is received, with [`Right::Read`], so that who reads the
+    /// project is told why not. [`Proof::replace`] asks again, in the transaction that writes.
+    pub fn may_replace(&self, entry: Id) -> Result<Id, Error> {
+        let old = self.entry(entry)?;
+        self.may_change(&old)?;
+        // Who shared it and has since been made a reader.
+        if self.role < Role::Contributor {
+            return Err(Error::Forbidden);
+        }
+        self.takes_new()?;
+        Ok(old.share_id)
     }
 
     /// Replaces the file of an entry. It stays its sharer's: `shared_by` does not change.
