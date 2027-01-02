@@ -3,8 +3,8 @@
 For whoever installs and looks after the server of a company. Orbis and `orbis.example` are made up:
 put your own.
 
-> **There is no release, and the app cannot share a meeting yet.** The server takes one through its API, people can
-> sign in from the app, and the server can be backed up and restored. There is no guaranteed support and no guaranteed time to fix.
+> **There is no release, and the app cannot share anything yet.** The server takes a meeting or a whole project through
+> its API, people can sign in from the app, and the server can be backed up and restored. There is no guaranteed support and no guaranteed time to fix.
 
 **What you answer for**: the host, its disk encryption, the backups, TLS, the registration at the
 identity provider, who can write the configuration, and applying updates. **Anybody with root on the
@@ -60,6 +60,7 @@ above expects, so that nobody meets it in ordinary use and a script does:
 - Give `max_server_mb` less than the disk: the database, the backups kept on the host and the reserve of
   1 GiB need their room too.
 - A limit counts the shared files, not the database. Two meetings of the same bytes count twice.
+- A project's template, which holds its context, counts in no limit: one for a project, under 250 kB.
 - A limit that could not take one file of the largest size (`max_file_bytes`) is refused at the start.
 - **What a person meets**: a share or an update that would pass a limit is refused, nothing is stored, and the
   app is told which limit (`storage_full`, with `project`, `person` or `server`). Reading, syncing,
@@ -80,8 +81,8 @@ above expects, so that nobody meets it in ordinary use and a script does:
 
 **2 processor cores and 1 GB of memory**: the table is far under it, and the rest is for the files that people share.
 An ordinary one is checked in a few milliseconds. One made to be heavy, which only somebody of the company who may share
-can send, takes some 425 MB for a second or two, so the server checks one file at a time. With the files that wait
-(128 MB at most) and the service itself, that is 720 MB. The 425 MB were measured on Linux, on the program of the image
+can send, takes some 453 MB for a few seconds, so the server checks one file at a time. With the files that wait
+(128 MB at most) and the service itself, that is 746 MB. The 453 MB were measured on Linux, on the program of the image
 ([`design.md`](design.md), section 12), and hold for it alone: built from its sources on a Mac, it went up to 3.7 GB.
 
 An answer to « what is there »
@@ -89,6 +90,10 @@ for a project of 2,000 meetings takes about 10 ms of processor, a meeting receiv
 5,000 people, the server took 10 s to start and `audit verify` 33 s. 5,000
 people syncing every 30 minutes ask 3 times a second. The requests that wait on the disk, each meeting
 received, go one at a time: that is what a slow disk slows.
+
+A whole project shared at once, up to 2,000 meetings, waits for the disk once for each: 8 to 20 s on this laptop, where
+the disk takes 9 ms each time. The others are held for less than half a second of it. The app gets its answer at the
+end, so a proxy must wait for it at least 60 s, which is what most do.
 
 Your identity provider gets a request from the server every 15 minutes for each person signed in:
 6 a second for 5,000 people.
@@ -106,9 +111,9 @@ the other way for a large company.
   teams to start a new project.
 - One computer gets at most 500 projects and 50,000 meetings, one manifest a minute and 5,000 files in
   10 minutes; a person stays signed in on 20 computers and 20 browsers.
-- One person sends at most 2 files at once, 30 a minute and 2,000 a day, most refused ones included: a project of 300
-  meetings takes 10 minutes. Their files take at most 30 s to check in 10 minutes, which only files made to be slow
-  reach. A file has two minutes to arrive, which takes
+- One person sends at most 2 files at once, 30 a minute and 2,000 a day, most refused ones included: 300
+  meetings sent one by one take 10 minutes, and a whole project is one file. Their files take at most 30 s to
+  check in 10 minutes, which only files made to be slow reach. A file has two minutes to arrive, which takes
   2.3 Mbit/s for one of 32 MB. `max_file_bytes` lowers that size. A proxy in front of the server must let a body of
   that size through.
 - Not measured: a Linux server and its disks; TLS; many people sharing at once; the pages;
@@ -441,8 +446,8 @@ To leave the server, or to hand over what it holds, into a folder that does not 
 docker compose exec server /khairan-server export-all /backup/export-$(date +%F) --config /etc/khairan-server/config.toml
 ```
 
-It writes every shared meeting as the `.khairan` file the server keeps, one folder per project, and
-`export.json` (projects, members and roles, who shared what; [`design.md`](design.md), section 4). The
+It writes every shared meeting as the `.khairan` file the server keeps, one folder per project, with the project's
+template (`project.khairan`) when it has one, and `export.json` (projects, members and roles, who shared what; [`design.md`](design.md), section 4). The
 [README](../README.md#leaving) says how the app opens them. It takes the room of the shared files
 again, and of a copy of the database while it runs.
 
@@ -563,13 +568,13 @@ title or a token. The server keeps no log file: keeping and rotating them is you
 | `audit_log_not_looked_after` | `fault`: often a full disk, free some room |
 | `panic` | A bug at `file`, `line`: report it, privately if it looks like a security one |
 
-**`rule`**, why a meeting was not taken. Nothing of it was kept, and the line never says what it held. The app is
+**`rule`**, why a meeting, a whole project or a move was not taken. One meeting at fault refuses the project it came with. Nothing of it was kept, and the line never says what it held. The app is
 told why:
 
 | `rule` | Why |
 |---|---|
 | `excluded_title`, `transcript_forbidden` | Your own rules (section 3). Often, after a change of them: computers that have not received it yet |
-| `confidential`, `transcript_not_ticked`, `unexpected_content`, `another_meeting` | The app never sends such a file. Once: look at that computer's version. Often: somebody makes files by hand |
+| `confidential`, `transcript_not_ticked`, `unexpected_content`, `another_meeting`, `not_a_project` | The app never sends such a file. Once: look at that computer's version. Often: somebody makes files by hand |
 | `newer_format` | The app is newer than this server: update the server |
 | `clock_ahead` | The clock of that computer, or of the server, is wrong by more than 5 minutes, or by years |
 | `too_large`, `protected`, `invalid` | Over `max_file_bytes`, with a password, or not a file the server can read |
