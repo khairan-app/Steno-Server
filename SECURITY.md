@@ -212,9 +212,10 @@ The residual risks, in one place. Nothing in the server prevents these.
 - A person who may share can send files made to be slow to read: the others then wait to share, a few seconds at a time
   and for 30 s or so in ten minutes (`docs/design.md`, section 12). Several people add up. Reading and syncing go on.
 - A person who may share can give a meeting false times, and have it linked to others of the project as the same one,
-  100 at most. No file changes. Anyone who shared one of the two undoes it, and the server never links them again: only
-  one of those who shared them can, by hand. A whole project made for it writes up to 200,000 events in the log, and
-  everybody waits for it: 6 s where it was measured, more on a busy machine (`docs/design.md`, section 4).
+  100 at most. No file changes. Anyone who shared one of the two undoes it, and the server does not link them again. One
+  of those who shared them still can, by hand, or by withdrawing theirs and sharing it again: it is then a new one, and
+  the server compares it as such. A whole project made for it writes up to 200,000 events in the log, and everybody
+  waits for it: 6 s where it was measured, more on a busy machine (`docs/design.md`, section 4).
 - A member of a group that can write to a folder above the configuration, the client secret or the
   authority file can put another file in its place: the server does not refuse such a folder.
 - Inside a container, the server cannot see who may write to a folder on the host: a read-only mount of

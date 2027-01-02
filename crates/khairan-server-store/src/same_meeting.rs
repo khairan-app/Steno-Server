@@ -14,7 +14,7 @@
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 
-use rusqlite::{Connection, Row, Statement};
+use rusqlite::{Connection, OptionalExtension, Row, Statement};
 
 use crate::audit::{Action, Record};
 use crate::members::Named;
@@ -55,7 +55,16 @@ struct Recorded {
     span: Option<Span>,
 }
 
+/// The columns of a [`Recorded`], in its order.
+const RECORDED: &str = "id, share_id, shared_by, started_at, lasted_until";
+
 impl Recorded {
+    fn of(r: &Row<'_>) -> rusqlite::Result<Self> {
+        let (from, until): (Option<Time>, Option<Time>) = (r.get(3)?, r.get(4)?);
+        let span = from.zip(until).map(|(from, until)| Span { from: from.millis(), until: until.millis() });
+        Ok(Self { id: r.get(0)?, share_id: r.get(1)?, shared_by: r.get(2)?, span })
+    }
+
     fn spans(&self, other: &Self) -> Option<(Span, Span)> {
         self.span.zip(other.span)
     }
@@ -138,18 +147,20 @@ pub(crate) fn of_project(db: &Connection, project: Id) -> Result<HashMap<Id, Vec
 }
 
 /// Gives an entry of a copy of the database the links it has on the server now. The copy may lack the other entry, or
-/// have the two in different projects: one that was moved meanwhile stays where it was.
+/// have the two in different projects: one that was moved meanwhile stays where it was. It may also have an earlier
+/// version of the other: a link the server made is taken only when it holds for the two as the copy has them.
 pub(crate) fn follow(live: &Connection, copy: &Connection, entry: Id) -> Result<(), Error> {
     copy.execute("DELETE FROM same_meeting WHERE one = ?1 OR other = ?1", [entry])?;
     let mut rows = live.prepare("SELECT one, other, state FROM same_meeting WHERE one = ?1 OR other = ?1")?;
-    let mut keep = copy.prepare(
-        "INSERT INTO same_meeting (one, other, state)
-         SELECT a.id, b.id, ?3 FROM shared_meeting a JOIN shared_meeting b ON b.id = ?2
-         WHERE a.id = ?1 AND (a.project_id = b.project_id OR ?3 = 'undone')",
-    )?;
+    let mut copied = copy.prepare(&format!("SELECT {RECORDED}, project_id FROM shared_meeting WHERE id = ?1"))?;
+    let mut copied = |id: Id| copied.query_row([id], |r| Ok((Recorded::of(r)?, r.get::<_, Id>(5)?))).optional();
+    let mut keep = copy.prepare("INSERT INTO same_meeting (one, other, state) VALUES (?1, ?2, ?3)")?;
     for row in rows.query_map([entry], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))? {
-        let row: (Id, Id, String) = row?;
-        keep.execute(row)?;
+        let (one, other, state): (Id, Id, String) = row?;
+        let Some(((a, a_project), (b, b_project))) = copied(one)?.zip(copied(other)?) else { continue };
+        if state == UNDONE || (a_project == b_project && (state != AUTOMATIC || a.mostly(&b))) {
+            keep.execute((one, other, state))?;
+        }
     }
     Ok(())
 }
@@ -173,13 +184,8 @@ impl Proof<'_> {
     }
 
     fn recorded(&self) -> Result<Vec<Recorded>, Error> {
-        let sql = "SELECT id, share_id, started_at, lasted_until, shared_by FROM shared_meeting WHERE project_id = ?1";
-        let row = |r: &Row<'_>| {
-            let (from, until): (Option<Time>, Option<Time>) = (r.get(2)?, r.get(3)?);
-            let span = from.zip(until).map(|(from, until)| Span { from: from.millis(), until: until.millis() });
-            Ok(Recorded { id: r.get(0)?, share_id: r.get(1)?, shared_by: r.get(4)?, span })
-        };
-        Ok(self.tx.db.prepare(sql)?.query_map([self.project], row)?.collect::<Result<_, _>>()?)
+        let sql = format!("SELECT {RECORDED} FROM shared_meeting WHERE project_id = ?1");
+        Ok(self.tx.db.prepare(&sql)?.query_map([self.project], Recorded::of)?.collect::<Result<_, _>>()?)
     }
 
     /// The entries that have a row with this one, and its state.

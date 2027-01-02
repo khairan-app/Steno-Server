@@ -814,6 +814,25 @@ pub(crate) mod tests {
         assert_eq!((links(&folder), check_backup(&folder).unwrap()), (expected, vec![]));
     }
 
+    /// Two meetings that changed together, one before its turn and the other after: the copy has one version of each,
+    /// and a link only when it holds for these two (#47).
+    #[test]
+    fn a_link_that_does_not_hold_for_the_versions_copied_is_not_in_the_copy() {
+        let server = Server::new();
+        let ids = [(); 2].map(|()| Id::random().unwrap());
+        let [first, second] = ids.map(|share_id| server.share_of(share_id, 1, &share_id.to_string(), Some(0)));
+        let live = Operator::open(&server.root.join("data")).unwrap().connect().unwrap();
+        let copy = snapshot(&live, &server.root.join("copy.db")).unwrap();
+        for share_id in ids {
+            server.share_of(share_id, 2, &format!("{share_id} again"), Some(3_600_000));
+        }
+        let links = || copy.query_row("SELECT count(*) FROM same_meeting", [], |r| r.get::<_, i64>(0)).unwrap();
+        follow(&live, &copy, FileOf::Entry(second)).unwrap();
+        assert_eq!(links(), 0, "the copy has the first as it was, of no length");
+        follow(&live, &copy, FileOf::Entry(first)).unwrap();
+        assert_eq!(links(), 1);
+    }
+
     #[test]
     fn a_template_replaced_or_gone_between_the_snapshot_and_the_files_is_as_it_is_now() {
         for deleted in [false, true] {
