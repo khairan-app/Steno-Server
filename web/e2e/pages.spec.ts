@@ -430,7 +430,7 @@ test('the notice is shown at the first sign-in until it is read, and stays under
     await signIn(page, 'nadia');
     await expect(notice).toBeVisible();
     // What a closed account leaves behind.
-    await expect(notice).toContainText('Le modèle d’un projet que vous avez envoyé');
+    for (const said of ['par vous ou par quelqu’un d’autre', 'dans son modèle', 'qui l’a envoyé', 'sauvegardes']) await expect(notice).toContainText(said);
     await checked(page, width);
     // Informs, and asks for no consent.
     await expect(notice.getByRole('checkbox')).toHaveCount(0);

@@ -84,8 +84,9 @@ whole projects are shared, updated and moved through the API, which the app cann
   anew, with the roles that were not removed meanwhile and no device or session from before.
 - On a closed account, an administrator can withdraw everything the person shared, and erase their
   name and address: a keyed digest of who they were at the provider remains, so that they stay
-  refused. Neither can be undone. Neither reaches the template of a project they sent, which may hold
-  their name: an owner sends another, or the project is deleted.
+  refused. Neither can be undone. Their name stays where somebody wrote it: in a meeting that is left, in
+  the name of a project, or in its template, whoever sent it, until an owner sends another or the project
+  is deleted.
 - A person reads a project only as one of its members (reader, contributor or owner). Being an
   administrator of the server gives **no access to content**.
 - A project's owners remove what others shared into it, never change it, and they archive or delete

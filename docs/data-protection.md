@@ -23,7 +23,7 @@ host, or with a backup, can read all of it**, meetings included: encrypting the 
 | The identity provider's refresh tokens | One for each computer and each browser signed in, when the provider gives one, encrypted with the key `directory.key` kept beside the database | Nobody through the server, which only sends it back to the provider. Whoever has the host has the key too | As long as its sign-in | Deleted with the device or the session. In no backup |
 | Projects and roles | A project's name, who created it and when; who has which role, given by whom and when, and until when if it was given an end; who subscribed to it | Its members; administrators | Until removed, or until the end it was given | Removing the person from the project; its end; deleting the project |
 | Groups of the directory | Only those an administrator chose: the value the provider sends and a name; who of those who signed in is in each; their roles on projects. **Nothing of a person's other groups** | Administrators see the groups, and on « Personnes » which of them each person is in; a project's owners and members see a group that has a role there, and who of it is known | A membership until the provider says otherwise at a sign-in or when asked again | Leaving the group at the provider; an administrator taking the group off the list |
-| Shared meetings | What the server read of the file the app sent, written again: summary, decisions, actions, and the transcript only when its sender ticked it. So the names and words of the people in the meeting, **members or not, of Orbis or not**. Beside it: who shared it, into which project, when the meeting started and ended, and the size of the file. When the operator set a storage limit, what one person's meetings take is shown **to that person alone**, and what a project's take to its contributors, its owners and the administrators | The members of the project. **An administrator who is not a member does not** | Until removed: nothing deletes one by itself | The person who shared it removes it in the app or under « Mon compte »; an owner of the project removes it in the app; the project is deleted; or an administrator withdraws everything a closed account shared |
+| Shared meetings | What the server read of the file the app sent, written again: summary, decisions, actions, and the transcript only when its sender ticked it. So the names and words of the people in the meeting, **members or not, of Orbis or not**, and the name of who sent the file as they wrote it in the app. Beside it: who shared it, into which project, when the meeting started and ended, and the size of the file. When the operator set a storage limit, what one person's meetings take is shown **to that person alone**, and what a project's take to its contributors, its owners and the administrators | The members of the project. **An administrator who is not a member does not** | Until removed: nothing deletes one by itself | The person who shared it removes it in the app or under « Mon compte »; an owner of the project removes it in the app; the project is deleted; or an administrator withdraws everything a closed account shared |
 | Templates of projects | For a project that an owner shared whole: its name, its **base context**, a free text that may name people, and its settings in the app, with the name of who sent the file as they wrote it in the app, and its date. One version: the last an owner sent | The members of the project, whose apps give the context to the AI each of them chose. **An administrator who is not a member does not** | Until the project is deleted | An owner sends another, or deletes the project. **Nothing removes it alone** |
 | Audit log | See [below](#the-audit-log) | Administrators; a project's owners for their project; each person for what they did and what is about them; who shared a meeting for that meeting | One year unless Orbis sets otherwise | With age only |
 | The server's own log lines | Route names, counts, durations, statuses; the id of a person or of a computer when they go past a limit (one line a window). No name, address of a person, title or token. A visitor's IP address is held in memory to limit sign-in attempts and is not written; how often a person signed in is counted in memory too, a day at most, under a digest of who they are at the provider | Whoever reads the host's logs | As the host keeps them: the server keeps no file | By the host's log rotation |
@@ -100,7 +100,7 @@ account shows no computer, browser or group.
 | Their devices and browsers | Only they see the list, under « Mon compte ». Administrators see how many are signed in, on « Personnes » |
 
 **Not there**: a single export of everything about one person, and a search for their name **inside
-meetings**. A person named in a meeting somebody else shared can only be found by a member of that
+meetings and templates**. A person named in one that somebody else shared can only be found by a member of that
 project reading it.
 
 ## A request for erasure
@@ -110,7 +110,7 @@ project reading it.
 | Stop all access | Close the account, on the « Personnes » page. It also ends their sign-ins |
 | Take them out of a project | The project's page; a role that comes from a group ends at the identity provider, or with the group's role |
 | Remove a meeting they shared, or that names them | The person who shared it, from the app or under « Mon compte » (« Ce que vous avez partagé »), while they read its project; an owner of its project, from the app. **No page removes somebody else's meeting, and an administrator cannot remove one meeting** |
-| Withdraw everything they shared | Once the account is closed: « Retirer tout ce que cette personne a partagé… » on the « Personnes » page. Every project, archived ones included; the files go at once, the copies at each app's next sync; each meeting is an event its project's owners see. The administrator is told how many meetings in how many projects, never a title. **The template of a project they sent stays**, until an owner sends another or the project is deleted |
+| Withdraw everything they shared | Once the account is closed: « Retirer tout ce que cette personne a partagé… » on the « Personnes » page. Every project, archived ones included; the files go at once, the copies at each app's next sync; each meeting is an event its project's owners see. The administrator is told how many meetings in how many projects, never a title. **The template of a project stays**, whoever sent it, until an owner sends another or the project is deleted |
 | Erase their name and address | Once the account is closed: « Effacer son nom… » on the same line. See below |
 | Remove a whole project | An owner; an administrator only once no owner is left |
 | Correct a name or address | At the identity provider: the server takes it at the next sign-in |
@@ -128,9 +128,10 @@ opened again.
   a keyed digest of the provider's address and id, made with `token.key`. It is what keeps the account
   closed: a sign-in of the same person at the provider is refused, and does not make a new person.
   Whoever holds `token.key` and guesses an id at the provider can tell that it is theirs.
-- **Not reached**: a name written inside a meeting (withdraw it, or have its sender correct it) or in the template of a
-  project, which also says who sent it (have an owner send another, or the project deleted);
-  backups and exports made before; the copy made before an update, for 30 days.
+- **Not reached**, whoever wrote it: a name inside a meeting (withdraw it, or have its sender correct it), in the name of
+  a project (have an owner or an administrator rename it) or in its template (have an owner send another, or the project
+  deleted). The file of a meeting or of a template also says who sent it, and an export made later holds these files.
+  Nor are backups and exports made before, and the copy made before an update, for 30 days.
 
 **What cannot be done**:
 

@@ -51,8 +51,11 @@
   }
 </script>
 
-{#snippet template()}
-  <p>{t('Le modèle d’un projet que cette personne a envoyé (ses réglages et son contexte) peut contenir son nom. Il reste sur le serveur jusqu’à ce qu’un propriétaire en envoie un autre, ou que le projet soit supprimé.')}</p>
+{#snippet left()}
+  <p>
+    {t('Ce qui reste peut contenir son nom : une réunion partagée par quelqu’un d’autre, le nom d’un projet, ou son modèle (ses réglages et son contexte), que cette personne l’ait envoyé ou non.')}
+    {t('Une réunion se corrige ou se retire. Un modèle reste sur le serveur jusqu’à ce qu’un propriétaire en envoie un autre, ou que le projet soit supprimé.')}
+  </p>
 {/snippet}
 
 <Dialog
@@ -69,17 +72,21 @@
   {onclose}
 >
   {#if what === 'erase'}
-    <p>{t('Son nom et son adresse sont effacés du serveur. Partout où ils étaient écrits, « ancien membre » les remplace.')}</p>
+    <p>{t('Son nom et son adresse sont effacés de son compte. Dans les pages et le journal, « ancien membre » remplace son nom.')}</p>
     <p>{t('Ses rôles, ses groupes et ses abonnements prennent fin : un projet dont cette personne était seule propriétaire reste sans propriétaire. Son compte ne pourra plus être rouvert.')}</p>
-    <p>{t('Les réunions partagées restent dans leurs projets. Un nom écrit dans une réunion y reste, et les sauvegardes faites avant contiennent encore le nom.')}</p>
-    {@render template()}
+    <p>
+      {t('Les réunions partagées restent dans leurs projets.')}
+      {t('Son nom reste là où il a été écrit, par cette personne ou par quelqu’un d’autre : dans une réunion, dans le nom d’un projet ou dans son modèle (ses réglages et son contexte). Le fichier d’une réunion ou d’un modèle dit aussi qui l’a envoyé.')}
+      {t('Une réunion se corrige ou se retire. Un modèle reste sur le serveur jusqu’à ce qu’un propriétaire en envoie un autre, ou que le projet soit supprimé.')}
+      {t('Les sauvegardes et les exports faits avant gardent aussi son nom.')}
+    </p>
     <p><strong>{t('Rien ne permet de revenir en arrière.')}</strong></p>
     <label for="typed-name">{t('Pour confirmer, saisissez le nom de la personne')}</label>
     <input id="typed-name" class="input" bind:value={typed} autocomplete="off" spellcheck="false" />
   {:else}
     {#if shared?.meetings === 0}
       <p role="status">{t('Cette personne n’a plus de réunion partagée sur ce serveur.')}</p>
-      {@render template()}
+      {@render left()}
     {:else}
       {#if shared}
         <p role="status">
@@ -91,8 +98,8 @@
       {:else if !failure}
         <p role="status">{t('Chargement…')}</p>
       {/if}
-      <p>{t('Les fichiers sont supprimés tout de suite, et les copies des autres à leur prochaine synchronisation. Les propriétaires le voient dans l’historique de leur projet. Ce qui a déjà été exporté n’est pas repris.')}</p>
-      {@render template()}
+      <p>{t('Les fichiers sont supprimés tout de suite, et les copies des autres à leur prochaine synchronisation. Les propriétaires le voient dans l’historique de leur projet. Ce qui est déjà dans une sauvegarde ou un export y reste.')}</p>
+      {@render left()}
       <p><strong>{t('Rien ne permet de revenir en arrière.')}</strong></p>
     {/if}
   {/if}

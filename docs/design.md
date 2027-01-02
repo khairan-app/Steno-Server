@@ -858,9 +858,9 @@ Project roles (a person's role is the highest of their own grant and their group
   manifest and `sharer_left` stays `true`. Their roles, groups and subscriptions go, and the names of their
   computers. What stays is the id of the person and those of their devices, for the log and for the answer to
   a closed account. It cannot be undone, and the account cannot be reopened. The shared files do not change:
-  a name written inside a meeting stays until the meeting is corrected or removed, and the template of a project
-  keeps the name of who sent it until an owner sends another or the project is deleted. Backups made before still
-  hold the name. One event, `person_erased`, by id.
+  a name written inside a meeting stays until the meeting is corrected or removed, and one in the template of a
+  project until an owner sends another or the project is deleted, whoever wrote it. Each file also keeps its `sender`, and a project its name.
+  Backups and exports made before still hold the name. One event, `person_erased`, by id.
   - **A closed account stays closed.** Issuer and subject are replaced by their HMAC-SHA-256 with
     `token.key`, under a label of its own, which backups hold with the database. Every sign-in computes it and
     looks for it in the same query as issuer and subject: one HMAC and one index lookup more.
