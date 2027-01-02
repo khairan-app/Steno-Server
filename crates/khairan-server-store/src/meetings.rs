@@ -60,6 +60,12 @@ impl CheckedMeeting {
         &self.bytes
     }
 
+    /// What the store would write beside it. Not in the server that is built for use, as [`Self::file_for_tests`].
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn facts_for_tests(&self) -> MeetingFacts {
+        self.facts
+    }
+
     pub(crate) fn size(&self) -> u64 {
         u64::try_from(self.bytes.len()).unwrap_or(u64::MAX)
     }

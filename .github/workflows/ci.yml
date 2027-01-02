@@ -223,9 +223,10 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] && files=$(git diff --name-only "$BASE" HEAD); then
             grep -qE '^(scripts/|\.github/workflows/|docs/khairan-server\.example\.toml$)' <<< "$files" || mac=false
             # What reads an upload, what the targets are built on, and the versions of both.
-            server='khairan-server/(Cargo\.toml|src/(config|excluded_titles|from_app|http|khairan_file|team_settings)\.rs|tests/common/files\.rs)'
-            store='khairan-server-store/(Cargo\.toml|src/(limits|meetings|policy|projects|value)\.rs)'
-            others='fuzz/.*|scripts/fuzz\.sh|Cargo\.(toml|lock)|deny\.toml|\.github/workflows/(ci|fuzz)\.yml'
+            # A module may be a file or a folder.
+            server='khairan-server/(Cargo\.toml|src/(lib|config|excluded_titles|from_app|http|khairan_file|team_settings)(\.rs|/.*)|tests/common/files\.rs)'
+            store='khairan-server-store/(Cargo\.toml|src/(lib|limits|meetings|policy|projects|value)(\.rs|/.*))'
+            others='fuzz/.*|\.cargo/config\.toml|scripts/fuzz\.sh|Cargo\.(toml|lock)|deny\.toml|\.github/workflows/(ci|fuzz)\.yml'
             grep -qE "^(crates/($server|$store)|$others)$" <<< "$files" || fuzz=false
           fi
           echo "mac=$mac" >> "$GITHUB_OUTPUT"

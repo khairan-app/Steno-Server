@@ -18,16 +18,31 @@ fail() { printf '%s\n' "$*" >&2; exit 1; }
 # The file there chooses the compiler: for these commands only.
 cd "$root/fuzz"
 
+command -v cargo > /dev/null || fail 'cargo is needed, from rustup: https://rustup.rs'
+# The first command gets the compiler, where it is not there yet.
+version=$(cargo --version) || fail 'the compiler of fuzz/rust-toolchain.toml is needed, and could not be had: see above'
+case $version in
+    *-nightly*) ;;
+    *) fail "the compiler of fuzz/rust-toolchain.toml is needed, which rustup gets: this one is $version" ;;
+esac
 [ "$(cargo fuzz --version 2>/dev/null)" = "cargo-fuzz $cargo_fuzz" ] \
     || fail "cargo-fuzz $cargo_fuzz is needed: (cd fuzz && cargo install --locked cargo-fuzz --version $cargo_fuzz)"
 
 # The targets read files with the versions the server is built with: its Cargo.lock, and the crates that they alone need.
-packages() { awk '/^name = / { name = $3 } /^version = "/ { print name, $3 }' "$@" | LC_ALL=C sort -u; }
+# A crate of this repository has no source, and is not listed.
+packages() {
+    awk '/^name = / { name = $3 } /^version = "/ { version = $3 } /^source = / { print name, version, $3 }' "$@" | LC_ALL=C sort -u
+}
 mkdir -p target/logs
 cat ../Cargo.lock added.lock > Cargo.lock
 cargo metadata --format-version 1 > /dev/null
 packages ../Cargo.lock added.lock > target/expected
-chosen=$(packages Cargo.lock | LC_ALL=C comm -13 target/expected - | grep -v '^"khairan-server-fuzz" ' || true)
+chosen=$(packages Cargo.lock | LC_ALL=C comm -13 target/expected -)
+for name in $(printf '%s\n' "$chosen" | cut -d '"' -f 2); do
+    if grep -q "^$name = " Cargo.toml && grep -qx "name = \"$name\"" ../Cargo.lock; then
+        fail "fuzz/Cargo.toml asks for another $name than the server: write there what the server's Cargo.toml says"
+    fi
+done
 [ -z "$chosen" ] || fail "cargo chose versions that neither Cargo.lock nor fuzz/added.lock holds: write them in fuzz/added.lock
 $chosen"
 
@@ -54,8 +69,20 @@ for target in $targets; do
     case " $all " in *" $target "*) ;; *) fail "no target is called $target: $all" ;; esac
 done
 
-# The files to start from, and each target on them.
-KHAIRAN_SEEDS=$PWD/corpus cargo test --locked --quiet
+hidden() { printf '%s: STOPPED. What it found is not shown, since this log is public: docs/design.md, section 7, says what to do.\n' "$1"; }
+
+# The files to start from, and each target on them. What does not build is no finding, and is always said.
+export KHAIRAN_SEEDS="$PWD/corpus"
+if [ -z "$quiet" ]; then
+    cargo test --locked --quiet
+else
+    cargo test --locked --quiet --no-run
+    if ! cargo test --locked > target/logs/seeds 2>&1; then
+        stopped=$(sed -n 's/^test seeds_of_\([a-z]*\) .*FAILED$/\1/p' target/logs/seeds)
+        for target in ${stopped:-fuzz/tests}; do hidden "$target"; done
+        exit 1
+    fi
+fi
 # shellcheck disable=SC2086
 cargo fuzz build $build
 
@@ -76,7 +103,7 @@ for pid in $pids; do
     fi
     status=1
     if [ -n "$quiet" ]; then
-        printf '%s: STOPPED. What it found is not shown, since this log is public: docs/design.md, section 7, says what to do.\n' "$target"
+        hidden "$target"
     else
         printf '%s: STOPPED. All it said is in fuzz/target/logs/%s, and the file it found in fuzz/artifacts/%s/:\n' "$target" "$target" "$target"
         grep -A 2 -E 'panicked at|ERROR: |SUMMARY: |Test unit written' "target/logs/$target" || tail -n 20 "target/logs/$target"

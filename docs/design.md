@@ -1262,24 +1262,29 @@ excluded titles or without.
 - **What must be true of a file that is taken** is in `fuzz/src/checks.rs`, which reads it without the server's code: no
   entry but the listed ones and no byte outside them, no field that the format does not have (a sound, an aside), no
   confidential template, no excluded title, no transcript that is not ticked or is forbidden, no date ahead, a size within
-  the limit. Sent again, it is taken again, and is the same. What is kept is what was read. Two things may still move at
-  one more reading, in files that the app does not write, and the targets let no other pass: a tag that kept a `#` too
-  many loses it (`# #x`, then `#x`, then `x`), and the last digit of a number written with more digits than a time has.
+  the limit. Sent again, it is taken again, and is the same. What is kept is what was read, and what the store is told
+  beside the file (its dates, whether it holds a transcript) is what the file says. Two things may still move at one more
+  reading, in files that the app does not write, and the targets let no other pass: a tag that kept a `#` too many loses
+  it (`# #x`, then `#x`, then `x`), and the last digit of a number written with more digits than a time has.
   The same bytes sent twice always give the same file. Only the file that the server wrote, sent back, may then be an
   update, or `outdated`, instead of `unchanged`.
 - **Time and memory**: a target stops at a file that takes more than 20 s, asks for more than 300 MB at once or makes it
   hold more than 2 GB. Its files are small: what large ones cost is measured apart (section 12).
 - **Versions**: the targets are built with the server's `Cargo.lock`, which `scripts/fuzz.sh` completes with the two crates
-  of `fuzz/added.lock`. There is no second list to keep up to date.
+  of `fuzz/added.lock`. Two things are written twice, and raised in `fuzz/Cargo.toml` with the server's: the `rev` of
+  `khairan-format`, and the major version of a crate that both name (`zip`, `serde_json`). The script stops and says so when
+  they differ. A crate of `fuzz/added.lock` that the server comes to need is taken out of it, and the nightly compiler of
+  `fuzz/rust-toolchain.toml` is never older than `rust-version`.
 - **When**: a minute each on a pull request that changes what reads an upload (the job `fuzz` of `ci.yml`), and 45 minutes
   each every Wednesday (`fuzz.yml`). It is a search, not a proof: nothing found says only that.
-- **When a target stops**, the run is red and GitHub writes to the maintainer. The log, which is public, says which target
-  and nothing else, and the file stays on the machine, which is deleted: it may show a flaw of servers in service. To find
-  it again, run `sh scripts/fuzz.sh 2700 <target>` on the same commit. The search is random: it may take longer, or less.
-  A leak of memory is looked for on Linux only. The file is then in `fuzz/artifacts/<target>/`, and
-  `sh scripts/fuzz.sh replay <target> <file>` plays it alone, with the same bounds of time and memory. Until it is known
-  to be harmless, or is corrected, it is a vulnerability: [`SECURITY.md`](../SECURITY.md) says where to speak of it, which
-  is not an issue nor a pull request. What is corrected gets an ordinary test, which makes its file by code.
+- **When a target stops**, the run is red and GitHub writes to the maintainer. The log, which is public, says which
+  target and nothing else, for a file it starts from as for one it makes, and the file stays on the machine, which is
+  deleted: it may show a flaw of servers in service. To find it again, run `sh scripts/fuzz.sh 2700 <target>` on the
+  same commit. The search is random: it may take longer, or less. A leak of memory is looked for on Linux only. The file
+  is then in `fuzz/artifacts/<target>/`, and `sh scripts/fuzz.sh replay <target> <file>` plays it alone, with the same
+  bounds of time and memory. Until it is known to be harmless, or is corrected, it is a vulnerability:
+  [`SECURITY.md`](../SECURITY.md) says where to speak of it, which is not an issue nor a pull request. What is corrected
+  gets an ordinary test, which makes its file by code.
 
 ### Same meeting recorded by several people
 

@@ -13,6 +13,7 @@ cargo-fuzz = true
 # scripts/fuzz.sh makes its Cargo.lock from the one at the root and from added.lock.
 [workspace]
 
+# Those that the server has too are raised with it: the `rev` of khairan-format, and a major version.
 [dependencies]
 khairan-format = { git = "https://github.com/khairan-app/khairan", rev = "2aef2f0878473b22d2ebe054bd80e627902f7ea4", version = "2.1.1" }
 khairan-server = { path = "../crates/khairan-server" }
@@ -21,12 +22,15 @@ libfuzzer-sys = "0.4.13"
 serde_json = "1.0.157"
 zip = { version = "9.10.1", default-features = false }
 
-# The server's lints (the root Cargo.toml), which another workspace cannot inherit. What a target finds is a panic.
+# The server's lints (the root Cargo.toml), which another workspace cannot inherit, but those against panics: what a target
+# finds is one.
 [lints.rust]
 unsafe_code = "forbid"
 unreachable_pub = "warn"
 unused_qualifications = "warn"
 elided_lifetimes_in_paths = "warn"
+explicit_outlives_requirements = "warn"
+missing_debug_implementations = "warn"
 unused_extern_crates = "warn"
 
 [lints.clippy]
@@ -37,6 +41,9 @@ allow_attributes_without_reason = "deny"
 cast_possible_truncation = "warn"
 cast_possible_wrap = "warn"
 cast_sign_loss = "warn"
+cloned_instead_of_copied = "warn"
+map_err_ignore = "warn"
+semicolon_if_nothing_returned = "warn"
 
 # cargo-fuzz builds with this one (`--dev`): a release build of the server asks for the web pages.
 [profile.dev]

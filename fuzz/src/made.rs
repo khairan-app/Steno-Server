@@ -426,7 +426,7 @@ fn wrong_meeting(which: u8, meeting: &mut Value) {
         5 => meeting["started_at"] = "2026-01-02".into(),
         6 => {
             meeting["actions"] =
-                json!([{ "text": "Order the string", "check": { "status": "lost", "checked_at": "2026-01-02T09:45:00Z" } }])
+                json!([{ "text": "Order the string", "check": { "status": "lost", "checked_at": "2026-01-02T09:45:00Z" } }]);
         }
         _ => meeting["title"] = Value::Null,
     }

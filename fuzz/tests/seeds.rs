@@ -1,5 +1,6 @@
 //! The files the fuzzer starts from, made by the code that the server's own tests use: none is kept in the repository.
 //! Each target is run on them, so that one that says something untrue of an ordinary file is seen here first.
+//! `scripts/fuzz.sh` tells which target stopped by the name of the test, `seeds_of_<target>`.
 #![cfg(test)]
 
 #[path = "../../crates/khairan-server/tests/common/files.rs"]
@@ -32,7 +33,7 @@ fn excluded_title() -> SharedMeeting {
 }
 
 #[test]
-fn whole_files() {
+fn seeds_of_file() {
     let project = |meetings: &[SharedMeeting]| project_file("2026-01-02T10:00:00Z", &project(), meetings);
     for (name, bytes) in [
         ("bare", meeting_file(bare(1))),
@@ -67,7 +68,7 @@ fn whole_files() {
 }
 
 #[test]
-fn texts_of_entries() {
+fn seeds_of_text() {
     let texts = |kind: &str, ticked: bool, project: Option<SharedProject>, meetings: &[SharedMeeting]| {
         let listed = manifest(kind, meetings.iter().map(|meeting| meeting.share_id.clone()).collect());
         let mut texts = vec![to_value(Manifest { transcript: ticked, ..listed }).unwrap()];
@@ -89,18 +90,25 @@ fn texts_of_entries() {
 }
 
 /// The two targets that make their file start from any bytes. These do not change from one day to the next.
-#[test]
-fn made_files() {
-    assert!(archive(&[]), "with nothing changed, the archive is right");
-    let mut taken = 0;
+fn any_bytes(target: &str, mut run: impl FnMut(&[u8])) {
     for n in 0..1_000_u32 {
         let bytes: Vec<_> = (0..2_048).map(|at| (n * 2_048 + at).wrapping_mul(2_654_435_761).to_le_bytes()[3]).collect();
-        content(&bytes);
-        taken += u32::from(archive(&bytes));
+        run(&bytes);
         if n < 50 {
-            write("archive", &n.to_string(), &bytes);
-            write("content", &n.to_string(), &bytes);
+            write(target, &n.to_string(), &bytes);
         }
     }
+}
+
+#[test]
+fn seeds_of_archive() {
+    assert!(archive(&[]), "with nothing changed, the archive is right");
+    let mut taken = 0;
+    any_bytes("archive", |bytes| taken += u32::from(archive(bytes)));
     assert!((1..1_000).contains(&taken), "always the same answer: {taken}");
+}
+
+#[test]
+fn seeds_of_content() {
+    any_bytes("content", content);
 }

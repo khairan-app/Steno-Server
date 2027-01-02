@@ -5,7 +5,8 @@ members = ["crates/khairan-server", "crates/khairan-server-outbound", "crates/kh
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-# The compiler of the CI (.github/workflows/ci.yml): raise both together.
+# The compiler of the CI (.github/workflows/ci.yml): raise both together, and the nightly of
+# fuzz/rust-toolchain.toml when it is older.
 rust-version = "1.100"
 license-file = "LICENSE"
 repository = "https://github.com/khairan-app/khairan-server"

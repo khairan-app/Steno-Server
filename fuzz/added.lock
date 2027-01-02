@@ -1,5 +1,6 @@
 
 # What the targets need and the server does not: scripts/fuzz.sh puts this after the server's own Cargo.lock.
+# One that the server comes to need is taken out of here: cargo says that it is "specified twice in the lockfile".
 [[package]]
 name = "arbitrary"
 version = "1.5.0"
