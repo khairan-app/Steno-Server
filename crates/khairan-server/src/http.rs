@@ -175,6 +175,8 @@ pub struct Limits {
     pub upload_timeout: Duration,
     /// How long an upload waits for room in memory, and then for its turn to be read.
     pub upload_turn: Duration,
+    /// How long the files of one person may take to read in ten minutes.
+    pub upload_reading: Duration,
     /// How long an answer may wait for the client to take any of it.
     pub stall_timeout: Duration,
     pub connections: usize,
@@ -193,6 +195,7 @@ impl Default for Limits {
             // The largest file, at 2.3 Mbit/s.
             upload_timeout: Duration::from_secs(120),
             upload_turn: Duration::from_secs(30),
+            upload_reading: Duration::from_secs(30),
             stall_timeout: Duration::from_secs(30),
             connections: 512,
             shutdown_grace: Duration::from_secs(10),

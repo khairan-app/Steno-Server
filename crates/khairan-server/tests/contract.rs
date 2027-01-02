@@ -732,22 +732,34 @@ async fn the_shares_a_server_cannot_take(fixtures: &mut Fixtures) {
     fixtures.case(&small.world, "share-storage-full", about, share(&small, &bare), &values(&small), &[]).await;
 
     let busy = shared_with(Setup { upload_turn: Duration::from_millis(200), ..USUAL }).await;
+    let (ada, dan, project) = (busy.ada.actor, busy.dan.actor.person, Id::parse(&busy.project).unwrap());
+    let joined = move |store: &Store| {
+        let senders: Vec<Person> = (0..16).map(|n| sign_in(store, &format!("Sender {n}"))).collect();
+        store.transaction(Time::now(), |tx| {
+            for person in senders.iter().map(|sender| sender.actor.person).chain([dan]) {
+                tx.authorize(&ada, project, Right::Manage)?.grant(person, Role::Contributor)?;
+            }
+            Ok(senders)
+        })
+    };
+    let senders = busy.world.data.run(joined).await.unwrap();
+    // Sixteen people with two files each, announced and never sent: all the room there is for ordinary files.
     let mut sending = Vec::new();
-    for (who, n) in [(&busy.ada, 1), (&busy.ada, 2), (&busy.bob, 2), (&busy.bob, 3)] {
+    for (who, n) in senders.iter().flat_map(|who| [(who, 1), (who, 2)]) {
         let (project, token) = (&busy.project, &who.token);
         let mut stream = TcpStream::connect(busy.world.address).await.unwrap();
         let head = format!(
             "PUT /api/v1/projects/{project}/meetings/{} HTTP/1.1\r\nHost: khairan.orbis.example\r\nAuthorization: Bearer {token}\r\n\
-             Content-Length: 33554432\r\n\r\n",
+             Content-Length: 1048576\r\nExpect: 100-continue\r\n\r\n",
             files::id(n)
         );
         stream.write_all(head.as_bytes()).await.unwrap();
+        // The server asks for the body once the file has its room.
+        let mut asked = [0; 12];
+        stream.read_exact(&mut asked).await.unwrap();
+        assert_eq!(&asked, b"HTTP/1.1 100");
         sending.push(stream);
     }
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    let (ada, dan, project) = (busy.ada.actor, busy.dan.actor.person, Id::parse(&busy.project).unwrap());
-    let joined = move |tx: &khairan_server_store::Tx<'_>| tx.authorize(&ada, project, Right::Manage)?.grant(dan, Role::Contributor);
-    busy.world.data.run(move |store| store.transaction(Time::now(), joined)).await.unwrap();
     let about = "The server has too many files in hand: nothing was shared, and the app tries again later.";
     let values = [("access_token", busy.dan.token.as_str()), ("project_id", &busy.project)];
     let ask = request("PUT", format!("/api/v1/projects/{}/meetings/{}", busy.project, files::id(1))).token(&busy.dan.token).file(&bare);

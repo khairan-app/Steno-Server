@@ -96,8 +96,33 @@ impl<K: Copy + Eq + Hash + Into<Option<Id>>> Allowance<K> {
         self.rates().iter_mut().for_each(|rate| rate.count(key, now));
     }
 
+    /// Counts `n` of them, once it is known how many it took.
+    pub(crate) fn spend(&self, key: K, n: u32, now: SystemTime) {
+        self.rates().iter_mut().for_each(|rate| rate.add(key, n, now));
+    }
+
     fn rates(&self) -> MutexGuard<'_, Vec<Rate<K>>> {
         self.rates.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// What the log is told of a limit that is not a number in a window, such as how much is done at once:
+/// one line a minute for each person, whatever follows.
+pub(crate) struct Notices {
+    limit: &'static str,
+    told: Mutex<Rate<Id>>,
+}
+
+impl Notices {
+    pub(crate) fn new(limit: &'static str) -> Self {
+        Self { limit, told: Mutex::new(Rate::per(MINUTE, 0)) }
+    }
+
+    /// This person was refused.
+    pub(crate) fn reached(&self, person: Id, now: SystemTime) -> Reached {
+        let mut told = self.told.lock().unwrap_or_else(PoisonError::into_inner);
+        told.count(person, now);
+        Reached { limit: self.limit, first: told.tell(person), by: Some(("person", person)) }
     }
 }
 
@@ -111,7 +136,8 @@ pub(crate) struct Limited {
     pub(crate) syncs: Allowance,
     /// Each file read is an event written.
     pub(crate) files: Allowance,
-    /// Each file sent is read, which is what costs the most here. Only who may share is counted.
+    /// Each file sent is read. Only who may share is counted, and a file that is refused is. What reading
+    /// them takes has a bound of its own (`api/upload.rs`).
     pub(crate) uploads: Allowance,
 }
 
@@ -139,7 +165,7 @@ pub(crate) fn refreshes() -> Allowance {
     Allowance::new("token_refresh", "device", &[(MINUTE, 10)])
 }
 
-const MINUTE: Duration = Duration::from_secs(60);
+pub(crate) const MINUTE: Duration = Duration::from_secs(60);
 const DAY: Duration = Duration::from_secs(24 * 3600);
 
 impl Default for Limited {
@@ -151,7 +177,8 @@ impl Default for Limited {
             syncs: Allowance::new("sync_interval", "device", &[(MINUTE, 1)]),
             // Room for the first sync of a large project at the speed of the company's network.
             files: Allowance::new("files", "device", &[(10 * MINUTE, 5_000)]),
-            uploads: Allowance::new("uploads", "person", &[(MINUTE, 30), (DAY, 500)]),
+            // A day takes as many as a project may hold.
+            uploads: Allowance::new("uploads", "person", &[(MINUTE, 30), (DAY, 2_000)]),
         }
     }
 }
@@ -178,6 +205,41 @@ mod tests {
         assert_eq!(said(61), Some((86_339, true)));
         // Somebody else has their own.
         assert!(allowance.take(Id::random().unwrap(), at(61)).is_ok());
+    }
+
+    #[test]
+    fn what_is_measured_is_counted_by_as_much() {
+        let allowance: Allowance = Allowance::new("made_up", "person", &[(MINUTE, 1_000)]);
+        let person = Id::random().unwrap();
+        allowance.spend(person, 999, at(0));
+        assert!(allowance.over(person, at(1)).is_ok());
+        allowance.spend(person, 5_000, at(1));
+        assert_eq!(allowance.over(person, at(10)).err().map(|over| over.wait), Some(50));
+        assert!(allowance.over(Id::random().unwrap(), at(10)).is_ok());
+        assert!(allowance.over(person, at(60)).is_ok());
+    }
+
+    /// Somebody who shares for the first time all they have, as fast as they may: 2,000 meetings, which
+    /// fill a project, in an hour and seven minutes.
+    #[test]
+    fn a_person_sends_2000_files_in_a_day() {
+        let uploads = Limited::default().uploads;
+        let person = Id::random().unwrap();
+        for n in 0..2_000 {
+            assert!(uploads.take(person, at(n / 30 * 60)).is_ok(), "{n}");
+        }
+        let over = uploads.take(person, at(67 * 60)).unwrap_err();
+        assert_eq!((over.reached.limit, over.reached.first, over.wait), ("uploads", true, 24 * 3600 - 67 * 60));
+        assert!(uploads.take(person, at(24 * 3600)).is_ok());
+    }
+
+    #[test]
+    fn the_log_is_told_once_a_minute_for_each_person() {
+        let notices = Notices::new("made_up");
+        let [ada, bob] = [(); 2].map(|()| Id::random().unwrap());
+        let said = |person, seconds| notices.reached(person, at(seconds)).first;
+        assert_eq!([said(ada, 0), said(ada, 1), said(bob, 2), said(ada, 59), said(ada, 60)], [true, false, true, false, true]);
+        assert_eq!(notices.reached(ada, at(61)).by, Some(("person", ada)));
     }
 
     #[test]

@@ -8,7 +8,7 @@ mod files;
 
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 
 use common::Folder;
@@ -26,6 +26,7 @@ use khairan_server_store::{Actor, Id, Operator, Proof, Right, Role, SignIn, Stor
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::oneshot;
 use tokio::time::{sleep, timeout};
 
 /// A word of the titles that the company keeps out.
@@ -49,6 +50,10 @@ impl Default for Setup {
     }
 }
 
+/// Stops who asks for the time, after so many others: where it is said that they came, and what they then
+/// wait for.
+type Gate = (usize, oneshot::Sender<()>, mpsc::Receiver<()>);
+
 #[derive(Clone)]
 struct Person {
     actor: Actor,
@@ -65,6 +70,7 @@ struct World {
     lines: Arc<Mutex<Vec<String>>>,
     metrics: Arc<Metrics>,
     passed: Arc<AtomicU64>,
+    gate: Arc<Mutex<Option<Gate>>>,
     project: Id,
     ada: Person,
     bob: Person,
@@ -94,6 +100,21 @@ struct Answer {
     status: u16,
     head: String,
     body: Vec<u8>,
+}
+
+impl Person {
+    fn id(&self) -> String {
+        self.actor.person.to_string()
+    }
+}
+
+/// Asks again until it is so, and fails after a minute.
+async fn until(mut so: impl AsyncFnMut() -> bool) {
+    let started = Instant::now();
+    while !so().await {
+        assert!(started.elapsed() < Duration::from_secs(60), "it never came");
+        sleep(Duration::from_millis(10)).await;
+    }
 }
 
 impl Answer {
@@ -146,9 +167,9 @@ impl World {
             .unwrap();
         let (server_id, data) = (store.server_id().to_string(), Data::new(store));
         let lines = Arc::default();
-        let (metrics, passed) = Default::default();
+        let (metrics, passed, gate) = Default::default();
         let address = SocketAddr::from(([127, 0, 0, 1], 0));
-        let mut world = Self { address, data, server_id, setup, lines, metrics, passed, project, ada, bob, cleo, dan, zoe, folder };
+        let mut world = Self { address, data, server_id, setup, lines, metrics, passed, gate, project, ada, bob, cleo, dan, zoe, folder };
         world.start().await;
         world
     }
@@ -179,9 +200,17 @@ impl World {
             policy: Policy { transcripts_allowed, min_sync_interval_s: 1800, max_file_bytes },
             team_settings: Some(Arc::new(team)),
         };
-        let (lines, passed) = (self.lines.clone(), self.passed.clone());
+        let (lines, passed, gate) = (self.lines.clone(), self.passed.clone(), self.gate.clone());
         let log: Log = Arc::new(move |line| lines.lock().unwrap().push(line.to_string()));
-        let clock = Arc::new(move || SystemTime::now() + Duration::from_secs(passed.load(Ordering::SeqCst)));
+        let clock = Arc::new(move || {
+            let held = gate.lock().unwrap().take_if(|(before, ..)| std::mem::replace(before, before.saturating_sub(1)) == 0);
+            if let Some((_, reached, release)) = held {
+                let _ = reached.send(());
+                // Not for ever: a test that fails must end.
+                let _ = release.recv_timeout(Duration::from_secs(20));
+            }
+            SystemTime::now() + Duration::from_secs(passed.load(Ordering::SeqCst))
+        });
         let limits = self.setup.limits;
         let router = app(&info, self.data.clone(), axum::Router::new(), clock, &limits, log, self.metrics.clone());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -197,6 +226,35 @@ impl World {
             format!("{method} {path} HTTP/1.1\r\nHost: khairan.orbis.example\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n");
         stream.write_all(format!("{head}{headers}\r\n").as_bytes()).await.unwrap();
         stream
+    }
+
+    /// An upload whose file the server now waits for: it has looked at everything that comes before.
+    async fn awaited(&self, who: &Person, n: usize, length: usize) -> TcpStream {
+        let headers = format!("Content-Length: {length}\r\nExpect: 100-continue\r\n");
+        let mut stream = self.begin(who, "PUT", &self.own(n), &headers).await;
+        let mut said = [0; 25];
+        timeout(Duration::from_secs(20), stream.read_exact(&mut said)).await.expect("the file is not asked for").unwrap();
+        assert_eq!(said, *b"HTTP/1.1 100 Continue\r\n\r\n");
+        stream
+    }
+
+    /// An upload whose file is being read, until what is given back is dropped. Once the file is there, the
+    /// time is asked for when its turn comes, and then by the reading.
+    async fn being_read(&self, who: &Person, n: usize, file: &[u8]) -> (TcpStream, mpsc::Sender<()>) {
+        let mut stream = self.awaited(who, n, file.len()).await;
+        let ((reached, reading), (release, released)) = (oneshot::channel(), mpsc::channel());
+        *self.gate.lock().unwrap() = Some((1, reached, released));
+        stream.write_all(file).await.unwrap();
+        timeout(Duration::from_secs(20), reading).await.expect("the file is not read").unwrap();
+        (stream, release)
+    }
+
+    /// Who the log says was refused by this limit, a line each.
+    fn told_of(&self, limit: &str) -> Vec<String> {
+        let lines = self.lines.lock().unwrap();
+        let lines = lines.iter().map(|line| serde_json::from_str::<Value>(line).unwrap());
+        let told = lines.filter(|line| line["event"] == "limit_reached" && line["limit"] == limit);
+        told.map(|line| line["person"].as_str().unwrap_or("nobody").to_owned()).collect()
     }
 
     async fn call(&self, who: &Person, method: &str, path: &str) -> Answer {
@@ -391,7 +449,8 @@ async fn refused_everywhere(world: &World, files: Vec<(&str, Vec<u8>, u16, &str,
         // A person's share of uploads comes back.
         world.passed.fetch_add(60, Ordering::SeqCst);
         let counted = world.refused_by(rule).await;
-        for answer in [world.share(&world.bob, 1, &file).await, world.update(&world.bob, entry, &file).await] {
+        for path in [world.own(1), format!("/api/v1/meetings/{entry}/file")] {
+            let answer = world.put(&world.bob, &path, "", &file).await;
             assert_eq!((answer.status, answer.json()["error"]["code"].as_str()), (status, Some(code)), "{what}");
             let said = String::from_utf8_lossy(&answer.body).into_owned();
             assert!(!MARKS.iter().any(|mark| said.contains(mark)), "{what}: {said}");
@@ -793,22 +852,17 @@ async fn a_slow_or_cut_file_is_given_up_on() {
 #[tokio::test]
 async fn a_person_has_two_uploads_in_progress_at_most() {
     let world = World::new().await;
-    let mut held = Vec::new();
-    for n in [1, 2] {
-        let mut stream = world.begin(&world.bob, "PUT", &world.own(n), "Content-Length: 1000\r\n").await;
-        stream.write_all(b"PK").await.unwrap();
-        held.push(stream);
-    }
-    sleep(Duration::from_millis(200)).await;
+    let mut held = vec![world.awaited(&world.bob, 1, 1000).await, world.awaited(&world.bob, 2, 1000).await];
     let limited = world.share(&world.bob, 3, &written(&hour(10), full(3))).await;
     limited.refused(429, "rate_limited");
     assert_eq!(limited.header("retry-after"), Some("5"));
-    assert_eq!(world.metric("khairan_limits_reached_total{limit=\"uploads_in_progress\"}").await, 1);
+    world.share(&world.bob, 3, &written(&hour(10), full(3))).await.refused(429, "rate_limited");
+    assert_eq!(world.metric("khairan_limits_reached_total{limit=\"uploads_in_progress\"}").await, 2);
+    assert_eq!(world.told_of("uploads_in_progress"), [world.bob.id()], "the log is told once");
     // Somebody else is not held back, and neither is this person once one of theirs is over.
     world.share(&world.ada, 3, &written(&hour(10), full(3))).await.shared("created");
     held.pop();
-    sleep(Duration::from_millis(200)).await;
-    world.share(&world.bob, 3, &written(&hour(10), full(3))).await.shared("created");
+    until(async || world.share(&world.bob, 3, &written(&hour(10), full(3))).await.status == 200).await;
 }
 
 #[tokio::test]
@@ -830,30 +884,47 @@ async fn a_person_sends_so_many_files_a_minute_and_only_where_they_may() {
 }
 
 /// The files being received hold so much memory and no more: past it, the next waits, and then is told
-/// to come back.
+/// to come back. Large ones have room of their own, which they take once they are large: an ordinary file
+/// passes beside them, and beside those that are announced and do not come.
 #[tokio::test]
 async fn the_memory_of_uploads_is_bounded() {
     let limits = Limits { upload_turn: Duration::from_millis(300), ..Limits::default() };
     let world = World::with(Setup { limits, ..Setup::default() }).await;
-    let mut held = Vec::new();
-    // Four of the largest files, one of which does not say how long it is.
-    for (who, n) in [(&world.ada, 1), (&world.ada, 2), (&world.bob, 1), (&world.bob, 2)] {
-        let length = if held.is_empty() { "Transfer-Encoding: chunked".to_owned() } else { format!("Content-Length: {MAX_FILE_BYTES}") };
-        held.push(world.begin(who, "PUT", &world.own(n), &format!("{length}\r\n")).await);
-    }
-    sleep(Duration::from_millis(100)).await;
     world.give(&world.zoe, Role::Contributor).await;
-    let file = written(&hour(10), full(3));
-    world.share(&world.zoe, 3, &file).await.refused(503, "unavailable");
-    assert_eq!(world.metric("khairan_limits_reached_total{limit=\"uploads_memory\"}").await, 1);
+    world.give(&world.dan, Role::Contributor).await;
+    let mut held = Vec::new();
+    for (who, n) in [(&world.ada, 1), (&world.ada, 2), (&world.bob, 1), (&world.bob, 2)] {
+        held.push(world.awaited(who, n, MAX_FILE_BYTES).await);
+    }
+    // Four of the largest files are announced: an ordinary file passes, and a large one.
+    let large = vec![b'x'; 2 << 20];
+    world.share(&world.zoe, 3, &written(&hour(10), full(3))).await.shared("created");
+    world.share(&world.zoe, 4, &large).await.refused(422, "invalid_file");
+    // Three of them are coming, and one does not say how long it is.
     held.pop();
-    world.share(&world.zoe, 3, &file).await.shared("created");
-}
-
-/// A meeting that takes the reader a while, for its size.
-fn heavy(n: usize, segments: usize) -> Vec<u8> {
-    let said = SharedSegment { ts: hour(9), t0: None, t1: None, speaker: "S".to_owned(), text: String::new() };
-    meeting_file(SharedMeeting { segments: vec![said; segments], ..bare(n) })
+    for stream in &mut held[1..] {
+        stream.write_all(&large).await.unwrap();
+    }
+    held[0] = world.begin(&world.ada, "PUT", &world.own(1), "Transfer-Encoding: chunked\r\n").await;
+    held[0].write_all(format!("{:x}\r\n", MAX_FILE_BYTES).as_bytes()).await.unwrap();
+    held[0].write_all(&large).await.unwrap();
+    until(async || {
+        world.passed.fetch_add(60, Ordering::SeqCst);
+        world.share(&world.zoe, 4, &vec![b'x'; MAX_FILE_BYTES]).await.status == 503
+    })
+    .await;
+    assert_eq!(world.metric("khairan_limits_reached_total{limit=\"uploads_memory\"}").await, 1);
+    assert_eq!(world.told_of("uploads_memory"), [world.zoe.id()]);
+    world.share(&world.zoe, 4, &vec![b'x'; MAX_FILE_BYTES]).await.refused(503, "unavailable");
+    world.share(&world.dan, 4, &vec![b'x'; MAX_FILE_BYTES]).await.refused(503, "unavailable");
+    assert_eq!(world.told_of("uploads_memory"), [world.zoe.id(), world.dan.id()], "once for each person");
+    world.share(&world.zoe, 5, &written(&hour(10), full(5))).await.shared("created");
+    held.pop();
+    until(async || {
+        world.passed.fetch_add(60, Ordering::SeqCst);
+        world.share(&world.zoe, 4, &large).await.status == 422
+    })
+    .await;
 }
 
 /// Files are read one at a time, and one whose client left keeps its place to its end: sending and
@@ -862,40 +933,59 @@ fn heavy(n: usize, segments: usize) -> Vec<u8> {
 async fn a_file_being_read_keeps_its_place_when_its_client_leaves() {
     let limits = Limits { upload_turn: Duration::from_millis(100), ..Limits::default() };
     let world = World::with(Setup { limits, ..Setup::default() }).await;
-    let (long, short) = (heavy(1, 200_000), written(&hour(10), full(2)));
-    let mut stream = world.begin(&world.bob, "PUT", &world.own(1), &format!("Content-Length: {}\r\n", long.len())).await;
-    stream.write_all(&long).await.unwrap();
-    sleep(Duration::from_millis(200)).await;
+    let short = written(&hour(10), full(2));
+    let (stream, release) = world.being_read(&world.bob, 1, &written(&hour(10), full(1))).await;
     drop(stream);
-    sleep(Duration::from_millis(50)).await;
-    world.share(&world.ada, 2, &short).await.refused(503, "unavailable");
-    assert_eq!(world.metric("khairan_limits_reached_total{limit=\"uploads_reading\"}").await, 1);
-    // The person's count is held as well.
-    let second = world.begin(&world.bob, "PUT", &world.own(3), "Content-Length: 1000\r\n").await;
-    sleep(Duration::from_millis(50)).await;
-    world.share(&world.bob, 2, &short).await.refused(429, "rate_limited");
-    drop(second);
-    let started = Instant::now();
-    while world.share(&world.ada, 2, &short).await.status != 200 {
-        assert!(started.elapsed() < Duration::from_secs(60), "the place never came back");
-        world.passed.fetch_add(60, Ordering::SeqCst);
+    // Long enough for the server to know that the client left, which nothing tells from outside.
+    sleep(Duration::from_millis(200)).await;
+    for _ in 0..2 {
+        world.share(&world.ada, 2, &short).await.refused(503, "unavailable");
     }
+    assert_eq!(world.metric("khairan_limits_reached_total{limit=\"uploads_reading\"}").await, 2);
+    assert_eq!(world.told_of("uploads_reading"), [world.ada.id()], "the log is told once");
+    // The person's count is held as well.
+    let second = world.awaited(&world.bob, 3, 1000).await;
+    world.share(&world.bob, 2, &short).await.refused(429, "rate_limited");
+    drop((second, release));
+    until(async || world.share(&world.ada, 2, &short).await.status == 200).await;
 }
 
 /// Files are read off the threads that serve: with one such thread, others are answered meanwhile.
 #[tokio::test]
 async fn the_others_are_served_while_a_file_is_read() {
     let world = World::new().await;
-    let long = heavy(1, 200_000);
-    let mut stream = world.begin(&world.bob, "PUT", &world.own(1), &format!("Content-Length: {}\r\n", long.len())).await;
-    stream.write_all(&long).await.unwrap();
-    let reading = tokio::spawn(answer(stream));
-    sleep(Duration::from_millis(100)).await;
+    let (stream, release) = world.being_read(&world.bob, 1, &written(&hour(10), full(1))).await;
     for _ in 0..3 {
-        assert_eq!(world.call(&world.cleo, "GET", "/api/v1/me").await.status, 200);
+        assert_eq!(world.call(&world.cleo, "GET", "/api/v1/server").await.status, 200);
+        assert_eq!(world.stored(&world.cleo, &files::id(9)).await.status, 404);
     }
-    assert!(!reading.is_finished(), "the file was read too fast for this to show anything");
-    reading.await.unwrap().shared("created");
+    release.send(()).expect("the reading waited, and is still there");
+    answer(stream).await.shared("created");
+}
+
+/// What reading the files of one person takes is bounded, however many they are: past it they come back
+/// later, and the others go on.
+#[tokio::test]
+async fn a_person_has_so_much_reading_time_and_then_comes_back() {
+    let limits = Limits { upload_reading: Duration::from_millis(1), ..Limits::default() };
+    let world = World::with(Setup { limits, ..Setup::default() }).await;
+    let file = |n: usize| written(&hour(10), full(n));
+    // The second is sent before the first is read: it is refused once it is its turn.
+    let (first, release) = world.being_read(&world.bob, 1, &file(1)).await;
+    let mut second = world.awaited(&world.bob, 2, file(2).len()).await;
+    second.write_all(&file(2)).await.unwrap();
+    drop(release);
+    answer(first).await.shared("created");
+    answer(second).await.refused(429, "rate_limited");
+    // The third is not even received.
+    let third = answer(world.begin(&world.bob, "PUT", &world.own(3), "Content-Length: 1000\r\n").await).await;
+    third.refused(429, "rate_limited");
+    assert!((1..=600).contains(&third.header("retry-after").unwrap().parse::<u64>().unwrap()));
+    assert_eq!(world.metric("khairan_limits_reached_total{limit=\"uploads_reading_time\"}").await, 2);
+    assert_eq!(world.told_of("uploads_reading_time"), [world.bob.id()], "the log is told once");
+    world.share(&world.ada, 3, &file(3)).await.shared("created");
+    world.passed.store(600, Ordering::SeqCst);
+    world.share(&world.bob, 2, &file(2)).await.shared("created");
 }
 
 #[tokio::test]

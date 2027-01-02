@@ -298,7 +298,7 @@ pub(crate) fn heavy_file(shape: &str, n: usize) -> (Vec<u8>, usize) {
         let mut draw = draws(n);
         (0..20_000).map(|_| char::from(of[draw(of.len())])).collect::<String>()
     };
-    let (count, text): (usize, Box<dyn Fn(usize) -> String>) = match shape {
+    let (count, text): (usize, Box<dyn Fn(usize) -> String + '_>) = match shape {
         // Not heavy: half an hour of a meeting, and then one of eight hours.
         "small" => (300, Box::new(|n| words(n, 120))),
         "day" => (5_000, Box::new(|n| words(n, 120))),
@@ -308,10 +308,12 @@ pub(crate) fn heavy_file(shape: &str, n: usize) -> (Vec<u8>, usize) {
         "accents" => (3_200, Box::new(|_| "é".repeat(19_900))),
         // As large as a file gets, compressed.
         "words" => (4_500, Box::new(|n| words(n, 14_000))),
-        // Few letters at random: every place looks like many others, which is what compressing costs the most.
-        "two letters" => (6_400, Box::new(|n| letters(n, b"ab"))),
-        "three letters" => (6_400, Box::new(|n| letters(n, b"abc"))),
-        other => panic!("{other}"),
+        // `letters abc`: those letters at random. With few of them every place looks like many others, which is
+        // what compressing costs the most.
+        other => {
+            let of = other.strip_prefix("letters ").unwrap_or_else(|| panic!("{other}"));
+            (6_400, Box::new(|n| letters(n, of.as_bytes())))
+        }
     };
     let listed = ticked(manifest(KIND_MEETING, vec![id(n)]));
     let mut zip = ZipWriter::new(Cursor::new(vec![]));

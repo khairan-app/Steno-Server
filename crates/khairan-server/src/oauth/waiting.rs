@@ -287,6 +287,11 @@ impl<K: Copy + Eq + Hash> Rate<K> {
     }
 
     pub(crate) fn count(&mut self, client: K, now: SystemTime) {
+        self.add(client, 1, now);
+    }
+
+    /// Counts `n` at once, of what is measured and not counted one by one.
+    pub(crate) fn add(&mut self, client: K, n: u32, now: SystemTime) {
         if !self.seen.contains_key(&client) && self.seen.len() >= MOST_RATED {
             let window = self.window;
             self.seen.retain(|_, (start, ..)| fresh(*start, now, window));
@@ -299,7 +304,7 @@ impl<K: Copy + Eq + Hash> Rate<K> {
         if !fresh(seen.0, now, self.window) {
             *seen = (now, 0, false);
         }
-        seen.1 = seen.1.saturating_add(1);
+        seen.1 = seen.1.saturating_add(n);
     }
 
     /// Notes that this client is told it is over. `true` the first time in its window.

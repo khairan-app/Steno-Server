@@ -17,8 +17,9 @@ use khairan_server_store::{Right, Role, SignIn, Store, Time};
 
 /// The program to measure.
 const SERVER: &str = "KHAIRAN_SERVER";
-/// What its process may take at most, in MiB: the figure docs/operating.md rests on.
-const MOST: usize = 1_024;
+/// What its process may take at most, in MiB: one reading, and the files that wait for theirs. The server of
+/// docs/operating.md has twice that.
+const MOST: usize = 512;
 
 struct Server {
     child: Child,
@@ -134,9 +135,13 @@ fn files_made_to_be_heavy_take_so_much_memory_and_no_more() {
         let took = server.share(token, n, &long(n));
         seen("one long file", &mut held, took);
     }
-    for (what, shape, together, times) in
-        [("two long files at once", "long", 2, 15), ("three files of 30 MB at once", "three letters", 3, 1)]
-    {
+    for (what, shape, together, times) in [
+        ("two long files at once", "long", 2, 15),
+        ("one of 200,000 sentences", "many", 1, 1),
+        ("one with accents only", "accents", 1, 1),
+        ("one of ordinary words, 30 MB", "words", 1, 1),
+        ("three files of 30 MB at once", "letters abc", 3, 1),
+    ] {
         for _ in 0..times {
             let sent: Vec<_> = people.by_ref().take(together).map(|(n, token)| (n, token, heavy_file(shape, n).0)).collect();
             let start = Instant::now();
