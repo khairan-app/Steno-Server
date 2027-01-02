@@ -3,7 +3,7 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use khairan_server_store::Time;
+use khairan_server_store::{TEST_HOOKS, Time};
 
 /// The date of the sources, set by `build.rs` from `SOURCE_DATE_EPOCH` or the commit, never from
 /// the clock: the same sources give the same binary. `None` when the build had neither.
@@ -12,11 +12,12 @@ pub fn built_at() -> Option<Time> {
     Some(Time::from_millis(seconds.checked_mul(1000)?))
 }
 
-/// The line of the `version` command.
+/// The line of the `version` command. A program built with what the tests need says so: `.github/workflows` refuse it.
 pub fn line() -> String {
     let date = built_at().and_then(|built| built.rfc3339().get(..10).map(str::to_owned));
     let date = date.map_or_else(|| "build date unknown".to_owned(), |date| format!("built from sources of {date}"));
-    format!("khairan-server {}, {date}", env!("CARGO_PKG_VERSION"))
+    let hooks = if TEST_HOOKS { ", with the hooks of its tests: not to be installed" } else { "" };
+    format!("khairan-server {}, {date}{hooks}", env!("CARGO_PKG_VERSION"))
 }
 
 /// Whether the sources are more than `days` old at `now`. Never without a date of both.

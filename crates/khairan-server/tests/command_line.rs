@@ -18,6 +18,14 @@ fn version_prints_the_version_and_nothing_else() {
     assert!(out.stderr.is_empty());
 }
 
+/// The tests turn on the store's feature `test-hooks`, for this program too. The CI and the release look for the end of
+/// this line in what is installed, where it must not be.
+#[test]
+fn a_program_built_with_the_hooks_of_the_tests_says_so() {
+    let said = String::from_utf8(run(&["version"]).stdout).unwrap();
+    assert!(said.ends_with(", with the hooks of its tests: not to be installed\n"), "{said}");
+}
+
 #[test]
 fn a_command_that_is_not_known_fails_and_says_so() {
     let out = run(&["start"]);

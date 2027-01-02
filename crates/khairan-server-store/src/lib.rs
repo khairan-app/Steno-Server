@@ -68,6 +68,10 @@ pub use value::{FileHash, Id, Time, cleaned, is_unclean};
 
 use files::Files;
 
+/// Whether this was built with what the tests need, which lets a file in that nothing checked. `khairan-server version`
+/// says it, and the CI and the release refuse a program that does.
+pub const TEST_HOOKS: bool = cfg!(feature = "test-hooks");
+
 /// Under this much free space no file is taken, so that reads and their audit events go on. A
 /// shared file is at most 32 MB and an event under 1 kB: 1 GiB leaves a large company reading for
 /// weeks while the operator makes room, and holds the copy of the database an update makes.
