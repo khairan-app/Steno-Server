@@ -239,7 +239,8 @@ Do not settle these in code, in a pull request or in documentation. Write them u
   written again (docs/design.md, section 7). A project goes through `khairan_file::check_project`, which gives each of its
   meetings to `check_meeting`: a new check of a meeting goes there and nowhere else. `clippy.toml` refuses
   `CheckedMeeting::new` and `CheckedProject::new` elsewhere. `for_tests` is
-  there only with the store's feature `test-hooks`, which dev-dependencies alone may turn on.
+  there only with the store's feature `test-hooks`, which dev-dependencies alone may turn on, and `fuzz/`, a workspace
+  apart of which nothing is in the server. The CI and the release refuse a program built with it.
 - The limits of uploads rest on what a file costs to check (docs/design.md, section 12). Measure it again when the reader
   or `zip` changes: `what_an_upload_costs_to_check`, in `tests/khairan_file.rs`, says how. What it takes in memory is
   measured by `tests/upload_memory.rs`, which `.github/image-test.sh` runs on the program of the image: another allocator
