@@ -1816,20 +1816,20 @@ change is refused. A release is not measured again: its commit is one that the C
 | At most, 30 files of one letter all along, one after the other, then two at a time 15 times | 313 | 314 |
 | At most, 200,000 sentences of one letter | 405 | 406 |
 | At most, the same of letters at random, 27 MB received, and three files of 30 MB at once | 430 | 431 |
-| At most, that meeting in a project, by a clock that is ahead or not, and a year of a project | **431** | **432** |
+| At most, that meeting in a project, by a clock that is ahead or not, or with a false size, and a year of a project | **432** | **433** |
 | At most, three such projects at once: one is read, two wait with 27 MB each | **485** | **486** |
 
 The 200,000 sentences are what takes the most. Dated by a clock that is ahead, a file is read twice, and takes no more.
 A project takes no more than its largest meeting alone: each meeting is set apart, still compressed, and the file received
 is let go before the first is read. What a file says of the size of its meetings is not believed: one that says it
-falsely takes no more. Kept until the end, the file received made it 512 on amd64.
+falsely takes one more MiB. Kept until the end, the file received made it 512 on amd64.
 
 The binary is linked with musl, whose allocator gives back what a reading frees. **That of macOS keeps it**: the same
 program built there grew to 3.7 GB over thirty files, and came down later by itself. A server built on a Mac is for
 trying. A build with glibc was not measured.
 
-**Why one at a time**: the worst reading makes the process 453 MB (432 MiB). With 128 MB of files received and 165 MB for
-the rest of the service (5,000 people, `operating.md`, measured on a Mac), that is 746 MB by addition. **1 GB of memory**
+**Why one at a time**: the worst reading makes the process 454 MB (433 MiB). With 128 MB of files received and 165 MB for
+the rest of the service (5,000 people, `operating.md`, measured on a Mac), that is 747 MB by addition. **1 GB of memory**
 is what `operating.md` recommends; a second reading at once would go past it.
 
 **What one person can take.** Turns go around the people who wait: a file waits for the one being read, and for one of

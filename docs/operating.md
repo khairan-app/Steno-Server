@@ -81,8 +81,8 @@ above expects, so that nobody meets it in ordinary use and a script does:
 
 **2 processor cores and 1 GB of memory**: the table is far under it, and the rest is for the files that people share.
 An ordinary one is checked in a few milliseconds. One made to be heavy, which only somebody of the company who may share
-can send, takes some 453 MB for a few seconds, so the server checks one file at a time. With the files that wait
-(128 MB at most) and the service itself, that is 746 MB. The 453 MB were measured on Linux, on the program of the image
+can send, takes some 454 MB for a few seconds, so the server checks one file at a time. With the files that wait
+(128 MB at most) and the service itself, that is 747 MB. The 454 MB were measured on Linux, on the program of the image
 ([`design.md`](design.md), section 12), and hold for it alone: built from its sources on a Mac, it went up to 3.7 GB.
 
 An answer to « what is there »
