@@ -119,7 +119,8 @@ jobs:
       - name: It starts, and needs no library of the system
         run: |
           bin=target/$TARGET/release/khairan-server
-          "$bin" version
+          # Exactly this line: a program built with the store's `test-hooks` adds to it, and is not one to install.
+          "$bin" version | tee /dev/stderr | grep -Eqx 'khairan-server [0-9.]+, built from sources of [0-9-]{10}'
           if readelf --dynamic "$bin" | grep NEEDED; then exit 1; fi
       - name: Archive, notices and lists of components
         run: |

@@ -19,7 +19,8 @@ subtle = { version = "2.6.1", default-features = false }
 
 [features]
 # What tests need and the server must not have: a file that nothing checked, a disk said to be full.
-# Only `dev-dependencies` ask for it, so `cargo build` never does.
+# Only `dev-dependencies` and `fuzz/`, a workspace apart, ask for it, so `cargo build` never does. The CI and the release
+# refuse a program that has it (`TEST_HOOKS`).
 test-hooks = []
 
 [dev-dependencies]

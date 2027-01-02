@@ -32,6 +32,13 @@ impl CheckedProject {
     pub fn for_tests(template: Vec<u8>, meetings: Vec<CheckedMeeting>) -> Self {
         Self::new(template, meetings)
     }
+
+    /// The file of the template and the meetings that the store would keep. Not in the server that is built for use, as
+    /// [`CheckedMeeting::file_for_tests`].
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn files_for_tests(&self) -> (&[u8], &[CheckedMeeting]) {
+        (&self.template, &self.meetings)
+    }
 }
 
 impl std::fmt::Debug for CheckedProject {

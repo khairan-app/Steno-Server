@@ -21,7 +21,7 @@ hyper = { version = "1.13.1", default-features = false, features = ["server", "h
 hyper-util = { version = "0.1.22", default-features = false, features = ["tokio", "service"] }
 jsonwebtoken = { version = "12.0.0", default-features = false, features = ["aws_lc_rs"] }
 # The app's reader of `.khairan` files (MIT; D-031 of the app repository, docs/design.md section 12),
-# pinned to a commit: raise `rev` on purpose, never a branch.
+# pinned to a commit: raise `rev` on purpose, never a branch, and in fuzz/Cargo.toml too.
 khairan-format = { git = "https://github.com/khairan-app/khairan", rev = "2aef2f0878473b22d2ebe054bd80e627902f7ea4", version = "2.1.1" }
 khairan-server-outbound = { path = "../khairan-server-outbound" }
 khairan-server-store = { path = "../khairan-server-store" }

@@ -34,6 +34,7 @@ Where things are:
 - `fixtures/contract/`: the app's requests and the server's whole answers, one file per case, played by
   `crates/khairan-server/tests/contract.rs`. A change of these files is a change of the contract and goes
   with a pull request in the app repository;
+- `fuzz/`: the fuzz targets of what reads an upload, a workspace apart with a nightly compiler (`scripts/fuzz.sh` runs them);
 - `web/`: the web application (Svelte), built into the server's binary. `web/src/from-app/` is a copy
   from the app, under MIT, and says what was changed.
 
@@ -56,6 +57,17 @@ CARGO_BUILD_WARNINGS=deny cargo clippy --workspace --all-targets -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --document-private-items
 cargo deny check       # advisories, licences, sources, forbidden crates (deny.toml)
 ```
+
+When what reads an upload changed (`khairan_file.rs`, `khairan-format`, `zip`), a minute for each fuzz target:
+
+```bash
+(cd fuzz && cargo install --locked cargo-fuzz --version 0.13.2)   # once; rustup gets the nightly compiler by itself
+sh scripts/fuzz.sh                                # every target; `sh scripts/fuzz.sh 600 content`: one, for longer
+sh scripts/fuzz.sh replay content <file>          # one file that was found
+```
+
+**What a target finds may be a flaw of servers in service**: say nothing of it in a commit, a pull request or an issue
+before the maintainer has seen it (`docs/design.md`, section 7).
 
 In `web/`, when it or the pages' serving changed:
 
@@ -239,7 +251,11 @@ Do not settle these in code, in a pull request or in documentation. Write them u
   written again (docs/design.md, section 7). A project goes through `khairan_file::check_project`, which gives each of its
   meetings to `check_meeting`: a new check of a meeting goes there and nowhere else. `clippy.toml` refuses
   `CheckedMeeting::new` and `CheckedProject::new` elsewhere. `for_tests` is
-  there only with the store's feature `test-hooks`, which dev-dependencies alone may turn on.
+  there only with the store's feature `test-hooks`, which dev-dependencies alone may turn on, and `fuzz/`, a workspace
+  apart of which nothing is in the server. The CI and the release refuse a program built with it.
+- A new check of an upload gets its line in `fuzz/src/checks.rs`, which shares no code with the server on purpose, and its
+  way to be wrong in `fuzz/src/made.rs`. A field that the format gains is added to both. `fuzz/Cargo.lock` is not kept: the
+  script makes it from the root's.
 - The limits of uploads rest on what a file costs to check (docs/design.md, section 12). Measure it again when the reader
   or `zip` changes: `what_an_upload_costs_to_check`, in `tests/khairan_file.rs`, says how. What it takes in memory is
   measured by `tests/upload_memory.rs`, which `.github/image-test.sh` runs on the program of the image: another allocator

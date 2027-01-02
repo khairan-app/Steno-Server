@@ -733,6 +733,32 @@ fn what_an_upload_costs_to_check() {
     println!("{shape}: {sent} bytes, {unzipped} once decompressed; checked and written again in {:?}", start.elapsed());
 }
 
+/// The app's reader keeps the last, and so does the route of a meeting. That of a project reads the manifest itself too, and
+/// so does the second look at a file whose clock is ahead (docs/design.md, section 7).
+#[test]
+fn a_manifest_field_given_twice_is_refused_for_a_project() {
+    let (company, now) = (rules(true, None), Time::from_rfc3339("2026-01-02T12:00:00Z").unwrap());
+    let given = |kind: &str, exported_at: &str, times: usize| {
+        let listed = Manifest { exported_at: exported_at.into(), ..manifest(kind, vec![id(1)]) };
+        let twice = format!("{{{}", r#""sender":"Grace Example","#.repeat(times - 1));
+        let text = serde_json::to_string(&listed).unwrap().replacen('{', &twice, 1);
+        let meeting = (format!("meetings/{}.json", id(1)), serde_json::to_vec(&bare(1)).unwrap());
+        let template = serde_json::to_vec(&project()).unwrap();
+        let mut entries = vec![("manifest.json", text.as_bytes()), (&*meeting.0, &*meeting.1)];
+        if kind == KIND_PROJECT {
+            entries.insert(1, ("project.json", &template));
+        }
+        zip_of(&entries)
+    };
+    let asked = Asked { share_id: Id::parse(&id(1)).unwrap(), now, most_bytes: MAX_FILE_BYTES };
+    let meeting = |at: &str, times| khairan_file::check_meeting(given(KIND_MEETING, at, times), &company, &asked).map(|_| ());
+    let project = |at: &str, times| khairan_file::check_project(given(KIND_PROJECT, at, times), &company, now, MAX_FILE_BYTES).map(|_| ());
+    let (on_time, far_ahead) = ("2026-01-02T10:00:00Z", "2126-01-09T10:00:00Z");
+    assert_eq!([meeting(on_time, 1), meeting(on_time, 2)], [Ok(()), Ok(())]);
+    assert_eq!([project(on_time, 1), project(on_time, 2)], [Ok(()), Err(Refused::Invalid)]);
+    assert_eq!([meeting(far_ahead, 1), meeting(far_ahead, 2)], [Err(Refused::ClockAhead), Err(Refused::Invalid)]);
+}
+
 /// The `zip` of the app at the pinned commit, by its own `Cargo.lock`: what wrote [`BY_THE_APP`].
 const APP_ZIP: &str = "9.10.0";
 

@@ -1,0 +1,6 @@
+# The sanitizers of cargo-fuzz need a nightly compiler: this one and no other, here only. Raised on purpose, with the
+# version of cargo-fuzz in scripts/fuzz.sh.
+[toolchain]
+channel = "nightly-2026-12-20"
+profile = "minimal"
+components = ["clippy"]
