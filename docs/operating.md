@@ -78,11 +78,11 @@ above expects, so that nobody meets it in ordinary use and a script does:
 | 500 | 34 MB | 58 MB | 500 answers in 1.3 s | 178 |
 | 5,000 | 136 MB | 165 MB | 5,000 answers in 19 s | 167 |
 
-**2 processor cores and 2 GB of memory**: the table is far under it, and the rest is for the files that people share.
-An ordinary one is checked in about 2 ms. One made to be heavy, which only somebody of the company who may share can
-send, took the server up to 920 MB for about a second, so it checks one file at a time. With the files that wait
-(128 MB at most) and the service itself, that is 1.2 GB. With less memory the system may stop the server on such a
-file. How it was measured: [`design.md`](design.md), section 12.
+**2 processor cores and 1 GB of memory**: the table is far under it, and the rest is for the files that people share.
+An ordinary one is checked in a few milliseconds. One made to be heavy, which only somebody of the company who may share
+can send, takes some 425 MB for a second or two, so the server checks one file at a time. With the files that wait
+(128 MB at most) and the service itself, that is 720 MB. The 425 MB were measured on Linux, on the program of the image
+([`design.md`](design.md), section 12), and hold for it alone: built from its sources on a Mac, it went up to 3.7 GB.
 
 An answer to « what is there »
 for a project of 2,000 meetings takes about 10 ms of processor, a meeting received about 2 ms. With
@@ -106,7 +106,9 @@ the other way for a large company.
   teams to start a new project.
 - One computer gets at most 500 projects and 50,000 meetings, one manifest a minute and 5,000 files in
   10 minutes; a person stays signed in on 20 computers and 20 browsers.
-- One person sends at most 2 files at once, 30 a minute and 500 a day. A file has two minutes to arrive, which takes
+- One person sends at most 2 files at once, 30 a minute and 2,000 a day, refused ones included: a project of 300
+  meetings takes 10 minutes. Their files take at most 30 s to check in 10 minutes, which only files made to be slow
+  reach. A file has two minutes to arrive, which takes
   2.3 Mbit/s for one of 32 MB. `max_file_bytes` lowers that size. A proxy in front of the server must let a body of
   that size through.
 - Not measured: a Linux server and its disks; TLS; many people sharing at once; the pages;
@@ -550,7 +552,7 @@ title or a token. The server keeps no log file: keeping and rotating them is you
 | `sign_in_ended` | The provider's refusal, or its silence for a day, ended a device or a browser's session |
 | `sign_in_refused` | Somebody came back from the provider to a sign-in their browser did not start, or too late; or pressed on a page already answered, left more than five minutes, or that was not this server's |
 | `request` with a `fault` about room or a storage limit | A share was refused (`409`): the fault says which limit, or that the disk is short |
-| `limit_reached` | Somebody, or a script, went past `limit` (one line a window): `person` or `device` says who. One person often: look at their computers. `sign_in_starts` from a whole company: the proxy is not declared. `sign_ins`: one person signed in more than 10 times in a minute or 100 in a day, which a script does. `uploads`, `uploads_in_progress`: one person sends many files. `uploads_memory`, `uploads_reading`: the server had too many files in hand and asked somebody to come back (`503`); if it lasts, look for who sends heavy ones |
+| `limit_reached` | Somebody, or a script, went past `limit` (one line a window): `person` or `device` says who. One person often: look at their computers. `sign_in_starts` from a whole company: the proxy is not declared. `sign_ins`: one person signed in more than 10 times in a minute or 100 in a day, which a script does. `uploads`, `uploads_in_progress`: one person sends many files. `uploads_reading_time`: theirs are very slow to check, which the app does not make: look at what sends them. `uploads_memory`, `uploads_reading`: the server had too many files in hand and asked `person` to come back (`503`), who may not be the cause; if it lasts, look for who sends many, or has `uploads_reading_time` |
 | `connection_refused` | With `reverse_proxy.addresses`, something that is not listed connected (`family`: `ipv4` or `ipv6`). If nobody can reach the server, it is your proxy: list its address, in that family (section 3). One line a minute at most |
 | `forwarded_address_ignored` | A proxy that is not in `reverse_proxy.addresses` sent `X-Forwarded-For`. Put its address there; until then everybody behind it shares one sign-in limit |
 | `team_settings_loaded` | The team settings were read. `excluded_titles`: how many words of `privacy.excluded_titles` are in effect. Zero when you wrote some: look at the spelling of the key (section 3) |
@@ -569,7 +571,7 @@ told why:
 | `excluded_title`, `transcript_forbidden` | Your own rules (section 3). Often, after a change of them: computers that have not received it yet |
 | `confidential`, `transcript_not_ticked`, `unexpected_content`, `another_meeting` | The app never sends such a file. Once: look at that computer's version. Often: somebody makes files by hand |
 | `newer_format` | The app is newer than this server: update the server |
-| `clock_ahead` | The clock of that computer, or of the server, is wrong by more than 5 minutes |
+| `clock_ahead` | The clock of that computer, or of the server, is wrong by more than 5 minutes, or by years |
 | `too_large`, `protected`, `invalid` | Over `max_file_bytes`, with a password, or not a file the server can read |
 | `storage_full` | A storage limit, or the disk: `fault` says which |
 | `outdated`, `conflict`, `archived`, `limit_reached`, `forbidden`, `not_found`, `not_yours`, `not_shared` | Ordinary answers: an older version, a project that is archived or full, a right that is not there |

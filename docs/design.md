@@ -1007,7 +1007,8 @@ app**, using the app's MIT reading code (section 12), and adds:
   transcripts are forbidden, refuse the file (`transcript_forbidden` for the latter);
 - the meeting share id in the path matches the file, and the person may share into the project of the
   path;
-- `exported_at` is not more than 5 minutes after the server's clock (`clock_ahead`, #110). It comes from
+- `exported_at` is not more than 5 minutes after the server's clock (`clock_ahead`, #110), and that is the answer
+  however far ahead it is. It comes from
   the computer: kept, a date a year ahead would make every later correction `outdated`. The server
   orders the versions of one entry with it, and nothing else: "shared on" and "updated on" come from
   its own `uploaded at`.
@@ -1043,7 +1044,7 @@ replacement only, and any other value is refused (`400`) rather than taken for a
 | A transcript that was not ticked (G4) | `422 invalid_file` | `transcript_not_ticked` |
 | A transcript when they are forbidden (G4) | `422 transcript_forbidden` | `transcript_forbidden` |
 | A project file, or another meeting than the one named | `422 invalid_file` | `another_meeting` |
-| Dated more than 5 minutes ahead | `422 clock_ahead` | `clock_ahead` |
+| Dated more than 5 minutes ahead, by minutes or by years | `422 clock_ahead` | `clock_ahead` |
 | Anything else that is not a valid file | `422 invalid_file` | `invalid` |
 | By the store: `forbidden`, `not_found`, `not_yours`, `not_shared`, `archived`, `conflict`, `outdated`, `limit_reached`, `storage_full` | its own | the same word |
 
@@ -1057,6 +1058,10 @@ replacement only, and any other value is refused (`400`) rather than taken for a
   of one file, so that the change is seen when it is made.
 - **The fields of a newer app are lost until the server is updated.** What the server does not know, it does not write:
   the other computers do not get it, and it comes back only when the meeting is shared again after the update.
+- **A clock that is days ahead is a clock that is ahead.** The app's reader takes a file dated more than 24 hours ahead
+  for one that is not valid. The server then looks at it again with its own date in the place of the file's, and of the
+  checks of actions after it: if it could be taken, the answer is `clock_ahead`; if not, the file keeps the refusal it
+  had. Nothing of that second look is stored.
 - **`invalid_file`** is the answer for something else than the expected entries, and for a transcript that was not
   ticked. The contract has no code for them and does not change; the log and the metrics tell them apart.
 - **`unsupported_format`** is the answer for a file of a later version of the format, also when it holds another kind of
@@ -1643,7 +1648,8 @@ refused (`tests/company.rs`).
 | `token_refresh` | 10 rotations a minute for a device. A token that opens nothing is not counted |
 | `sync_interval` | 1 manifest a minute for a device |
 | `files` | 5,000 files asked for in 10 minutes for a device, `HEAD` included |
-| `uploads` | 30 files a minute and 500 a day for a person, counted once they may share there |
+| `uploads` | 30 files a minute and 2,000 a day for a person, counted once they may share there, refused or not |
+| `uploads_reading_time` | 30 s in 10 minutes for a person: how long their files took to check |
 | `uploads_in_progress` | 2 files at once for a person, from the first byte to the answer |
 | `sign_in_starts`, `token_guesses` | The two of section 5, for an address |
 
@@ -1672,7 +1678,7 @@ nobody.
 | `GET /web/api/people` | `people_search` | three characters, twenty answers, a project one manages |
 | every other method under `/web/api/…` | none | a session and its CSRF token |
 | `GET /metrics` | none | its own listener |
-| `PUT /api/v1/projects/{id}/meetings/{share_id}`, `PUT /api/v1/meetings/{entry}/file` | `uploads`, `uploads_in_progress` | the table below |
+| `PUT /api/v1/projects/{id}/meetings/{share_id}`, `PUT /api/v1/meetings/{entry}/file` | `uploads`, `uploads_reading_time`, `uploads_in_progress` | the table below |
 
 #### What an upload may cost (#43)
 
@@ -1681,34 +1687,74 @@ nobody.
 | Size of a file | `max_file_bytes`, 32 MB at most (the app's) | `413`, before a byte is read when the size is announced, as it grows when not |
 | The whole file | 120 s: 32 MB at 2.3 Mbit/s | `400` |
 | Between two pieces of it | 10 s | `400` |
-| Files in memory, received or waiting for their turn | 128 MB together, four of the largest | waits 30 s, then `503` |
-| Files read at once | **1** | waits 30 s, then `503` |
+| Files in memory, received or waiting for their turn: the first megabyte of each | 32 MB together | waits 30 s, then `503` |
+| The same, for each file larger than that, once more than a megabyte of it came | 96 MB together, three of the largest | waits 30 s, then `503` |
+| Files read at once | **1**, and one of each person at most in the line | waits 30 s, then `503` |
 | A person's files at once | 2 | `429` |
-| A person's files | 30 a minute, 500 a day | `429` |
+| A person's files | 30 a minute, 2,000 a day | `429` |
+| Time to check a person's files | 30 s in 10 minutes | `429` |
 | Reading on after an answer given before the end of the file, so that the client gets it | 5 s | the connection is closed |
 
 A place, its memory and its person's count are held until the work ends: a client that leaves in the middle of the
 reading frees nothing early. The reading has a thread of its own, and every other request is answered meanwhile. The
-`503` are in the log's `limit_reached` line as `uploads_memory` and `uploads_reading`.
+`503` are in the log's `limit_reached` line as `uploads_memory` and `uploads_reading`, with the person who was sent away.
+These two and `uploads_in_progress` have no window: each writes one line a minute at most for a person.
 
-**Measured** (`what_an_upload_costs_to_check`, by hand, each shape in a process of its own, release build, Apple M4 Max
-running macOS, **not on Linux**): to read a file, write it again and read that.
+**Time, measured** (`what_an_upload_costs_to_check`, by hand, release build, Apple M4 Max running macOS): to read a file,
+write it again and read that. About twenty shapes were tried; these are the two ordinary ones and the slowest of each kind.
 
-| The file | Received | Decompressed | Time | Most memory of the process |
-|---|---|---|---|---|
-| An ordinary meeting, 300 sentences | 20 kB | not noted | 2.3 ms | not noted |
-| One long text | 143 kB | 130 MB | 0.53 s | 761 to 920 MB |
-| 200,000 sentences | 500 kB | 125 MB | 0.70 to 0.75 s | 657 to 684 MB |
-| Accents only | 673 kB | 128 MB | 0.43 to 0.47 s | 554 to 733 MB |
-| Words that compress badly | 30 MB | 63 MB | 1.1 s | 339 MB |
+| The file | Received | Decompressed | Time |
+|---|---|---|---|
+| A meeting of half an hour, 300 sentences | 20 kB | under 1 MB | 3.4 ms |
+| A meeting of eight hours, 5,000 sentences | 312 kB | 1 MB | 16 ms |
+| One letter all along | 143 kB | 130 MB | 0.53 s |
+| 200,000 sentences | 500 kB | 125 MB | 0.79 s |
+| Accents only | 673 kB | 128 MB | 0.47 s |
+| Words that compress badly | 30 MB | 63 MB | 1.1 s |
+| Two letters at random | 20 MB | 128 MB | 3.1 s |
+| **Three letters at random**, the slowest found | 30 MB | 128 MB | **3.9 s** |
 
-**Why one at a time**: the worst reading, 920 MB, with 128 MB of files received and 165 MB for the rest of the service
-(5,000 people, `operating.md`), makes 1.2 GB. A second one at once would make 2.1 GB. An ordinary file takes its turn for
-2.3 ms, so the queue is felt only behind a file made for it. About 520 MB of the worst reading is content that is alive
-at once, by calculation: the allocator keeps the rest. **2 GB of memory** is what `operating.md` recommends.
+Compressing the file that is kept is what the last two cost.
 
-**What one person can take**: 30 files a minute of the slowest kind are 33 s of one processor in each minute, and hold
-the turn of the others as long; 500 are 9 minutes in a day.
+**Memory, measured on the program that is shipped**: `.github/image-test.sh` takes it out of the image at each change,
+on the Linux machines of the CI, and `upload_memory` sends it 68 files made to be heavy, by 40 people. Above 512 MiB, the
+change is refused. A release is not measured again: its commit is one that the CI passed.
+
+| On Linux, in MiB | arm64 | amd64 |
+|---|---|---|
+| At rest | 5 | 6 |
+| After each file | 8 to 9 | 9 to 10 |
+| At most, 30 files of one letter all along, one after the other, then two at a time 15 times | 313 | 314 |
+| At most, with the other shapes, and three files of 30 MB at once | **405** | **405** |
+
+The 200,000 sentences are what takes the most. Dated by a clock that is ahead, a file is read twice, and takes no more.
+
+The binary is linked with musl, whose allocator gives back what a reading frees. **That of macOS keeps it**: the same
+program built there grew to 3.7 GB over thirty files, and came down later by itself. A server built on a Mac is for
+trying. A build with glibc was not measured.
+
+**Why one at a time**: the worst reading makes the process 425 MB (405 MiB). With 128 MB of files received and 165 MB for
+the rest of the service (5,000 people, `operating.md`, measured on a Mac), that is 720 MB by addition. **1 GB of memory**
+is what `operating.md` recommends; a second reading at once would go past it.
+
+**What one person can take.** Turns go around the people who wait: a file waits for the one being read, and for one of
+each other person at most. And the files of one person take 30 s to check in 10 minutes at most, the last one being let
+to its end:
+
+- **Who shares never meets it.** At the rate of 30 files a minute, 300 ordinary files take 1 s in 10 minutes, and 300
+  meetings of eight hours take 5 s. On a processor four times slower, 4 s and 19 s.
+- **The worst use is a small part of one processor.** 30 s and one file of 3.9 s in 600 s are 6 % of a core; on a
+  processor four times slower, 30 s and 16 s are 8 %. The windows do not slide: twice that can come in a row, across two
+  of them.
+- **The others wait a few seconds**, for eight such files in 10 minutes, and not all day.
+
+**The day a company starts** (2,000 a day, 30 a minute): 300 meetings take a person 10 minutes, and a whole project,
+2,000 meetings, 67 minutes. A refused file counts too, or a script that is always refused would have no limit.
+
+**Who holds room and sends nothing.** A large file has its room once more than a megabyte of it came: to announce it is
+not enough, and ordinary files have room of their own. Residual: two people who really send three large files slowly
+keep other large ones waiting, two minutes at most each time. Sixteen people who send two files each, a byte at a time,
+do the same to everybody.
 
 Every route also has the bounds of the first table: size, time and connections. Calls to the store
 wait for one of 64 places, so work does not pile up behind a slow disk.
@@ -1775,7 +1821,7 @@ never a branch) and raised by hand: `deny.toml` lets that one address in. It bri
 in: bytes, then the content with the fields the reader knows checked, or a refusal: too large, written by
 a newer Khairan, protected by a password, holding something else than its text (#39), invalid, four for the
 company's rules (#42: G3 and G4), and two for the request (#43: another meeting, a clock ahead), all in section 7. The
-reader's limits are the app's, and no password is ever tried. Reading takes several times what the file decompresses to
+reader's limits are the app's, and no password is ever tried. Reading takes some three times what the file decompresses to
 in memory, so one file is read at once (What an upload may cost). The crate writes the file that is kept, too.
 
 The server depends on `zip` too (#39), the crate `khairan-format` reads archives with, whose interface does not list
@@ -1846,7 +1892,7 @@ has reviewed the server. That changes the day somebody does: `SECURITY.md` then 
 | A member, about what others did | Reads who received a meeting that is not theirs, or what the log says of somebody else | « My trace » answers about the session's own person only: no request names one; who received a meeting is told to who shared it, and to anybody else it is as none | `only_who_shared_a_meeting_is_told_who_received_it`, `removing_somebodys_meeting_does_not_make_it_ones_own` |
 | An administrator | Erases the name of somebody still there, or erases to hide what they did | A closed account only, and an event of the log; the log keeps its ids, so what was done stays joined to one account. Residual: it cannot be undone | `only_an_administrator_erases_and_only_a_closed_account_once` |
 | A contributor, or a forged client | Uploads audio, a confidential meeting, a transcript that was not ticked | Upload checks G1, G3, G4; a refused file is never stored, and one that is taken is written again from what was read. Project files are not taken yet. Residual: sound written as text, words of the meeting quoted in the summary or a decision, a meeting that only its author's computer knows to be confidential (section 7) | `upload_rejects_extra_entry`, `upload_rejects_non_zip`, `a_meeting_that_is_not_listed_is_refused`, `a_project_in_a_meeting_file_is_refused`, `bytes_that_belong_to_no_entry_are_refused`, `an_extra_field_counted_in_the_data_is_refused`, `what_hides_inside_an_entry_is_not_seen`, `what_hides_in_a_file_is_not_kept_and_the_same_content_is_unchanged`, `upload_rejects_audio_api`, `upload_rejects_confidential_api`, `upload_rejects_transcript_api`, `upload_rejects_password_api`, `upload_rejects_what_is_not_the_meeting_it_names`, `upload_rejects_confidential_template`, `upload_rejects_excluded_title`, `a_title_is_excluded_when_the_app_says_so`, `titles_are_compared_with_the_rule_of_the_pinned_commit`, `excluded_titles_that_are_not_a_list_of_texts_are_refused_with_their_line`, `upload_rejects_segments_without_flag`, `upload_rejects_transcript_when_forbidden` |
-| A contributor, or a forged client | Uploads a malicious file (zip bomb, huge fields, path tricks, invalid UTF-8) | The app's bounded reader (sizes, entries, decompressed size, field limits); only the entries the manifest lists, under their exact names; what can be no part of such a file refused before anything is decompressed; entry names never used as paths; files stored by hash; one file read at a time, within the memory of section 12. Residual: whoever sends files made to be slow makes the others wait, up to the rate of a person | `an_extra_entry_is_refused_before_anything_is_decompressed`, `a_name_close_to_an_expected_one_is_refused`, `an_entry_given_twice_is_refused`, `a_header_that_differs_from_the_directory_is_refused`, `entries_that_share_their_bytes_are_refused`, `an_entry_that_holds_more_than_it_declares_is_invalid`, `an_archive_with_too_many_entries_is_too_large`, `an_archive_that_decompresses_past_the_limit_is_too_large`, `a_field_over_its_limit_makes_the_file_invalid`, `what_is_not_a_khairan_file_is_invalid`, `the_others_are_served_while_a_file_is_read`, `a_file_being_read_keeps_its_place_when_its_client_leaves`, `the_memory_of_uploads_is_bounded`, `the_same_bytes_are_one_private_file_named_by_their_hash` |
+| A contributor, or a forged client | Uploads a malicious file (zip bomb, huge fields, path tricks, invalid UTF-8) | The app's bounded reader (sizes, entries, decompressed size, field limits); only the entries the manifest lists, under their exact names; what can be no part of such a file refused before anything is decompressed; entry names never used as paths; files stored by hash; one file read at a time, within the memory of section 12; one file of each person in the line, and so much reading time for each. Residual: whoever sends files made to be slow makes the others wait for one of them at a time, a few seconds each, up to that time | `an_extra_entry_is_refused_before_anything_is_decompressed`, `a_name_close_to_an_expected_one_is_refused`, `an_entry_given_twice_is_refused`, `a_header_that_differs_from_the_directory_is_refused`, `entries_that_share_their_bytes_are_refused`, `an_entry_that_holds_more_than_it_declares_is_invalid`, `an_archive_with_too_many_entries_is_too_large`, `an_archive_that_decompresses_past_the_limit_is_too_large`, `a_field_over_its_limit_makes_the_file_invalid`, `what_is_not_a_khairan_file_is_invalid`, `the_others_are_served_while_a_file_is_read`, `a_file_being_read_keeps_its_place_when_its_client_leaves`, `turns_go_around_the_people_who_wait`, `a_person_has_so_much_reading_time_and_then_comes_back`, `the_memory_of_uploads_is_bounded`, `the_room_of_ordinary_files_is_bounded`, `files_made_to_be_heavy_take_so_much_memory_and_no_more`, `the_same_bytes_are_one_private_file_named_by_their_hash` |
 | A contributor | Replaces or withdraws someone else's meeting | Only the person who shared an entry updates it, except a project owner once they have left; a project owner may also remove it, and the log says whose it was. Moving an entry is not built | `the_pages_withdraw_nothing_that_somebody_else_shared`, `nobody_replaces_or_blocks_the_entry_of_another_and_only_an_owner_removes_it`, `an_owner_does_not_change_what_another_shared`, `an_owner_takes_over_what_a_person_who_left_had_shared`, `an_owner_updates_what_somebody_who_left_had_shared`, `who_may_not_share_is_told_before_sending_the_file`, `who_is_removed_while_sending_shares_nothing`, `an_owner_removes_what_another_shared_and_the_log_says_whose_it_was` |
 | An owner, or whoever holds their session | Removes what others shared, or deletes the project | Owners only, the deletion from the pages only, with the CSRF token; each is an event. Those who shared keep their own meetings. Residual: no undo but restoring a backup | `only_an_owner_removes_what_another_shared`, `only_an_owner_archives_reopens_and_deletes`, `the_app_cannot_end_a_project`, `a_deletion_is_asked_in_one_way_only` |
 | An administrator | Destroys a project that is not theirs | Only one with no owner whose account is open. Residual: they can close the owners' accounts or take their role away first, and then delete; the log holds each step, as an administrator | `an_administrator_deletes_only_a_project_with_no_owner_whose_account_is_open`, `an_owner_named_meanwhile_stops_the_administrator`, `an_administrator_who_takes_the_owners_away_first_is_logged_at_each_step` |
@@ -1871,7 +1917,7 @@ has reviewed the server. That changes the day somebody does: `SECURITY.md` then 
 | The supply chain | A dependency or base image is compromised | Few dependencies, each justified (`AGENTS.md`); lock files; advisory checks in CI; npm packages used at build time only, installed without install scripts; no base image (`FROM scratch`); a reproducible build and signed releases (`RELEASING.md`) | CI: `cargo deny`, `npm audit`, `.github/image-test.sh`, `scripts/tests/release.sh` |
 | A misconfigured identity provider | Anyone in a large directory can sign in | Optional allowed groups; the administrator view shows who signed in | `a_sign_in_the_provider_or_the_configuration_refuses_goes_back_to_the_app` |
 | Whoever administers the identity provider or its provisioning | Joins a group that holds a role, or signs in as someone else, and reads a project | None can prevent it: the directory says who people are. A role gained through a group is an event its project's owners see (section 9). Signing in as someone else looks like that person: only the provider's own log tells. Residual, said in `SECURITY.md` | `a_role_gained_changed_or_lost_through_a_group_is_an_event_of_the_project` |
-| A computer whose clock is ahead | Shares a meeting that nothing can correct afterwards | A file dated more than 5 minutes after the server's clock is refused (`clock_ahead`, section 7) | `upload_rejects_future_exported_at` |
+| A computer whose clock is ahead | Shares a meeting that nothing can correct afterwards | A file dated more than 5 minutes after the server's clock is refused (`clock_ahead`, section 7) | `upload_rejects_future_exported_at`, `upload_rejects_a_clock_days_or_years_ahead` |
 
 ### The server, as seen from the app
 

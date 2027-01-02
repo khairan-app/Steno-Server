@@ -205,8 +205,8 @@ The residual risks, in one place. Nothing in the server prevents these.
 - A backup holds every shared meeting.
 - A person who forges a file, without the app, can write other data, sound included, as text in a field the server
   knows. Tens of megabytes fit. What they hide elsewhere in the file is not kept (`docs/design.md`, section 7).
-- A person who may share can send files made to be slow to read: the others then wait to share, up to the limits of one
-  person (`docs/design.md`, section 12). Reading and syncing go on.
+- A person who may share can send files made to be slow to read: the others then wait to share, a few seconds at a time
+  and for 30 s or so in ten minutes (`docs/design.md`, section 12). Several people add up. Reading and syncing go on.
 - A member of a group that can write to a folder above the configuration, the client secret or the
   authority file can put another file in its place: the server does not refuse such a folder.
 - Inside a container, the server cannot see who may write to a folder on the host: a read-only mount of
