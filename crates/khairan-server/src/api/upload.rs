@@ -1,4 +1,5 @@
-//! Sharing a meeting and updating it: the two routes that take a file, and what each may cost.
+//! Sharing a meeting, updating it, and sharing a whole project: the routes that take a file, and what each may
+//! cost.
 //!
 //! In this order, so that the expensive part comes last and only for who may ask for it: the rights, in
 //! a transaction; the size that is announced; the person's share of uploads; room in memory; the body;
@@ -17,15 +18,15 @@ use axum::extract::{Extension, Path, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use futures_util::StreamExt as _;
-use khairan_server_store::{Actor, Error, Id, Right, Shared, Status, Time};
-use serde_json::json;
+use khairan_server_store::{Actor, CheckedMeeting, CheckedProject, Error, Id, Right, Shared, Status, Store, Time, Tx};
+use serde_json::{Value, json};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::spawn_blocking;
 use tokio::time::{Instant, timeout, timeout_at};
 
 use super::{Api, Refusal, id, ok};
 use crate::http::{self, Info, Limits};
-use crate::khairan_file::{Asked, Refused, UploadRules, check_meeting};
+use crate::khairan_file::{Asked, Refused, UploadRules, check_meeting, check_project};
 use crate::limits::{Allowance, MINUTE, Notices, Over, Reached};
 use crate::metrics::ShareRefused;
 use crate::oauth::Clock;
@@ -49,7 +50,7 @@ const SOON: u64 = 5;
 
 /// What an upload goes by.
 pub(super) struct Uploads {
-    rules: UploadRules,
+    pub(super) rules: UploadRules,
     bounds: Bounds,
 }
 
@@ -281,7 +282,7 @@ fn refused(why: Refused) -> Response {
         Refused::ExcludedTitle => unprocessable("excluded_title", "the title holds a word the company excludes"),
         Refused::TranscriptForbidden => unprocessable("transcript_forbidden", "this server takes no transcript"),
         Refused::ClockAhead => unprocessable("clock_ahead", "the file is dated after the server's clock"),
-        Refused::Unexpected | Refused::TranscriptNotTicked | Refused::AnotherMeeting | Refused::Invalid => {
+        Refused::Unexpected | Refused::TranscriptNotTicked | Refused::AnotherMeeting | Refused::NotAProject | Refused::Invalid => {
             unprocessable("invalid_file", "not a file this request can share")
         }
     }
@@ -298,15 +299,6 @@ fn replace_only(headers: &HeaderMap) -> Result<bool, Stopped> {
     }
 }
 
-/// Where a file goes.
-#[derive(Clone, Copy)]
-enum Place {
-    /// The person's own entry of a project, created or replaced.
-    Own { project: Id, replace_only: bool },
-    /// An entry that is there, whose sharer it stays.
-    Entry(Id),
-}
-
 /// `PUT /api/v1/projects/{id}/meetings/{share_id}`.
 pub(super) async fn share(
     State(api): State<Arc<Api>>,
@@ -316,12 +308,15 @@ pub(super) async fn share(
 ) -> Result<Response, Stopped> {
     let (project, share_id) = (id(&project)?, id(&share_id)?);
     let replace_only = replace_only(request.headers())?;
-    let may = move |tx: &khairan_server_store::Tx<'_>| {
-        tx.authorize(&actor, project, Right::Contribute)?.may_share(share_id, replace_only)?;
-        Ok(share_id)
+    let may = move |tx: &Tx<'_>| tx.authorize(&actor, project, Right::Contribute)?.may_share(share_id, replace_only);
+    api.data.run(move |store| store.transaction(Time::now(), may)).await?;
+    let keep = move |store: &Store, meeting: &CheckedMeeting| {
+        store.transaction(Time::now(), |tx| {
+            let proof = tx.authorize(&actor, project, Right::Contribute)?;
+            if replace_only { proof.share_replacing(meeting) } else { proof.share(meeting) }
+        })
     };
-    let share_id = api.data.run(move |store| store.transaction(Time::now(), may)).await?;
-    take(&api, actor, Place::Own { project, replace_only }, share_id, request).await
+    Ok(ok(&said(&take(&api, actor, request, one(share_id), keep).await?)))
 }
 
 /// `PUT /api/v1/meetings/{entry}/file`.
@@ -334,13 +329,45 @@ pub(super) async fn replace(
     let entry = id(&entry)?;
     // The entry is there or this answers 404: asking for a replacement only changes nothing here.
     replace_only(request.headers())?;
-    let may = move |tx: &khairan_server_store::Tx<'_>| tx.authorize_entry(&actor, entry, Right::Read)?.may_replace(entry);
+    let may = move |tx: &Tx<'_>| tx.authorize_entry(&actor, entry, Right::Read)?.may_replace(entry);
     let share_id = api.data.run(move |store| store.transaction(Time::now(), may)).await?;
-    take(&api, actor, Place::Entry(entry), share_id, request).await
+    let keep = move |store: &Store, meeting: &CheckedMeeting| {
+        store.transaction(Time::now(), |tx| tx.authorize_entry(&actor, entry, Right::Contribute)?.replace(entry, meeting))
+    };
+    Ok(ok(&said(&take(&api, actor, request, one(share_id), keep).await?)))
 }
 
-/// Receives the file of somebody who may send it, checks it and stores it.
-async fn take(api: &Api, actor: Actor, place: Place, share_id: Id, request: Request) -> Result<Response, Stopped> {
+/// `PUT /api/v1/projects/{id}/file`.
+pub(super) async fn share_project(
+    State(api): State<Arc<Api>>,
+    Extension(actor): Extension<Actor>,
+    Path(project): Path<String>,
+    request: Request,
+) -> Result<Response, Stopped> {
+    let project = id(&project)?;
+    let may = move |tx: &Tx<'_>| tx.authorize(&actor, project, Right::Contribute)?.may_share_project();
+    api.data.run(move |store| store.transaction(Time::now(), may)).await?;
+    let keep = move |store: &Store, file: &CheckedProject| store.share_project(Time::now, &actor, project, file);
+    let shared = take(&api, actor, request, check_project, keep).await?;
+    Ok(ok(&json!({
+        "template": if shared.template_taken { "taken" } else { "kept" },
+        "meetings": shared.meetings.iter().map(said).collect::<Vec<_>>(),
+    })))
+}
+
+/// Checks the file of this meeting.
+fn one(share_id: Id) -> impl FnOnce(Vec<u8>, &UploadRules, Time, usize) -> Result<CheckedMeeting, Refused> + Send + 'static {
+    move |bytes, rules, now, most_bytes| check_meeting(bytes, rules, &Asked { share_id, now, most_bytes })
+}
+
+/// Receives the file of somebody who may send it, checks it with `check` and stores what that made with `keep`.
+async fn take<F: Send + 'static, S: Send + 'static>(
+    api: &Api,
+    actor: Actor,
+    request: Request,
+    check: impl FnOnce(Vec<u8>, &UploadRules, Time, usize) -> Result<F, Refused> + Send + 'static,
+    keep: impl FnOnce(&Store, &F) -> Result<S, Error> + Send + 'static,
+) -> Result<S, Stopped> {
     let Uploads { rules, bounds } = &api.uploads;
     let announced = request.headers().get(header::CONTENT_LENGTH).and_then(|value| value.to_str().ok()?.parse::<u64>().ok());
     if announced.is_some_and(|length| usize::try_from(length).map_or(true, |length| length > bounds.most_bytes)) {
@@ -360,44 +387,35 @@ async fn take(api: &Api, actor: Actor, place: Place, share_id: Id, request: Requ
     let read = spawn_blocking(move || {
         let since = clock().duration_since(UNIX_EPOCH).unwrap_or_default();
         let now = Time::from_millis(i64::try_from(since.as_millis()).unwrap_or(i64::MAX));
-        let checked = check_meeting(bytes, &rules, &Asked { share_id, now, most_bytes });
+        let checked = check(bytes, &rules, now, most_bytes);
         drop(turn);
         (checked, held)
     });
     // A panic was already reported by its place, by the panic hook.
     let (checked, held) = read.await.map_err(|_panicked| Error::Corrupt("a file's reading did not end"))?;
-    let meeting = checked.map_err(Stopped::File)?;
-    let shared = api
-        .data
-        .run(move |store| {
-            let shared = store.transaction(Time::now(), |tx| match place {
-                Place::Own { project, replace_only } => {
-                    let proof = tx.authorize(&actor, project, Right::Contribute)?;
-                    if replace_only { proof.share_replacing(&meeting) } else { proof.share(&meeting) }
-                }
-                Place::Entry(entry) => tx.authorize_entry(&actor, entry, Right::Contribute)?.replace(entry, &meeting),
-            });
-            drop((meeting, held));
-            shared
-        })
-        .await?;
-    Ok(answer(&shared))
+    let file = checked.map_err(Stopped::File)?;
+    let keeping = move |store: &Store| {
+        let shared = keep(store, &file);
+        drop((file, held));
+        shared
+    };
+    Ok(api.data.run(keeping).await?)
 }
 
 /// The contract's `Shared`.
-fn answer(shared: &Shared) -> Response {
+fn said(shared: &Shared) -> Value {
     let status = match shared.status {
         Status::Created => "created",
         Status::Updated => "updated",
         Status::Unchanged => "unchanged",
     };
-    ok(&json!({
+    json!({
         "id": shared.id.to_string(),
         "share_id": shared.share_id.to_string(),
         "status": status,
         "etag": format!("sha256:{}", shared.file),
         "same_as": shared.same_as.iter().map(Id::to_string).collect::<Vec<_>>(),
-    }))
+    })
 }
 
 #[cfg(test)]
@@ -450,5 +468,30 @@ mod tests {
         held.pop();
         assert!(received(Some(2), "PK").await.is_ok_and(|(whole, _)| whole == b"PK"));
         assert_eq!(bounds.large.available_permits(), LARGE_BYTES, "nothing large came");
+    }
+
+    /// What a file waits for its room is the server's doing: the time its client has does not run meanwhile.
+    #[tokio::test]
+    async fn the_time_a_file_waits_for_room_is_not_its_clients() {
+        let limits = Limits { upload_timeout: Duration::from_millis(600), ..Limits::default() };
+        let bounds = Bounds::new(LARGEST, &limits);
+        let clock: Clock = Arc::new(SystemTime::now);
+        let by = Sender { person: Id::random().unwrap(), clock: &clock };
+        let all = u32::try_from(LARGE_BYTES).unwrap();
+        let taken = bounds.large.clone().acquire_many_owned(all).await.unwrap();
+        // Large at once, and the rest a little later.
+        let pieces = futures_util::stream::unfold(0, |sent| async move {
+            if sent > 0 {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            (sent < 3).then(|| (Ok::<_, std::io::Error>(vec![b'x'; if sent == 0 { ORDINARY + 1 } else { 1 }]), sent + 1))
+        });
+        let received = bounds.receive(&by, None, Body::from_stream(pieces));
+        let freed = async {
+            tokio::time::sleep(Duration::from_millis(900)).await;
+            drop(taken);
+        };
+        let (received, ()) = tokio::join!(received, freed);
+        assert!(received.is_ok_and(|(whole, _)| whole.len() == ORDINARY + 3), "given up on");
     }
 }

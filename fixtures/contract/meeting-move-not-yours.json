@@ -1,0 +1,26 @@
+{
+  "about": "An owner moves what another shared only once they have left.",
+  "answer": {
+    "body": {
+      "error": {
+        "code": "not_yours",
+        "message": "shared by someone else"
+      }
+    },
+    "headers": {
+      "content-type": "application/json"
+    },
+    "status": 403
+  },
+  "request": {
+    "body": {
+      "project_id": "{target_project_id}"
+    },
+    "headers": {
+      "authorization": "Bearer {access_token}",
+      "content-type": "application/json"
+    },
+    "method": "POST",
+    "path": "/api/v1/meetings/{entry_id}/move"
+  }
+}

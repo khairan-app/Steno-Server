@@ -112,6 +112,7 @@ impl Request {
     }
 }
 
+/// The answer. A file that is not text, as a real `.khairan` file, has its base64 for a body.
 async fn send(world: &World, request: &Request) -> Answer {
     let body = match &request.body {
         Body::None => Vec::new(),
@@ -132,10 +133,10 @@ async fn send(world: &World, request: &Request) -> Answer {
     let _ = stream.write_all(&[text.as_bytes(), &body].concat()).await;
     let mut all = Vec::new();
     let _ = tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut all)).await.unwrap();
-    let all = String::from_utf8(all).unwrap();
-    let (head, body) = all.split_once("\r\n\r\n").expect("no answer");
+    let at = all.windows(4).position(|four| four == b"\r\n\r\n").expect("no answer");
+    let (head, body) = (String::from_utf8(all[..at].to_vec()).unwrap(), all.split_off(at + 4));
     let status = head.split(' ').nth(1).unwrap().parse().unwrap();
-    Answer { status, head: head.to_owned(), body: body.to_owned() }
+    Answer { status, head, body: String::from_utf8(body).unwrap_or_else(|file| STANDARD.encode(file.as_bytes())) }
 }
 
 /// The headers of an answer that the app may read. The others are the same on every answer and
@@ -237,11 +238,14 @@ impl Fixtures {
             Body::File(file) => drop(asked.insert("file".into(), json!(STANDARD.encode(file)))),
             Body::Form(fields) => drop(asked.insert("body".into(), fields.iter().map(|(n, v)| (n.clone(), json!(v))).collect())),
         }
-        let exchange = named(
-            &json!({ "about": about, "request": asked,
-                     "answer": { "status": answer.status, "headers": headers_of(&request, &answer), "body": body } }),
-            &names,
-        );
+        let mut answered = json!({ "status": answer.status, "headers": headers_of(&request, &answer), "body": body });
+        let real = answer.header("content-type") == Some("application/x-khairan") && STANDARD.decode(&answer.body).is_ok();
+        if real {
+            let file = answered["body"].take();
+            answered.as_object_mut().unwrap().remove("body");
+            answered["file"] = file;
+        }
+        let exchange = named(&json!({ "about": about, "request": asked, "answer": answered }), &names);
 
         assert!(self.played.insert(format!("{name}.json")), "two cases are named {name}");
         let file = folder().join(format!("{name}.json"));
@@ -695,6 +699,150 @@ async fn the_shares(fixtures: &mut Fixtures) {
     the_shares_a_server_cannot_take(fixtures).await;
 }
 
+/// A file of the project of two meetings and what it is about, or of its template alone.
+fn project_file(exported_at: &str, meetings: &[SharedMeeting]) -> Vec<u8> {
+    files::project_file(exported_at, &files::project(), meetings)
+}
+
+async fn the_project_files(fixtures: &mut Fixtures) {
+    let shared = shared().await;
+    let world = &shared.world;
+    let (ada, bob, cleo, dan) = (&shared.ada, &shared.bob, &shared.cleo, &shared.dan);
+    let path = format!("/api/v1/projects/{}/file", shared.project);
+    let values = |person: &Person| [("access_token", person.token.clone()), ("project_id", shared.project.clone())];
+    let put = |who: &Person, file: &[u8]| request("PUT", &path).token(&who.token).file(file);
+    let get = |who: &Person| request("GET", &path).token(&who.token);
+    async fn case(
+        fixtures: &mut Fixtures,
+        world: &World,
+        name: &str,
+        about: &str,
+        ask: Request,
+        values: [(&'static str, String); 2],
+        learn: &[(&'static str, &str)],
+    ) -> Answer {
+        let values = values.each_ref().map(|(name, value)| (*name, value.as_str()));
+        fixtures.case(world, name, about, ask, &values, learn).await
+    }
+    let learn = [("first_entry_id", "/meetings/0/id"), ("second_entry_id", "/meetings/1/id")];
+    let whole = project_file(WRITTEN, &[files::full(1), files::full(2)]);
+
+    let about = "The project has no template: no owner sent its file.";
+    case(fixtures, world, "project-file-not-found", about, get(cleo), values(cleo), &[]).await;
+    let about = "A contributor shares a whole project: its meetings are theirs, and the template is left aside.";
+    let bobs = case(fixtures, world, "project-share-kept", about, put(bob, &whole), values(bob), &learn).await;
+    let bobs = bobs.json()["meetings"][0]["id"].as_str().unwrap().to_owned();
+    let about = "An owner shares it: the template is the project's now. Each meeting is answered as if sent alone.";
+    let of_others = [learn[0], learn[1], ("other_entry_id", "/meetings/0/same_as/0"), ("another_entry_id", "/meetings/1/same_as/0")];
+    let taken = case(fixtures, world, "project-share", about, put(ada, &whole), values(ada), &of_others).await;
+    assert_eq!(taken.json()["meetings"][0]["same_as"], json!([bobs]));
+    let about = "A project without a meeting: its template alone.";
+    case(fixtures, world, "project-share-empty", about, put(ada, &project_file(WRITTEN, &[])), values(ada), &[]).await;
+    let about = "One meeting is not later than the one the server holds: nothing of the project is shared.";
+    let older = project_file("2026-12-22T08:00:00Z", &[files::full(3), files::full(1)]);
+    case(fixtures, world, "project-share-outdated", about, put(ada, &older), values(ada), &[]).await;
+    let about = "A meeting file where a project is shared.";
+    let meeting = meeting_file(WRITTEN, files::bare(3));
+    case(fixtures, world, "project-share-invalid-file", about, put(ada, &meeting), values(ada), &[]).await;
+    let about = "A reader of the project shares nothing in it.";
+    case(fixtures, world, "project-share-forbidden", about, put(cleo, &whole), values(cleo), &[]).await;
+
+    let about = "The template, in the last project file that an owner sent, without its meetings.";
+    let given = case(fixtures, world, "project-file", about, get(cleo), values(cleo), &[]).await;
+    let etag = given.header("etag").unwrap().to_owned();
+    let about = "The app holds this template already.";
+    case(fixtures, world, "project-file-not-modified", about, get(cleo).header("if-none-match", etag), values(cleo), &[]).await;
+    let about = "A project the person may not read is as one that does not exist.";
+    case(fixtures, world, "project-file-not-found-to-others", about, get(dan), values(dan), &[]).await;
+
+    // What the sync says of a template, once nothing else is in the project.
+    let shared = self::shared().await;
+    let (world, cleo) = (&shared.world, &shared.cleo);
+    let file = request("PUT", format!("/api/v1/projects/{}/file", shared.project)).token(&shared.ada.token);
+    let withdrawn = request("DELETE", format!("/api/v1/meetings/{}", shared.entry)).token(&shared.bob.token);
+    let subscribed = request("PUT", format!("/api/v1/subscriptions/{}", shared.project)).token(&cleo.token);
+    for (ask, status) in [(file.file(&project_file(WRITTEN, &[])), 200), (withdrawn, 204), (subscribed, 204)] {
+        assert_eq!(send(world, &ask).await.status, status);
+    }
+    let person = cleo.id();
+    let values =
+        [("access_token", cleo.token.as_str()), ("server_id", &shared.server), ("person_id", &person), ("project_id", &shared.project)];
+    let about = "A project with a template, whose etag is that of its file, and no meeting.";
+    let ask = request("GET", "/api/v1/sync").token(&cleo.token);
+    fixtures.case(world, "sync-template", about, ask, &values, &[("manifest_etag", "header:etag")]).await;
+}
+
+async fn the_moves(fixtures: &mut Fixtures) {
+    let shared = shared_with(Setup { team_settings: Some(TEAM_SETTINGS), ..USUAL }).await;
+    let world = &shared.world;
+    let (ada, bob) = (shared.ada.actor, shared.bob.actor);
+    let project = Id::parse(&shared.project).unwrap();
+    let others = move |store: &Store| {
+        store.transaction(Time::now(), |tx| {
+            let projects = ["Ocelot", "Capybara", "Margay", "Pangolin"].map(|name| Ok(tx.create_project(&ada, name)?.project()));
+            let [open, read, archived, full] = projects.map(|made: Result<Id, khairan_server_store::Error>| made.unwrap());
+            for (project, role) in
+                [(open, Role::Contributor), (read, Role::Reader), (archived, Role::Contributor), (full, Role::Contributor)]
+            {
+                tx.authorize(&ada, project, Right::Manage)?.grant(bob.person, role)?;
+            }
+            tx.authorize(&ada, archived, Right::Manage)?.archive()?;
+            // Shared before the company excluded its title.
+            let facts = MeetingFacts {
+                share_id: Id::random()?,
+                exported_at: Time::from_millis(1_797_000_000_000),
+                transcript: false,
+                started_at: None,
+                ended_at: None,
+            };
+            let titled = SharedMeeting { title: "Annual review of Bob".to_owned(), ..files::bare(2) };
+            let excluded = CheckedMeeting::for_tests(facts, meeting_file(WRITTEN, titled));
+            let excluded = tx.authorize(&bob, project, Right::Contribute)?.share(&excluded)?.id;
+            Ok([open, read, archived, full, excluded].map(|id| id.to_string()))
+        })
+    };
+    let [open, read, archived, full, excluded] = world.data.run(others).await.unwrap();
+    let good = request("PUT", format!("/api/v1/projects/{}/meetings/{}", shared.project, files::id(1)));
+    let good = send(world, &good.token(&shared.bob.token).file(&meeting_file(WRITTEN, files::full(1)))).await;
+    let entry = good.json()["id"].as_str().unwrap().to_owned();
+    let database = rusqlite::Connection::open(world.folder().join("data").join("server.db")).unwrap();
+    database
+        .execute_batch(&format!(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000)
+             INSERT INTO shared_meeting SELECT printf('10000000-0000-4000-8000-%012d', i), printf('20000000-0000-4000-8000-%012d', i), '{}',
+                    '{full}', '{}', 0, 0, 0, 0, NULL, NULL FROM n;",
+            shared.ada.id(),
+            "0".repeat(64),
+        ))
+        .unwrap();
+    for (name, about, who, entry, to) in [
+        ("meeting-move-not-found", "A target the person may not read is as one that does not exist.", &shared.bob, &entry, files::id(404)),
+        ("meeting-move-not-yours", "An owner moves what another shared only once they have left.", &shared.ada, &entry, open.clone()),
+        ("meeting-move-forbidden", "The person only reads the project it would go to.", &shared.bob, &entry, read),
+        ("meeting-move-archived", "The project it would go to is archived: it takes nothing new.", &shared.bob, &entry, archived),
+        ("meeting-move-limit-reached", "The project it would go to has 2,000 meetings.", &shared.bob, &entry, full),
+        (
+            "meeting-move-excluded-title",
+            "The company excluded a word of its title since it was shared: it enters no other project.",
+            &shared.bob,
+            &excluded,
+            open.clone(),
+        ),
+        (
+            "meeting-move",
+            "Who shared the meeting moves it: it keeps its id, its file and who shared it.",
+            &shared.bob,
+            &entry,
+            open.clone(),
+        ),
+        ("meeting-move-already-there", "It is in this project already.", &shared.bob, &entry, open),
+    ] {
+        let ask = request("POST", format!("/api/v1/meetings/{entry}/move")).token(&who.token).json(json!({ "project_id": to }));
+        let values = [("access_token", who.token.as_str()), ("entry_id", entry), ("target_project_id", &to)];
+        fixtures.case(world, name, about, ask, &values, &[]).await;
+    }
+}
+
 /// `PUT /meetings/{entry}/file`, on what Bob shared.
 async fn the_entry_of_another(fixtures: &mut Fixtures, shared: &Shared, entry: &str, meeting: SharedMeeting) {
     let (world, file) = (&shared.world, meeting_file("2026-12-22T11:00:00Z", meeting));
@@ -956,6 +1104,8 @@ async fn the_server_answers_as_the_contract_fixtures_say() {
     the_subscriptions(&mut fixtures).await;
     the_files(&mut fixtures).await;
     the_shares(&mut fixtures).await;
+    the_project_files(&mut fixtures).await;
+    the_moves(&mut fixtures).await;
     the_sync(&mut fixtures).await;
     the_team_settings(&mut fixtures).await;
 

@@ -142,9 +142,7 @@ fn a_project_past_a_limit_or_a_full_disk_leaves_nothing() {
             assert_eq!(o.kept(), kept);
         }
         // One byte less, and it is taken: the new one fits where the other made room.
-        for meetings in [[file(b, 2, &"z".repeat(15)), file(a, 2, &"y".repeat(10))]] {
-            o.share_project(&o.bob, &project("t", meetings.into())).unwrap();
-        }
+        o.share_project(&o.bob, &project("t", vec![file(b, 2, &"z".repeat(15)), file(a, 2, &"y".repeat(10))])).unwrap();
         // The template counts in none of them.
         assert!(o.share_project(&o.ada, &project(&"long ".repeat(100), vec![])).unwrap().template_taken);
     }
@@ -180,7 +178,8 @@ fn what_changes_while_the_files_are_written_counts() {
         (o, shared, kept.get(), [a, b])
     };
     type Change = fn(&Orbis, Id);
-    let refusals: [(Change, fn(&Error) -> bool); 3] = [
+    type Expected = fn(&Error) -> bool;
+    let refusals: [(Change, Expected); 3] = [
         (|o, _| give(o, Role::Reader), |e| matches!(e, Error::Forbidden)),
         (|o, _| remove(o), |e| matches!(e, Error::NotFound)),
         (|o, _| archive(o), |e| matches!(e, Error::Archived)),

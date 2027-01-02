@@ -16,4 +16,5 @@ disallowed-methods = [
     # Guarantees G1, G3 and G4: the store keeps what this makes, and checks nothing of it. The store itself does not
     # know this path, which is "invalid" there.
     { path = "khairan_server_store::CheckedMeeting::new", allow-invalid = true, reason = "khairan_file::check_meeting makes one, once the file passed every check" },
+    { path = "khairan_server_store::CheckedProject::new", allow-invalid = true, reason = "khairan_file::check_project makes one, once the file passed every check" },
 ]

@@ -1,0 +1,26 @@
+{
+  "about": "The project it would go to is archived: it takes nothing new.",
+  "answer": {
+    "body": {
+      "error": {
+        "code": "archived",
+        "message": "the project is archived"
+      }
+    },
+    "headers": {
+      "content-type": "application/json"
+    },
+    "status": 409
+  },
+  "request": {
+    "body": {
+      "project_id": "{target_project_id}"
+    },
+    "headers": {
+      "authorization": "Bearer {access_token}",
+      "content-type": "application/json"
+    },
+    "method": "POST",
+    "path": "/api/v1/meetings/{entry_id}/move"
+  }
+}

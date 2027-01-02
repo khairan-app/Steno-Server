@@ -1,0 +1,32 @@
+{
+  "about": "A project with a template, whose etag is that of its file, and no meeting.",
+  "answer": {
+    "body": {
+      "min_interval_s": 1800,
+      "person_id": "{person_id}",
+      "projects": [
+        {
+          "id": "{project_id}",
+          "meetings": [],
+          "name": "Tamarin API",
+          "role": "reader",
+          "template_etag": "sha256:67713eb213cf99c750539245bdc5d4a56603c4406eed1b0629e446921d316ceb"
+        }
+      ],
+      "server_id": "{server_id}",
+      "team_settings_etag": null
+    },
+    "headers": {
+      "content-type": "application/json",
+      "etag": "{manifest_etag}"
+    },
+    "status": 200
+  },
+  "request": {
+    "headers": {
+      "authorization": "Bearer {access_token}"
+    },
+    "method": "GET",
+    "path": "/api/v1/sync"
+  }
+}

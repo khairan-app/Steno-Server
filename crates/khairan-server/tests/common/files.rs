@@ -5,8 +5,8 @@
 use std::io::{Cursor, Write};
 
 use khairan_format::{
-    FORMAT, KIND_MEETING, Manifest, NOTE_MARK, ProjectTemplate, SharedAction, SharedChapter, SharedCheck, SharedDecision, SharedMeeting,
-    SharedNote, SharedParticipant, SharedProject, SharedRef, SharedSegment, SharedSpeaker, SharedSummary, VERSION, write,
+    FORMAT, KIND_MEETING, KIND_PROJECT, Manifest, NOTE_MARK, ProjectTemplate, SharedAction, SharedChapter, SharedCheck, SharedDecision,
+    SharedMeeting, SharedNote, SharedParticipant, SharedProject, SharedRef, SharedSegment, SharedSpeaker, SharedSummary, VERSION, write,
 };
 use serde_json::json;
 use zip::write::SimpleFileOptions;
@@ -120,6 +120,13 @@ pub(crate) fn project() -> SharedProject {
             agent: None,
         },
     }
+}
+
+/// A file of this project, with the transcripts of its meetings when one has any.
+pub(crate) fn project_file(exported_at: &str, project: &SharedProject, meetings: &[SharedMeeting]) -> Vec<u8> {
+    let listed = manifest(KIND_PROJECT, meetings.iter().map(|meeting| meeting.share_id.clone()).collect());
+    let transcript = meetings.iter().any(|meeting| !meeting.segments.is_empty());
+    write(&Manifest { transcript, exported_at: exported_at.to_owned(), ..listed }, Some(project), meetings).unwrap()
 }
 
 /// An entry as an archive writes it, twice: before its data, and in the directory at the end.

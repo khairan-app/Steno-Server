@@ -70,7 +70,7 @@ const HEALTH: [&str; 2] = ["/healthz", "/readyz"];
 
 /// The routes that take a file, when they are asked with `PUT`: [`guard`] leaves them the body, which
 /// they read within bounds of their own once they know that the person may send it.
-const UPLOADS: [&str; 2] = ["/api/v1/projects/{id}/meetings/{share_id}", "/api/v1/meetings/{entry}/file"];
+const UPLOADS: [&str; 3] = ["/api/v1/projects/{id}/file", "/api/v1/projects/{id}/meetings/{share_id}", "/api/v1/meetings/{entry}/file"];
 
 /// Between two lines that say a connection was refused.
 const BETWEEN_REFUSALS: Duration = Duration::from_secs(60);

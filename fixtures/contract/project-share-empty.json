@@ -1,0 +1,22 @@
+{
+  "about": "A project without a meeting: its template alone.",
+  "answer": {
+    "body": {
+      "meetings": [],
+      "template": "taken"
+    },
+    "headers": {
+      "content-type": "application/json"
+    },
+    "status": 200
+  },
+  "request": {
+    "file": "UEsDBBQAAAAIAAAAIQDuzTYfjwAAAMMAAAANAAAAbWFuaWZlc3QuanNvbkWMzQrCMBCE732KsGdbNjkI5ubBN/BUkRKarUSbHzZBCuK7S5qDx/nmm/l0QsAS2ZsCWkAuFCIcKnwTZxcDaCH3/HLBViVxfNJcmkRbilzITm2uUB17qXqlrnjSiBpxbKJJafo/ghrkIFuTKVjiCs/WiMtmfFqpVYVNyDO7VM8Xs2basScqLjwyaHG7d98fUEsDBBQAAAAIAAAAIQATUsCusQAAACcBAAAMAAAAcHJvamVjdC5qc29uVU7LCsJADLz3K4actRT0oL15FH9BkNDGurJmZTf1gfjvsqVFzWFgJjOTvAqA0omjHFxLNagaZz7AMsNqolW1HpBmOWVyuXo2oRqvAgBI+ZIZ7ZzJ4AGoCWrysCxvFE5voiYtrjGcpbFyr1vDiRPsHuCdSiqn5E+/9t6Pqmfteu6GO6LfKzGKZ3NB/+1N0KNrRc2xpxpH9knGVRTLetBDy89ENRbVuOFONH+cewrgXbw/UEsBAhQDFAAAAAgAAAAhAO7NNh+PAAAAwwAAAA0AAAAAAAAAAAAAAKSBAAAAAG1hbmlmZXN0Lmpzb25QSwECFAMUAAAACAAAACEAE1LArrEAAAAnAQAADAAAAAAAAAAAAAAApIG6AAAAcHJvamVjdC5qc29uUEsFBgAAAAACAAIAdQAAAJUBAAAAAA==",
+    "headers": {
+      "authorization": "Bearer {access_token}",
+      "content-type": "application/x-khairan"
+    },
+    "method": "PUT",
+    "path": "/api/v1/projects/{project_id}/file"
+  }
+}
