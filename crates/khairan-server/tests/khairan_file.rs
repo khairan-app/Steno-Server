@@ -3,8 +3,10 @@
 #![cfg(test)]
 
 mod common;
+#[path = "common/files.rs"]
+mod files;
 
-use std::io::{Cursor, Write};
+use std::io::{Cursor, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -13,16 +15,18 @@ use std::time::Instant;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use common::Folder;
+use files::*;
 use khairan_format::limits::{MAX_FILE_BYTES, MAX_PROJECT_MEETINGS, MAX_SUMMARY_BYTES, MAX_TITLE};
 use khairan_format::{
-    FORMAT, KIND_MEETING, KIND_PROJECT, Manifest, NOTE_MARK, ProjectTemplate, SharedAction, SharedChapter, SharedCheck, SharedDecision,
-    SharedFile, SharedMeeting, SharedNote, SharedParticipant, SharedProject, SharedRef, SharedSegment, SharedSpeaker, SharedSummary,
-    VERSION, write, write_each,
+    KIND_MEETING, KIND_PROJECT, Manifest, ProjectTemplate, SharedFile, SharedMeeting, SharedProject, SharedSegment, SharedSummary, VERSION,
+    write, write_each,
 };
 use khairan_server::config::Policy;
 use khairan_server::http::Info;
-use khairan_server::khairan_file::{self, Refused, UploadRules};
+use khairan_server::khairan_file::{self, Asked, Refused, UploadRules};
 use khairan_server::team_settings::{self, TeamSettings};
+use khairan_server_store::{Id, Time};
+use serde_json::json;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
@@ -58,116 +62,6 @@ fn rules(transcripts_allowed: bool, team_settings: Option<TeamSettings>) -> Uplo
 /// Reads a file as a company that has no rule of its own does.
 fn read(bytes: &[u8]) -> Result<SharedFile, Refused> {
     khairan_file::read(bytes, &rules(true, None))
-}
-
-fn id(n: usize) -> String {
-    format!("00000000-0000-4000-8000-{n:012}")
-}
-
-fn manifest(kind: &str, meetings: Vec<String>) -> Manifest {
-    Manifest {
-        format: FORMAT.into(),
-        version: VERSION,
-        kind: kind.into(),
-        exported_at: "2026-01-02T10:00:00Z".into(),
-        app_version: "2.1.1".into(),
-        sender: Some("Ada Example".into()),
-        transcript: false,
-        meetings,
-    }
-}
-
-/// With its transcript.
-fn ticked(manifest: Manifest) -> Manifest {
-    Manifest { transcript: true, ..manifest }
-}
-
-fn bare(n: usize) -> SharedMeeting {
-    SharedMeeting {
-        share_id: id(n),
-        title: "Invented review".into(),
-        started_at: "2026-01-02T09:00:00Z".into(),
-        ended_at: None,
-        call_app: None,
-        summary: None,
-        refs: vec![],
-        decisions: vec![],
-        actions: vec![],
-        speakers: vec![],
-        participants: vec![],
-        segments: vec![],
-        notes: vec![],
-        chapters: vec![],
-        tags: vec![],
-    }
-}
-
-/// A meeting with something in every field.
-fn full(n: usize) -> SharedMeeting {
-    SharedMeeting {
-        ended_at: Some("2026-01-02T09:30:00Z".into()),
-        call_app: Some("Example Call".into()),
-        summary: Some(SharedSummary {
-            markdown: "## Summary\n\nThe kite ships in spring.".into(),
-            provider: Some("example".into()),
-            model: Some("example-model".into()),
-        }),
-        refs: vec![SharedRef {
-            kind: Some("ticket".into()),
-            reference: Some("KITE-1".into()),
-            title: Some("Kite string".into()),
-            url: "https://tracker.example/KITE-1".into(),
-            verified: true,
-            note: Some("Found".into()),
-        }],
-        decisions: vec![SharedDecision { text: "Use a red kite".into() }],
-        actions: vec![SharedAction {
-            owner: Some("Ada Example".into()),
-            text: "Order the string".into(),
-            due: Some("next week".into()),
-            status: "done".into(),
-            check: Some(SharedCheck {
-                status: "done".into(),
-                evidence: Some("Delivered".into()),
-                url: Some("https://tracker.example/KITE-1".into()),
-                checked_at: "2026-01-02T09:45:00Z".into(),
-            }),
-        }],
-        speakers: vec![SharedSpeaker { label: "S1".into(), display_name: "Ada Example".into() }],
-        participants: vec![SharedParticipant { name: "Grace Example".into() }],
-        segments: vec![SharedSegment {
-            ts: "2026-01-02T09:00:05Z".into(),
-            t0: Some(5.0),
-            t1: Some(7.5),
-            speaker: "Ada Example".into(),
-            text: "Shall we begin?".into(),
-        }],
-        notes: vec![SharedNote { ts: "2026-01-02T09:00:06Z".into(), at_s: Some(6.0), kind: NOTE_MARK.into(), text: String::new() }],
-        chapters: vec![SharedChapter { segment: 0, title: "Opening".into() }],
-        tags: vec!["kite".into()],
-        ..bare(n)
-    }
-}
-
-fn meeting_file(meeting: SharedMeeting) -> Vec<u8> {
-    let listed = manifest(KIND_MEETING, vec![meeting.share_id.clone()]);
-    write(&Manifest { transcript: !meeting.segments.is_empty(), ..listed }, None, &[meeting]).unwrap()
-}
-
-fn project() -> SharedProject {
-    SharedProject {
-        share_id: id(900_000),
-        template: ProjectTemplate {
-            name: "Kite".into(),
-            context: "An invented project.\nIt has two lines.".into(),
-            template: None,
-            language: Some("en".into()),
-            correlation: None,
-            confidential: false,
-            retention_days: Some(30),
-            agent: None,
-        },
-    }
 }
 
 fn refusal(bytes: &[u8]) -> Refused {
@@ -256,6 +150,31 @@ fn a_file_of_a_newer_khairan_is_refused_as_newer() {
 }
 
 #[test]
+fn a_file_of_a_newer_khairan_is_newer_whatever_else_it_holds() {
+    let newer = |kind: &str, version| {
+        let listed = Manifest { version, ..manifest(kind, vec![id(1)]) };
+        Archive::of(&write(&listed, None, &[bare(1)]).unwrap())
+    };
+    for file in [newer(KIND_MEETING, VERSION + 1), newer("workspace", VERSION)] {
+        let mut commented = file.clone();
+        commented.comment = b"made up".to_vec();
+        for bytes in [file.with("drawings/1.svg", b"<svg/>").bytes(), commented.bytes()] {
+            assert_eq!(refusal(&bytes), Refused::Newer);
+        }
+    }
+    // Of today's format, or saying nothing that can be read, it is refused for what it holds.
+    let today = newer(KIND_MEETING, VERSION);
+    let mut unread = newer(KIND_MEETING, VERSION + 1);
+    unread.entries[0].data.fill(0xff);
+    for file in [today, unread] {
+        assert_eq!(refusal(&file.with("drawings/1.svg", b"<svg/>").bytes()), Refused::Unexpected);
+    }
+    // A manifest made to take memory is given up on, as the reader does.
+    let bomb = zip_of(&[("manifest.json", &vec![b' '; 64 * 1024 * 1024]), ("drawings/1.svg", b"<svg/>")]);
+    assert_eq!(refusal(&bomb), Refused::Unexpected);
+}
+
+#[test]
 fn a_protected_file_is_refused_as_protected() {
     let protected = khairan_format::protect(&meeting_file(bare(1)), "an invented password").unwrap();
     assert_eq!(refusal(&protected), Refused::Protected);
@@ -288,130 +207,6 @@ fn refused_as_unexpected(bytes: &[u8], what: &str) {
         Ok(_) => panic!("{what}: the file was read"),
         Err(refused) => assert_eq!(refused, Refused::Unexpected, "{what}"),
     }
-}
-
-/// An entry as an archive writes it, twice: before its data, and in the directory at the end.
-#[derive(Clone)]
-struct Entry {
-    local: [u8; 30],
-    local_name: Vec<u8>,
-    local_extra: Vec<u8>,
-    data: Vec<u8>,
-    /// Bytes after the data, which no entry owns.
-    after: Vec<u8>,
-    central: [u8; 46],
-    name: Vec<u8>,
-    extra: Vec<u8>,
-    comment: Vec<u8>,
-}
-
-/// An archive taken apart, to be put back together with one thing changed.
-#[derive(Clone)]
-struct Archive {
-    before: Vec<u8>,
-    entries: Vec<Entry>,
-    before_end: Vec<u8>,
-    comment: Vec<u8>,
-    after: Vec<u8>,
-}
-
-fn u16_at(bytes: &[u8], at: usize) -> usize {
-    usize::from(u16::from_le_bytes(bytes[at..at + 2].try_into().unwrap()))
-}
-
-fn u32_at(bytes: &[u8], at: usize) -> usize {
-    usize::try_from(u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())).unwrap()
-}
-
-fn le16(n: usize) -> [u8; 2] {
-    u16::try_from(n).unwrap().to_le_bytes()
-}
-
-fn le32(n: usize) -> [u8; 4] {
-    u32::try_from(n).unwrap().to_le_bytes()
-}
-
-impl Archive {
-    /// Takes apart what a zip writer made.
-    fn of(bytes: &[u8]) -> Self {
-        let end = bytes.len() - 22;
-        let mut at = u32_at(bytes, end + 16);
-        let mut entries = vec![];
-        while at < end {
-            let central: [u8; 46] = bytes[at..at + 46].try_into().unwrap();
-            let name = bytes[at + 46..at + 46 + u16_at(&central, 28)].to_vec();
-            at += 46 + name.len();
-            let start = u32_at(&central, 42);
-            let data = start + 30 + name.len();
-            entries.push(Entry {
-                local: bytes[start..start + 30].try_into().unwrap(),
-                local_name: name.clone(),
-                local_extra: vec![],
-                data: bytes[data..data + u32_at(&central, 20)].to_vec(),
-                after: vec![],
-                central,
-                name,
-                extra: vec![],
-                comment: vec![],
-            });
-        }
-        Self { before: vec![], entries, before_end: vec![], comment: vec![], after: vec![] }
-    }
-
-    /// The bytes, every length and position right for what is there now.
-    fn bytes(&self) -> Vec<u8> {
-        let mut out = self.before.clone();
-        let mut directory = vec![];
-        for entry in &self.entries {
-            let mut central = entry.central;
-            central[20..24].copy_from_slice(&le32(entry.data.len()));
-            central[28..30].copy_from_slice(&le16(entry.name.len()));
-            central[30..32].copy_from_slice(&le16(entry.extra.len()));
-            central[32..34].copy_from_slice(&le16(entry.comment.len()));
-            central[42..46].copy_from_slice(&le32(out.len()));
-            directory.extend([&central[..], &entry.name, &entry.extra, &entry.comment].concat());
-            let mut local = entry.local;
-            local[18..22].copy_from_slice(&le32(entry.data.len()));
-            local[26..28].copy_from_slice(&le16(entry.local_name.len()));
-            local[28..30].copy_from_slice(&le16(entry.local_extra.len()));
-            out.extend([&local[..], &entry.local_name, &entry.local_extra, &entry.data, &entry.after].concat());
-        }
-        let start = out.len();
-        out.extend(&directory);
-        out.extend(&self.before_end);
-        out.extend(b"PK\x05\x06\0\0\0\0");
-        out.extend([le16(self.entries.len()), le16(self.entries.len())].concat());
-        out.extend([le32(directory.len()), le32(start)].concat());
-        out.extend(le16(self.comment.len()));
-        out.extend([&self.comment[..], &self.after].concat());
-        out
-    }
-
-    /// With one more entry.
-    fn with(&self, name: &str, content: &[u8]) -> Self {
-        let mut more = self.clone();
-        more.entries.extend(Self::of(&zip_of(&[(name, content)])).entries);
-        more
-    }
-}
-
-/// An archive of `entries`, written as the app writes one.
-fn zip_of(entries: &[(&str, &[u8])]) -> Vec<u8> {
-    let mut zip = ZipWriter::new(Cursor::new(vec![]));
-    for (name, content) in entries {
-        zip.start_file(*name, SimpleFileOptions::default().compression_method(CompressionMethod::Deflated)).unwrap();
-        zip.write_all(content).unwrap();
-    }
-    zip.finish().unwrap().into_inner()
-}
-
-fn noise(len: u32) -> Vec<u8> {
-    (0..len).map(|n| n.wrapping_mul(2_654_435_761).to_le_bytes()[3]).collect()
-}
-
-/// Invented sound: what a player looks for first, then noise.
-fn sound(header: &[u8]) -> Vec<u8> {
-    [header, &noise(4096)].concat()
 }
 
 fn meeting_archive() -> Archive {
@@ -718,28 +513,9 @@ fn every_kind_of_file_the_app_writes_is_read() {
 #[test]
 fn what_hides_inside_an_entry_is_not_seen() {
     // Said in docs/design.md, section 7: a file that is accepted may still hold more than its text.
-    // Written again from what was read, it holds the text alone.
+    // Written again from what was read, which is what the server keeps, it holds the text alone.
     let clean = meeting_file(full(1));
-    let hidden = sound(b"OggS\0\x02");
-
-    let mut behind = Archive::of(&clean);
-    behind.entries[1].data.extend(&hidden);
-
-    let mut content = serde_json::to_value(full(1)).unwrap();
-    content["recording"] = serde_json::Value::from(hidden);
-    let unknown = zip_of(&[
-        ("manifest.json", &serde_json::to_vec_pretty(&ticked(manifest(KIND_MEETING, vec![id(1)]))).unwrap()),
-        (&format!("meetings/{}.json", id(1)), &serde_json::to_vec(&content).unwrap()),
-    ]);
-
-    // The manifest alone goes through a reading that keeps the last of two fields of one name.
-    let listed = serde_json::to_string(&ticked(manifest(KIND_MEETING, vec![id(1)]))).unwrap();
-    let twice = zip_of(&[
-        ("manifest.json", listed.replacen('{', &format!("{{\"sender\":\"{}\",", "b2dn".repeat(1024)), 1).as_bytes()),
-        (&format!("meetings/{}.json", id(1)), &serde_json::to_vec(&full(1)).unwrap()),
-    ]);
-
-    for bytes in [behind.bytes(), unknown, twice] {
+    for bytes in hiding(full(1)) {
         assert!(bytes.len() > clean.len());
         let file = read(&bytes).unwrap();
         assert_eq!(write(&file.manifest, file.project.as_ref(), &file.meetings).unwrap(), clean);
@@ -931,6 +707,64 @@ fn the_longest_titles_against_the_most_words() {
     }
 }
 
+/// What [`what_an_upload_costs_to_check`] is asked to make.
+const SHAPE: &str = "KHAIRAN_SHAPE";
+
+/// Run by hand in a release build, a shape at a time so that each has a process to itself:
+///
+/// ```sh
+/// KHAIRAN_SHAPE=long /usr/bin/time -l cargo test --release -p khairan-server --test khairan_file what_an_upload -- --ignored --nocapture
+/// ```
+///
+/// (`-v` in the place of `-l` on Linux.) Files that decompress to nearly all a file may, 128 MB, in one meeting,
+/// made without ever being whole in memory. The figures are in docs/design.md, section 12.
+#[test]
+#[ignore = "a measure, run by hand in a release build"]
+fn what_an_upload_costs_to_check() {
+    let shape = std::env::var(SHAPE).unwrap_or_else(|_| "long".into());
+    let words = |n: usize, most: usize| {
+        let mut seed = u32::try_from(n).unwrap().wrapping_mul(2_654_435_761).wrapping_add(1);
+        let mut text = String::with_capacity(most + 16);
+        while text.len() < most {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            text.push_str(&format!("{:x} ", (seed >> 16) % 6_000));
+        }
+        text.truncate(most);
+        text
+    };
+    let (count, text): (usize, Box<dyn Fn(usize) -> String>) = match shape.as_str() {
+        "small" => (300, Box::new(|n| words(n, 120))),
+        // One letter all along: the file weighs a hundred kilobytes.
+        "long" => (6_500, Box::new(|_| "a".repeat(20_000))),
+        "many" => (200_000, Box::new(|_| "a".repeat(570))),
+        "accents" => (3_200, Box::new(|_| "é".repeat(19_900))),
+        // As large as a file gets, compressed.
+        "words" => (4_500, Box::new(|n| words(n, 14_000))),
+        other => panic!("{other}"),
+    };
+    let listed = ticked(manifest(KIND_MEETING, vec![id(1)]));
+    let mut zip = ZipWriter::new(Cursor::new(vec![]));
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+    zip.start_file("manifest.json", options).unwrap();
+    zip.write_all(&serde_json::to_vec(&listed).unwrap()).unwrap();
+    zip.start_file(format!("meetings/{}.json", id(1)), options).unwrap();
+    let empty = serde_json::to_string(&bare(1)).unwrap();
+    zip.write_all(format!("{},\"segments\":[", empty.strip_suffix('}').unwrap()).as_bytes()).unwrap();
+    let mut unzipped = 0;
+    for n in 0..count {
+        let said = json!({ "ts": "2026-01-02T09:00:05Z", "speaker": "S", "text": text(n) }).to_string();
+        unzipped += said.len() + 1;
+        zip.write_all(format!("{}{said}", if n == 0 { "" } else { "," }).as_bytes()).unwrap();
+    }
+    zip.write_all(b"]}").unwrap();
+    let bytes = zip.finish().unwrap().into_inner();
+    let (sent, company) = (bytes.len(), rules(true, None));
+    let asked = Asked { share_id: Id::parse(&id(1)).unwrap(), now: Time::now(), most_bytes: MAX_FILE_BYTES };
+    let start = Instant::now();
+    khairan_file::check_meeting(bytes, &company, &asked).unwrap();
+    println!("{shape}: {sent} bytes, {unzipped} once decompressed; checked and written again in {:?}", start.elapsed());
+}
+
 /// The `zip` of the app at the pinned commit, by its own `Cargo.lock`: what wrote [`BY_THE_APP`].
 const APP_ZIP: &str = "9.10.0";
 
@@ -1033,4 +867,29 @@ fn titles_are_compared_with_the_rule_of_the_pinned_commit() {
 fn the_check_and_the_reader_open_an_archive_with_the_same_code() {
     let lock = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.lock")).unwrap();
     assert_eq!(lock.lines().filter(|line| *line == "name = \"zip\"").count(), 1, "two versions of `zip`: raise both together");
+}
+
+/// The rules of an upload come from [`Info`]: only the start of the server makes one, from the configuration
+/// it read, and a file of team settings it cannot read stops it.
+#[test]
+fn only_the_start_of_the_server_says_what_the_rules_are() {
+    let mut made = vec![];
+    let mut folders = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+                continue;
+            }
+            let code = std::fs::read_to_string(&path).unwrap().replace("struct Info {", "");
+            let (info, rules) = (code.matches(" Info {").count(), code.matches("UploadRules {").count());
+            if info + rules > 0 {
+                made.push((path.file_name().unwrap().to_string_lossy().into_owned(), info, rules));
+            }
+        }
+    }
+    made.sort();
+    // For the rules, their declaration, and the `impl` that makes them from an `Info`.
+    assert_eq!(made, [("khairan_file.rs".to_owned(), 0, 2), ("main.rs".to_owned(), 1, 0)]);
 }

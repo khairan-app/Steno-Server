@@ -1,0 +1,272 @@
+//! `.khairan` files of an invented world: those the app writes, and those somebody forges.
+#![cfg(test)]
+#![allow(dead_code, reason = "each test binary uses a part of these files")]
+
+use std::io::{Cursor, Write};
+
+use khairan_format::{
+    FORMAT, KIND_MEETING, Manifest, NOTE_MARK, ProjectTemplate, SharedAction, SharedChapter, SharedCheck, SharedDecision, SharedMeeting,
+    SharedNote, SharedParticipant, SharedProject, SharedRef, SharedSegment, SharedSpeaker, SharedSummary, VERSION, write,
+};
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipWriter};
+
+pub(crate) fn id(n: usize) -> String {
+    format!("00000000-0000-4000-8000-{n:012}")
+}
+
+pub(crate) fn manifest(kind: &str, meetings: Vec<String>) -> Manifest {
+    Manifest {
+        format: FORMAT.into(),
+        version: VERSION,
+        kind: kind.into(),
+        exported_at: "2026-01-02T10:00:00Z".into(),
+        app_version: "2.1.1".into(),
+        sender: Some("Ada Example".into()),
+        transcript: false,
+        meetings,
+    }
+}
+
+/// With its transcript.
+pub(crate) fn ticked(manifest: Manifest) -> Manifest {
+    Manifest { transcript: true, ..manifest }
+}
+
+pub(crate) fn bare(n: usize) -> SharedMeeting {
+    SharedMeeting {
+        share_id: id(n),
+        title: "Invented review".into(),
+        started_at: "2026-01-02T09:00:00Z".into(),
+        ended_at: None,
+        call_app: None,
+        summary: None,
+        refs: vec![],
+        decisions: vec![],
+        actions: vec![],
+        speakers: vec![],
+        participants: vec![],
+        segments: vec![],
+        notes: vec![],
+        chapters: vec![],
+        tags: vec![],
+    }
+}
+
+/// A meeting with something in every field.
+pub(crate) fn full(n: usize) -> SharedMeeting {
+    SharedMeeting {
+        ended_at: Some("2026-01-02T09:30:00Z".into()),
+        call_app: Some("Example Call".into()),
+        summary: Some(SharedSummary {
+            markdown: "## Summary\n\nThe kite ships in spring.".into(),
+            provider: Some("example".into()),
+            model: Some("example-model".into()),
+        }),
+        refs: vec![SharedRef {
+            kind: Some("ticket".into()),
+            reference: Some("KITE-1".into()),
+            title: Some("Kite string".into()),
+            url: "https://tracker.example/KITE-1".into(),
+            verified: true,
+            note: Some("Found".into()),
+        }],
+        decisions: vec![SharedDecision { text: "Use a red kite".into() }],
+        actions: vec![SharedAction {
+            owner: Some("Ada Example".into()),
+            text: "Order the string".into(),
+            due: Some("next week".into()),
+            status: "done".into(),
+            check: Some(SharedCheck {
+                status: "done".into(),
+                evidence: Some("Delivered".into()),
+                url: Some("https://tracker.example/KITE-1".into()),
+                checked_at: "2026-01-02T09:45:00Z".into(),
+            }),
+        }],
+        speakers: vec![SharedSpeaker { label: "S1".into(), display_name: "Ada Example".into() }],
+        participants: vec![SharedParticipant { name: "Grace Example".into() }],
+        segments: vec![SharedSegment {
+            ts: "2026-01-02T09:00:05Z".into(),
+            t0: Some(5.0),
+            t1: Some(7.5),
+            speaker: "Ada Example".into(),
+            text: "Shall we begin?".into(),
+        }],
+        notes: vec![SharedNote { ts: "2026-01-02T09:00:06Z".into(), at_s: Some(6.0), kind: NOTE_MARK.into(), text: String::new() }],
+        chapters: vec![SharedChapter { segment: 0, title: "Opening".into() }],
+        tags: vec!["kite".into()],
+        ..bare(n)
+    }
+}
+
+pub(crate) fn meeting_file(meeting: SharedMeeting) -> Vec<u8> {
+    let listed = manifest(KIND_MEETING, vec![meeting.share_id.clone()]);
+    write(&Manifest { transcript: !meeting.segments.is_empty(), ..listed }, None, &[meeting]).unwrap()
+}
+
+pub(crate) fn project() -> SharedProject {
+    SharedProject {
+        share_id: id(900_000),
+        template: ProjectTemplate {
+            name: "Kite".into(),
+            context: "An invented project.\nIt has two lines.".into(),
+            template: None,
+            language: Some("en".into()),
+            correlation: None,
+            confidential: false,
+            retention_days: Some(30),
+            agent: None,
+        },
+    }
+}
+
+/// An entry as an archive writes it, twice: before its data, and in the directory at the end.
+#[derive(Clone)]
+pub(crate) struct Entry {
+    pub(crate) local: [u8; 30],
+    pub(crate) local_name: Vec<u8>,
+    pub(crate) local_extra: Vec<u8>,
+    pub(crate) data: Vec<u8>,
+    /// Bytes after the data, which no entry owns.
+    pub(crate) after: Vec<u8>,
+    pub(crate) central: [u8; 46],
+    pub(crate) name: Vec<u8>,
+    pub(crate) extra: Vec<u8>,
+    pub(crate) comment: Vec<u8>,
+}
+
+/// An archive taken apart, to be put back together with one thing changed.
+#[derive(Clone)]
+pub(crate) struct Archive {
+    pub(crate) before: Vec<u8>,
+    pub(crate) entries: Vec<Entry>,
+    pub(crate) before_end: Vec<u8>,
+    pub(crate) comment: Vec<u8>,
+    pub(crate) after: Vec<u8>,
+}
+
+pub(crate) fn u16_at(bytes: &[u8], at: usize) -> usize {
+    usize::from(u16::from_le_bytes(bytes[at..at + 2].try_into().unwrap()))
+}
+
+pub(crate) fn u32_at(bytes: &[u8], at: usize) -> usize {
+    usize::try_from(u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())).unwrap()
+}
+
+pub(crate) fn le16(n: usize) -> [u8; 2] {
+    u16::try_from(n).unwrap().to_le_bytes()
+}
+
+pub(crate) fn le32(n: usize) -> [u8; 4] {
+    u32::try_from(n).unwrap().to_le_bytes()
+}
+
+impl Archive {
+    /// Takes apart what a zip writer made.
+    pub(crate) fn of(bytes: &[u8]) -> Self {
+        let end = bytes.len() - 22;
+        let mut at = u32_at(bytes, end + 16);
+        let mut entries = vec![];
+        while at < end {
+            let central: [u8; 46] = bytes[at..at + 46].try_into().unwrap();
+            let name = bytes[at + 46..at + 46 + u16_at(&central, 28)].to_vec();
+            at += 46 + name.len();
+            let start = u32_at(&central, 42);
+            let data = start + 30 + name.len();
+            entries.push(Entry {
+                local: bytes[start..start + 30].try_into().unwrap(),
+                local_name: name.clone(),
+                local_extra: vec![],
+                data: bytes[data..data + u32_at(&central, 20)].to_vec(),
+                after: vec![],
+                central,
+                name,
+                extra: vec![],
+                comment: vec![],
+            });
+        }
+        Self { before: vec![], entries, before_end: vec![], comment: vec![], after: vec![] }
+    }
+
+    /// The bytes, every length and position right for what is there now.
+    pub(crate) fn bytes(&self) -> Vec<u8> {
+        let mut out = self.before.clone();
+        let mut directory = vec![];
+        for entry in &self.entries {
+            let mut central = entry.central;
+            central[20..24].copy_from_slice(&le32(entry.data.len()));
+            central[28..30].copy_from_slice(&le16(entry.name.len()));
+            central[30..32].copy_from_slice(&le16(entry.extra.len()));
+            central[32..34].copy_from_slice(&le16(entry.comment.len()));
+            central[42..46].copy_from_slice(&le32(out.len()));
+            directory.extend([&central[..], &entry.name, &entry.extra, &entry.comment].concat());
+            let mut local = entry.local;
+            local[18..22].copy_from_slice(&le32(entry.data.len()));
+            local[26..28].copy_from_slice(&le16(entry.local_name.len()));
+            local[28..30].copy_from_slice(&le16(entry.local_extra.len()));
+            out.extend([&local[..], &entry.local_name, &entry.local_extra, &entry.data, &entry.after].concat());
+        }
+        let start = out.len();
+        out.extend(&directory);
+        out.extend(&self.before_end);
+        out.extend(b"PK\x05\x06\0\0\0\0");
+        out.extend([le16(self.entries.len()), le16(self.entries.len())].concat());
+        out.extend([le32(directory.len()), le32(start)].concat());
+        out.extend(le16(self.comment.len()));
+        out.extend([&self.comment[..], &self.after].concat());
+        out
+    }
+
+    /// With one more entry.
+    pub(crate) fn with(&self, name: &str, content: &[u8]) -> Self {
+        let mut more = self.clone();
+        more.entries.extend(Self::of(&zip_of(&[(name, content)])).entries);
+        more
+    }
+}
+
+/// An archive of `entries`, written as the app writes one.
+pub(crate) fn zip_of(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut zip = ZipWriter::new(Cursor::new(vec![]));
+    for (name, content) in entries {
+        zip.start_file(*name, SimpleFileOptions::default().compression_method(CompressionMethod::Deflated)).unwrap();
+        zip.write_all(content).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+pub(crate) fn noise(len: u32) -> Vec<u8> {
+    (0..len).map(|n| n.wrapping_mul(2_654_435_761).to_le_bytes()[3]).collect()
+}
+
+/// Invented sound: what a player looks for first, then noise.
+pub(crate) fn sound(header: &[u8]) -> Vec<u8> {
+    [header, &noise(4096)].concat()
+}
+
+/// The files that hide sound where the reader passes over it: behind the compressed data of the meeting,
+/// in a field it does not know, and in one the manifest gives twice.
+pub(crate) fn hiding(meeting: SharedMeeting) -> [Vec<u8>; 3] {
+    let clean = meeting_file(meeting.clone());
+    let hidden = sound(b"OggS\0\x02");
+
+    let mut behind = Archive::of(&clean);
+    behind.entries[1].data.extend(&hidden);
+
+    let name = format!("meetings/{}.json", meeting.share_id);
+    let mut listed = manifest(KIND_MEETING, vec![meeting.share_id.clone()]);
+    listed.transcript = !meeting.segments.is_empty();
+    let mut content = serde_json::to_value(&meeting).unwrap();
+    content["recording"] = serde_json::Value::from(hidden);
+    let unknown =
+        zip_of(&[("manifest.json", &serde_json::to_vec_pretty(&listed).unwrap()), (&name, &serde_json::to_vec(&content).unwrap())]);
+
+    // The manifest alone goes through a reading that keeps the last of two fields of one name.
+    let twice = serde_json::to_string(&listed).unwrap();
+    let twice = zip_of(&[
+        ("manifest.json", twice.replacen('{', &format!("{{\"sender\":\"{}\",", "b2dn".repeat(1024)), 1).as_bytes()),
+        (&name, &serde_json::to_vec(&meeting).unwrap()),
+    ]);
+    [behind.bytes(), unknown, twice]
+}

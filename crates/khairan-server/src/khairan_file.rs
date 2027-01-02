@@ -12,24 +12,32 @@
 //! (G3), and no transcript that the file did not tick or the administrator forbids (G4). One meeting
 //! refused refuses the whole file.
 //!
-//! **It is not the whole check of an upload**, and no route calls it yet: what depends on the request and
-//! on the clock comes with the upload (#43). Nor does it see what hides inside an entry, such as a field
-//! the reader does not know: docs/design.md, section 7, says what.
+//! An upload goes through [`check_meeting`], which adds what depends on the request and on the clock, and
+//! **does not keep the bytes it was given**: it writes the file again from what it read, and reads that.
+//! What hid inside an entry, such as a field the reader does not know, is left behind. docs/design.md,
+//! section 7, says what can still hide.
 
 use std::collections::HashSet;
 use std::io::Cursor;
 use std::sync::Arc;
+use std::time::Duration;
 
 pub use khairan_format::SharedFile;
 use khairan_format::limits::{MAX_FILE_BYTES, MAX_PROJECT_MEETINGS};
-use khairan_format::{Error, ErrorKind, SharedMeeting};
-use zip::ZipArchive;
+use khairan_format::{Error, ErrorKind, KIND_MEETING, SharedMeeting, write_each};
+use khairan_server_store::{CheckedMeeting, Id, MeetingFacts, Time};
+use zip::{ZipArchive, ZipWriter};
 
 use crate::http::Info;
 use crate::team_settings::TeamSettings;
 
 /// Entries of the largest file: the manifest, `project.json` and its meetings.
 const MAX_ENTRIES: usize = MAX_PROJECT_MEETINGS + 2;
+
+/// How far after the server's clock a file may say it was written (the contract). It comes from a
+/// computer, and orders the versions of a meeting: kept, a date a year ahead would make every later
+/// correction an older version.
+const CLOCK_AHEAD: Duration = Duration::from_secs(5 * 60);
 
 /// Why a file is not read, as far as an answer to who sent it needs to tell apart.
 ///
@@ -40,7 +48,7 @@ pub enum Refused {
     /// Over the size of a file, the number of its entries or what they decompress to.
     TooLarge,
     /// Written by a newer Khairan than this server reads: a higher version of the format or of the
-    /// protection, or a kind of file not known yet.
+    /// protection, or a kind of file not known yet, whatever else such a file holds.
     Newer,
     /// Protected by a password, which the server never takes (#11).
     Protected,
@@ -56,8 +64,31 @@ pub enum Refused {
     TranscriptNotTicked,
     /// A transcript, or a file that says it has one, when the administrator forbids them (guarantee G4).
     TranscriptForbidden,
+    /// A project file, or a file of another meeting than the one the request names.
+    AnotherMeeting,
+    /// It says it was written more than `CLOCK_AHEAD` after the server's clock.
+    ClockAhead,
     /// Anything else: not a Khairan file, damaged, a field missing or over its limit.
     Invalid,
+}
+
+impl Refused {
+    /// The word of the log and the metrics, finer than the contract's code.
+    pub fn rule(self) -> &'static str {
+        match self {
+            Self::TooLarge => "too_large",
+            Self::Newer => "newer_format",
+            Self::Protected => "protected",
+            Self::Unexpected => "unexpected_content",
+            Self::Confidential => "confidential",
+            Self::ExcludedTitle => "excluded_title",
+            Self::TranscriptNotTicked => "transcript_not_ticked",
+            Self::TranscriptForbidden => "transcript_forbidden",
+            Self::AnotherMeeting => "another_meeting",
+            Self::ClockAhead => "clock_ahead",
+            Self::Invalid => "invalid",
+        }
+    }
 }
 
 /// What the company keeps out of its server, which [`read`] applies to a file.
@@ -91,7 +122,10 @@ impl From<&Info> for UploadRules {
 pub fn read(bytes: &[u8], rules: &UploadRules) -> Result<SharedFile, Refused> {
     // Without a password, a protected file is only told apart: no key is derived.
     let plain = khairan_format::unlock(bytes, None).map_err(|e| refused(&e))?;
-    let held = entries(&plain)?;
+    let held = entries(&plain).map_err(|why| match why {
+        Refused::Unexpected if is_newer(&plain) => Refused::Newer,
+        why => why,
+    })?;
     let file = khairan_format::read(&plain).map_err(|e| refused(&e))?;
     // Only the manifest, now read, says which entries are expected.
     let listed: HashSet<_> = file.manifest.meetings.iter().cloned().collect();
@@ -100,6 +134,80 @@ pub fn read(bytes: &[u8], rules: &UploadRules) -> Result<SharedFile, Refused> {
     }
     allowed(&file, rules)?;
     Ok(file)
+}
+
+/// What a request says of the meeting file it sends.
+#[derive(Clone, Copy, Debug)]
+pub struct Asked {
+    /// Of the meeting it shares, or of the entry it replaces.
+    pub share_id: Id,
+    pub now: Time,
+    /// What the company takes at most, which the file must fit in once written again too.
+    pub most_bytes: usize,
+}
+
+/// The one way from the bytes of an upload to what the store takes: a file of the one meeting the
+/// request names, read by [`read`] with the company's `rules`, and dated by a clock that is right.
+///
+/// **The bytes received are not kept.** The file is written again from what was read, so that it holds
+/// nothing the reader passed over, and the same content always gives the same bytes. What was written is
+/// read again with the same rules: what is stored is what was checked.
+///
+/// # Errors
+///
+/// As [`read`], and for a file that is not what the request `asked` for.
+#[expect(clippy::disallowed_methods, reason = "the one place that says a file is checked, once it is")]
+pub fn check_meeting(bytes: Vec<u8>, rules: &UploadRules, asked: &Asked) -> Result<CheckedMeeting, Refused> {
+    if bytes.len() > asked.most_bytes {
+        return Err(Refused::TooLarge);
+    }
+    let file = read(&bytes, rules)?;
+    facts(&file, asked)?;
+    // One copy at a time: together they are what an upload costs in memory.
+    drop(bytes);
+    let meetings = file.meetings.into_iter().map(Ok::<_, Error>);
+    let bytes = write_each(&file.manifest, None, meetings, asked.most_bytes).map_err(|e| refused(&e))?;
+    let facts = facts(&read(&bytes, rules)?, asked)?;
+    Ok(CheckedMeeting::new(facts, bytes))
+}
+
+/// What the store keeps beside the file, once it is known to be the one the request is about.
+fn facts(file: &SharedFile, asked: &Asked) -> Result<MeetingFacts, Refused> {
+    let (true, None, [meeting]) = (file.manifest.kind == KIND_MEETING, &file.project, &file.meetings[..]) else {
+        return Err(Refused::AnotherMeeting);
+    };
+    if Id::parse(&meeting.share_id) != Some(asked.share_id) {
+        return Err(Refused::AnotherMeeting);
+    }
+    let time = |text: &str| Time::from_rfc3339(text).ok_or(Refused::Invalid);
+    let exported_at = time(&file.manifest.exported_at)?;
+    if exported_at > asked.now.plus(CLOCK_AHEAD) {
+        return Err(Refused::ClockAhead);
+    }
+    Ok(MeetingFacts {
+        share_id: asked.share_id,
+        exported_at,
+        transcript: file.manifest.transcript,
+        started_at: Some(time(&meeting.started_at)?),
+        ended_at: meeting.ended_at.as_deref().map(time).transpose()?,
+    })
+}
+
+/// Whether a file whose layout is not the one of today says it comes from a newer Khairan, which may
+/// well write another: the person is told to have the server updated, and not that the file is damaged.
+/// It is refused either way.
+///
+/// Only its manifest is looked at, alone, by the app's reader: nothing else of the file is decompressed.
+#[expect(clippy::disallowed_methods, reason = "the file is refused already: this only says why")]
+fn is_newer(bytes: &[u8]) -> bool {
+    let manifest = || {
+        let mut zip = ZipArchive::new(Cursor::new(bytes)).ok()?;
+        let index = zip.index_for_name("manifest.json")?;
+        let mut alone = ZipWriter::new(Cursor::new(Vec::new()));
+        alone.raw_copy_file(zip.by_index_raw(index).ok()?).ok()?;
+        Some(alone.finish().ok()?.into_inner())
+    };
+    manifest().is_some_and(|alone| khairan_format::read(&alone).is_err_and(|e| e.kind() == ErrorKind::Unsupported))
 }
 
 /// The company's rules, for the whole file: one meeting they keep out refuses it.
