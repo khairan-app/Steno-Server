@@ -6,7 +6,7 @@ use std::io::{Cursor, Read as _, Seek as _, Write as _};
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
-use khairan_format::{KIND_MEETING, KIND_PROJECT, SharedFile, SharedMeeting};
+use khairan_format::{KIND_MEETING, KIND_PROJECT, Manifest, SharedFile, SharedMeeting};
 use khairan_server::khairan_file::{self, Asked};
 use khairan_server_store::{CheckedMeeting, CheckedProject, Id, Time};
 use serde_json::Value;
@@ -45,9 +45,12 @@ pub(crate) fn meeting(meeting: &CheckedMeeting, company: &Company, asked: &Asked
     title_enters(bytes, company);
     // The same content gives the same file, which is what « unchanged » rests on.
     let again = khairan_file::check_meeting(bytes.to_vec(), &company.rules, asked).expect("a file that is kept is not taken again");
-    let read = |bytes: &[u8]| khairan_file::read(bytes, &company.rules).expect("a file that is kept is not read").meetings;
-    let same = again.file_for_tests() == bytes || same(&read(bytes)[0], &read(again.file_for_tests())[0]);
-    assert!(same, "a file that is kept changes when it is sent again");
+    if again.file_for_tests() != bytes {
+        let read = |bytes: &[u8]| khairan_file::read(bytes, &company.rules).expect("a file that is kept is not read");
+        let (before, after) = (read(bytes), read(again.file_for_tests()));
+        let same = before.manifest == after.manifest && same(&before.meetings[0], &after.meetings[0]);
+        assert!(same, "a file that is kept changes when it is sent again");
+    }
 }
 
 /// A project the store would keep: a template without a meeting, and each meeting as if it had been sent alone.
@@ -67,18 +70,22 @@ pub(crate) fn project(project: &CheckedProject, company: &Company, most_bytes: u
     }
 }
 
-/// What is kept of each meeting is what was read of it.
+/// What is kept of each meeting is what was read of it, under the manifest that was read.
 pub(crate) fn same_meetings(read: &SharedFile, kept: &[&CheckedMeeting], company: &Company) {
     assert_eq!(read.meetings.len(), kept.len(), "a meeting is lost");
-    for (read, kept) in read.meetings.iter().zip(kept) {
+    for (meeting, kept) in read.meetings.iter().zip(kept) {
         let file = khairan_file::read(kept.file_for_tests(), &company.rules).expect("a file that is kept is not read");
-        assert!(same(read, &file.meetings[0]), "what is kept of a meeting is not what was read");
+        assert!(same(meeting, &file.meetings[0]), "what is kept of a meeting is not what was read");
+        let alone = Manifest { kind: KIND_MEETING.into(), meetings: vec![meeting.share_id.clone()], ..read.manifest.clone() };
+        assert_eq!(file.manifest, alone, "what is kept of the manifest is not what was read");
     }
 }
 
 pub(crate) fn same_template(read: &SharedFile, kept: &[u8], company: &Company) {
     let file = khairan_file::read(kept, &company.rules).expect("a template that is kept is not read");
     assert!(file.project == read.project, "what is kept of a template is not what was read");
+    let alone = Manifest { transcript: false, meetings: vec![], ..read.manifest.clone() };
+    assert_eq!(file.manifest, alone, "what is kept of the manifest is not what was read");
 }
 
 /// The meeting `before`, read once more, is `after`. Two things of a forged file still move then, neither of which the app
@@ -152,11 +159,24 @@ fn kept(bytes: &[u8], kind: &str, meetings: &[Id], company: &Company, most_bytes
 
 /// G3 and G4, for one meeting.
 fn enters(meeting: &Value, ticked: bool, company: &Company) {
-    let title = meeting["title"].as_str().expect("a title").to_lowercase();
-    let excluded = company.excludes && EXCLUDED.iter().any(|word| title.contains(&word.to_lowercase()));
+    let excluded = company.excludes && excluded(meeting["title"].as_str().expect("a title"));
     assert!(!excluded, "G3: a meeting of an excluded title");
     let held = TRANSCRIPT.iter().any(|field| meeting[field].as_array().is_some_and(|list| !list.is_empty()));
     assert!(!held || (ticked && company.transcripts), "G4: a transcript that is not ticked, or is forbidden");
+}
+
+/// The title holds a word of [`EXCLUDED`], without case or accents.
+fn excluded(title: &str) -> bool {
+    let title = folded(title);
+    EXCLUDED.iter().any(|word| title.contains(&folded(word)))
+}
+
+/// Lower case, without the usual accents, in one character with their letter or after it. The server's rule knows every
+/// letter of Unicode. This one knows less on purpose: a title it finds excluded is excluded, whoever reads it.
+fn folded(text: &str) -> String {
+    let accents = [("àáâãäå", 'a'), ("èéêë", 'e'), ("ìíîï", 'i'), ("ñ", 'n'), ("òóôõö", 'o'), ("ùúûü", 'u'), ("ýÿ", 'y')];
+    let letters = text.chars().flat_map(char::to_lowercase).filter(|letter| !('\u{300}'..='\u{36f}').contains(letter));
+    letters.map(|letter| accents.iter().find(|(with, _)| with.contains(letter)).map_or(letter, |(_, without)| *without)).collect()
 }
 
 /// The entry, which has no field but those.
@@ -218,6 +238,16 @@ mod tests {
         }
         for after in [&["x", "y", "z"][..], &["x", "#y"], &["x", "z", "#y"], &["x", "#y", "Z"], &["x", "#y", "X", "z"], &[]] {
             assert!(!same(&before, &read(after, 1.5)), "{after:?}");
+        }
+    }
+
+    #[test]
+    fn a_title_is_excluded_without_case_or_accents() {
+        for title in ["Zephyr", "le ZÉPHYR", "ze\u{301}phy\u{308}r", "Remuneration", "RE\u{301}MUNÉRATION 2026", "rèmünêrâtîôñ"] {
+            assert!(excluded(title), "{title}");
+        }
+        for title in ["", "zephy", "ze phyr", "remunerate", "Kite"] {
+            assert!(!excluded(title), "{title}");
         }
     }
 

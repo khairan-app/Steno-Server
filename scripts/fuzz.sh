@@ -33,12 +33,16 @@ $chosen"
 
 # Without cfg(fuzzing), which changes what some crates do. A release build of the server asks for its web pages.
 build='--dev --no-cfg-fuzzing'
+# More than 20 s for one file, 300 MB asked for at once or 2 GB in all stop a target as a panic does, in a search as when a
+# file is played again. What is decompressed of a file, 128 MB at most, asks for 256 MB at once as it grows; the entry made
+# to go past it holds 300 MB.
+limits='-timeout=20 -malloc_limit_mb=300 -rss_limit_mb=2048'
 
 if [ "${1:-}" = replay ]; then
     [ $# = 3 ] || fail 'replay <target> <file>'
     case $3 in /*) file=$3 ;; *) file=$from/$3 ;; esac
     # shellcheck disable=SC2086
-    exec cargo fuzz run $build "$2" "$file"
+    exec cargo fuzz run $build "$2" "$file" -- $limits
 fi
 
 quiet=
@@ -55,12 +59,10 @@ KHAIRAN_SEEDS=$PWD/corpus cargo test --locked --quiet
 # shellcheck disable=SC2086
 cargo fuzz build $build
 
-# More than 20 s for one file, 300 MB asked for at once or 2 GB in all stop a target as a panic does. What is decompressed
-# of a file, 128 MB at most, asks for 256 MB at once as it grows; the entry made to go past it holds 300 MB.
 pids=
 for target in $targets; do
     # shellcheck disable=SC2086
-    cargo fuzz run $build "$target" -- -max_total_time="$seconds" -timeout=20 -malloc_limit_mb=300 -rss_limit_mb=2048 \
+    cargo fuzz run $build "$target" -- $limits -max_total_time="$seconds" \
         -max_len=16384 -len_control=0 -dict="$PWD/dictionary" -print_final_stats=1 > "target/logs/$target" 2>&1 &
     pids="$pids $target:$!"
 done

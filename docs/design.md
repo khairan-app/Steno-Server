@@ -1277,9 +1277,9 @@ excluded titles or without.
   and nothing else, and the file stays on the machine, which is deleted: it may show a flaw of servers in service. To find
   it again, run `sh scripts/fuzz.sh 2700 <target>` on the same commit. The search is random: it may take longer, or less.
   A leak of memory is looked for on Linux only. The file is then in `fuzz/artifacts/<target>/`, and
-  `sh scripts/fuzz.sh replay <target> <file>` plays it alone. Until it is known to be harmless, or is corrected, it is a
-  vulnerability: [`SECURITY.md`](../SECURITY.md) says where to speak of it, which is not an issue nor a pull request. What
-  is corrected gets an ordinary test, which makes its file by code.
+  `sh scripts/fuzz.sh replay <target> <file>` plays it alone, with the same bounds of time and memory. Until it is known
+  to be harmless, or is corrected, it is a vulnerability: [`SECURITY.md`](../SECURITY.md) says where to speak of it, which
+  is not an issue nor a pull request. What is corrected gets an ordinary test, which makes its file by code.
 
 ### Same meeting recorded by several people
 

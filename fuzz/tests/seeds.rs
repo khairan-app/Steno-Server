@@ -26,6 +26,11 @@ fn without_transcript(n: usize) -> SharedMeeting {
     SharedMeeting { segments: vec![], notes: vec![], chapters: vec![], speakers: vec![], ..full(n) }
 }
 
+/// A title that two of the companies exclude, by a word they write without its accent. The two others take it.
+fn excluded_title() -> SharedMeeting {
+    SharedMeeting { title: "Le Zéphyr".into(), ..bare(1) }
+}
+
 #[test]
 fn whole_files() {
     let project = |meetings: &[SharedMeeting]| project_file("2026-01-02T10:00:00Z", &project(), meetings);
@@ -33,6 +38,7 @@ fn whole_files() {
         ("bare", meeting_file(bare(1))),
         ("full", meeting_file(full(1))),
         ("without-transcript", meeting_file(without_transcript(1))),
+        ("excluded-title", meeting_file(excluded_title())),
         ("template", project(&[])),
         ("project", project(&[full(1), bare(2)])),
     ] {
@@ -73,6 +79,7 @@ fn texts_of_entries() {
         ("bare", texts("meeting", false, None, &[bare(1)])),
         ("full", texts("meeting", true, None, &[full(1)])),
         ("without-transcript", texts("meeting", false, None, &[without_transcript(1)])),
+        ("excluded-title", texts("meeting", false, None, &[excluded_title()])),
         ("template", texts(KIND_PROJECT, false, Some(project()), &[])),
         ("project", texts(KIND_PROJECT, true, Some(project()), &[full(1), bare(2)])),
     ] {
