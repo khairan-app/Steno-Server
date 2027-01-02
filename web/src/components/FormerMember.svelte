@@ -51,6 +51,10 @@
   }
 </script>
 
+{#snippet template()}
+  <p>{t('Le modèle d’un projet que cette personne a envoyé (ses réglages et son contexte) peut contenir son nom. Il reste sur le serveur jusqu’à ce qu’un propriétaire en envoie un autre, ou que le projet soit supprimé.')}</p>
+{/snippet}
+
 <Dialog
   title={what === 'erase'
     ? t('Effacer le nom de {name} ?', { name: called })
@@ -68,12 +72,14 @@
     <p>{t('Son nom et son adresse sont effacés du serveur. Partout où ils étaient écrits, « ancien membre » les remplace.')}</p>
     <p>{t('Ses rôles, ses groupes et ses abonnements prennent fin : un projet dont cette personne était seule propriétaire reste sans propriétaire. Son compte ne pourra plus être rouvert.')}</p>
     <p>{t('Les réunions partagées restent dans leurs projets. Un nom écrit dans une réunion y reste, et les sauvegardes faites avant contiennent encore le nom.')}</p>
+    {@render template()}
     <p><strong>{t('Rien ne permet de revenir en arrière.')}</strong></p>
     <label for="typed-name">{t('Pour confirmer, saisissez le nom de la personne')}</label>
     <input id="typed-name" class="input" bind:value={typed} autocomplete="off" spellcheck="false" />
   {:else}
     {#if shared?.meetings === 0}
-      <p role="status">{t('Cette personne n’a plus rien de partagé sur ce serveur.')}</p>
+      <p role="status">{t('Cette personne n’a plus de réunion partagée sur ce serveur.')}</p>
+      {@render template()}
     {:else}
       {#if shared}
         <p role="status">
@@ -85,7 +91,8 @@
       {:else if !failure}
         <p role="status">{t('Chargement…')}</p>
       {/if}
-      <p>{t('Les fichiers sont supprimés tout de suite, et les copies des autres à leur prochaine synchronisation. Cette personne ne garde rien sur le serveur. Les propriétaires le voient dans l’historique de leur projet. Ce qui a déjà été exporté n’est pas repris.')}</p>
+      <p>{t('Les fichiers sont supprimés tout de suite, et les copies des autres à leur prochaine synchronisation. Les propriétaires le voient dans l’historique de leur projet. Ce qui a déjà été exporté n’est pas repris.')}</p>
+      {@render template()}
       <p><strong>{t('Rien ne permet de revenir en arrière.')}</strong></p>
     {/if}
   {/if}

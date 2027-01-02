@@ -110,7 +110,7 @@ project reading it.
 | Stop all access | Close the account, on the « Personnes » page. It also ends their sign-ins |
 | Take them out of a project | The project's page; a role that comes from a group ends at the identity provider, or with the group's role |
 | Remove a meeting they shared, or that names them | The person who shared it, from the app or under « Mon compte » (« Ce que vous avez partagé »), while they read its project; an owner of its project, from the app. **No page removes somebody else's meeting, and an administrator cannot remove one meeting** |
-| Withdraw everything they shared | Once the account is closed: « Retirer tout ce que cette personne a partagé… » on the « Personnes » page. Every project, archived ones included; the files go at once, the copies at each app's next sync; each meeting is an event its project's owners see. The administrator is told how many meetings in how many projects, never a title |
+| Withdraw everything they shared | Once the account is closed: « Retirer tout ce que cette personne a partagé… » on the « Personnes » page. Every project, archived ones included; the files go at once, the copies at each app's next sync; each meeting is an event its project's owners see. The administrator is told how many meetings in how many projects, never a title. **The template of a project they sent stays**, until an owner sends another or the project is deleted |
 | Erase their name and address | Once the account is closed: « Effacer son nom… » on the same line. See below |
 | Remove a whole project | An owner; an administrator only once no owner is left |
 | Correct a name or address | At the identity provider: the server takes it at the next sign-in |
@@ -129,7 +129,7 @@ opened again.
   closed: a sign-in of the same person at the provider is refused, and does not make a new person.
   Whoever holds `token.key` and guesses an id at the provider can tell that it is theirs.
 - **Not reached**: a name written inside a meeting (withdraw it, or have its sender correct it) or in the template of a
-  project, which also says who sent it (have an owner send another);
+  project, which also says who sent it (have an owner send another, or the project deleted);
   backups and exports made before; the copy made before an update, for 30 days.
 
 **What cannot be done**:

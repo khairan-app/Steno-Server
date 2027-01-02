@@ -858,7 +858,8 @@ Project roles (a person's role is the highest of their own grant and their group
   manifest and `sharer_left` stays `true`. Their roles, groups and subscriptions go, and the names of their
   computers. What stays is the id of the person and those of their devices, for the log and for the answer to
   a closed account. It cannot be undone, and the account cannot be reopened. The shared files do not change:
-  a name written inside a meeting stays until the meeting is corrected or removed. Backups made before still
+  a name written inside a meeting stays until the meeting is corrected or removed, and the template of a project
+  keeps the name of who sent it until an owner sends another or the project is deleted. Backups made before still
   hold the name. One event, `person_erased`, by id.
   - **A closed account stays closed.** Issuer and subject are replaced by their HMAC-SHA-256 with
     `token.key`, under a label of its own, which backups hold with the database. Every sign-in computes it and
@@ -868,7 +869,7 @@ Project roles (a person's role is the highest of their own grant and their group
 - **Withdrawing everything a person shared** (#87): an administrator, on a closed account only, erased or not.
   Every entry, in every project, archived ones included: rows and files at once, one `meeting_removed` per
   entry, which the project's owners see. The administrator sees how many meetings in how many projects, never
-  a title (G6). It is cut into transactions of 50, so that others get the store between two. If the server
+  a title (G6). The template of a project is not an entry: it stays, whoever sent it. The withdrawal is cut into transactions of 50, so that others get the store between two. If the server
   stops in the middle, what was not reached stays, each withdrawn entry is logged, and asking again finishes.
   Measured with 10,000 meetings while five others receive files, on a 14-core ARM laptop that was busy with
   other work (load about 25, macOS): 20 to 26 seconds, and another request waits 0.1 s typically, 0.4 s at most.

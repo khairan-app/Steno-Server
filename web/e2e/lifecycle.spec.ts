@@ -161,7 +161,7 @@ test('an administrator erases the name of somebody who left, and withdraws what 
   await offer.focus();
   await page.keyboard.press('Enter');
   await expect(dialog.getByRole('button', { name: 'Annuler' })).toBeFocused();
-  for (const said of ['« ancien membre »', 'sans propriétaire', 'sauvegardes', 'revenir en arrière']) await expect(dialog).toContainText(said);
+  for (const said of ['« ancien membre »', 'sans propriétaire', 'sauvegardes', 'Le modèle d’un projet', 'revenir en arrière']) await expect(dialog).toContainText(said);
   const confirm = dialog.getByRole('button', { name: 'Effacer définitivement' });
   await expect(confirm).toBeDisabled();
   await dialog.getByLabel('Pour confirmer, saisissez le nom de la personne').fill('Emma');
@@ -187,6 +187,7 @@ test('an administrator erases the name of somebody who left, and withdraws what 
   const withdraw = erased.getByRole('button', { name: 'Retirer tout ce que cette personne a partagé : ancien membre' });
   await withdraw.click();
   await expect(page.getByRole('dialog', { name: 'Retirer tout ce que cette personne a partagé ?' })).toContainText('À retirer : 1 réunion, dans 1 projet');
+  await expect(dialog).toContainText('Le modèle d’un projet');
   await accessible(page);
   await fits();
   await dialog.getByRole('button', { name: 'Retirer définitivement' }).click();
@@ -194,7 +195,8 @@ test('an administrator erases the name of somebody who left, and withdraws what 
   await expect(withdraw).toBeFocused();
 
   await withdraw.click();
-  await expect(dialog).toContainText('plus rien de partagé');
+  await expect(dialog).toContainText('plus de réunion partagée');
+  await expect(dialog).toContainText('Le modèle d’un projet');
   await expect(dialog.getByRole('button', { name: 'Retirer définitivement' })).toBeDisabled();
   await page.keyboard.press('Escape');
 
