@@ -294,8 +294,10 @@ fn draws(seed: usize) -> impl FnMut(usize) -> usize {
 /// that a file may, 128 MB. It is made without ever being whole in memory.
 ///
 /// `ahead many`: the same, by a computer whose clock is far ahead. `project many`: the same meeting, in the file of
-/// a project, which has a short one after it.
+/// a project, which has a short one after it. `lying project many`: the same, where the short one is listed first and
+/// said to decompress to more than the other, which nothing of the app writes and its reader takes.
 pub(crate) fn heavy_file(shape: &str, n: usize) -> (Vec<u8>, usize) {
+    let (shape, lying) = shape.strip_prefix("lying ").map_or((shape, false), |shape| (shape, true));
     let (shape, ahead) = shape.strip_prefix("ahead ").map_or((shape, false), |shape| (shape, true));
     let (shape, kind) = shape.strip_prefix("project ").map_or((shape, KIND_MEETING), |shape| (shape, KIND_PROJECT));
     let words = |n: usize, most: usize| {
@@ -353,6 +355,9 @@ pub(crate) fn heavy_file(shape: &str, n: usize) -> (Vec<u8>, usize) {
     };
     let short = usize::from(kind == KIND_PROJECT && meetings == 1);
     let mut listed = ticked(manifest(kind, (n..n + meetings + short).map(id).collect()));
+    if lying {
+        listed.meetings.reverse();
+    }
     if ahead {
         listed.exported_at = "2099-01-02T10:00:00Z".into();
     }
@@ -381,5 +386,14 @@ pub(crate) fn heavy_file(shape: &str, n: usize) -> (Vec<u8>, usize) {
         zip.start_file(format!("meetings/{}.json", id(n + 1)), options).unwrap();
         zip.write_all(&serde_json::to_vec(&bare(n + 1)).unwrap()).unwrap();
     }
-    (zip.finish().unwrap().into_inner(), unzipped)
+    let bytes = zip.finish().unwrap().into_inner();
+    if !lying {
+        return (bytes, unzipped);
+    }
+    let mut parts = Archive::of(&bytes);
+    drop(bytes);
+    let last = parts.entries.last_mut().unwrap();
+    last.local[22..26].copy_from_slice(&le32(134_000_000));
+    last.central[24..28].copy_from_slice(&le32(134_000_000));
+    (parts.bytes(), unzipped)
 }

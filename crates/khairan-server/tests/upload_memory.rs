@@ -156,7 +156,9 @@ fn files_made_to_be_heavy_take_so_much_memory_and_no_more() {
         ("the same of letters at random, 27 MB", "project many letters", 1, 1),
         ("the same, by a clock that is ahead", "ahead project many letters", 1, 1),
         ("a project of a year of meetings, 17 MB", "project year", 1, 1),
+        ("the same, its short meeting said to be the largest", "lying project many letters", 1, 1),
         ("three projects of 27 MB at once", "project many letters", 3, 1),
+        ("the same, their short meeting said to be the largest", "lying project many letters", 3, 1),
     ] {
         for _ in 0..times {
             let sent: Vec<_> = people.by_ref().take(together).map(|(n, token)| (n, token, heavy_file(shape, n).0)).collect();
