@@ -293,8 +293,14 @@ async fn move_rejects_excluded_title() {
             }
         }
     }
-    let reads = world.events().iter().filter(|(action, _)| action == "meeting_fetched").count();
-    assert_eq!(reads, 0, "the server looked, and gave nothing to anybody");
+    let fetched = || {
+        let count = "SELECT count(*) FROM audit_event WHERE action = 'file_fetched'";
+        world.database().query_row(count, [], |r| r.get::<_, i64>(0)).unwrap()
+    };
+    assert_eq!(fetched(), 0, "the server looked, and gave nothing to anybody");
+    // One that is given is counted.
+    assert_eq!(world.call(&world.bob, "GET", &format!("/api/v1/meetings/{}/file", entries[0])).await.status, 200);
+    assert_eq!(fetched(), 1);
     let lines = world.lines.lock().unwrap().join("\n").to_lowercase();
     assert!(!["annual", "émue", "review", "quoted"].iter().any(|word| lines.contains(word)), "{lines}");
 }
