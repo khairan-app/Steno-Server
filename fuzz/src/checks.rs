@@ -63,7 +63,42 @@ fn moved(before: &[u8], after: &[u8], share_id: Id, company: &Company) {
     let allowed = before.manifest == after.manifest && same(&written, meeting) && same(meeting, meeting_after);
     assert!(allowed, "a file that is kept changes when it is sent again");
     let expected = serde_json::to_string(meeting).expect("a meeting");
-    assert!(text != text_after && text_after == expected, "the same content gives another file when it is sent again");
+    let spelled = spelled_as(&text, &serde_json::to_string(&written).expect("a meeting")) && text_after == expected;
+    assert!(spelled && text != text_after, "the same content gives another file when it is sent again");
+}
+
+/// The JSON `text` is `expected` but for the numbers, which `serde_json` may not read to the last digit: each is then spelled
+/// as it writes the number that the standard library, which is exact, reads there.
+fn spelled_as(text: &str, expected: &str) -> bool {
+    let ((rest, numbers), (expected, _)) = (without_numbers(text), without_numbers(expected));
+    let usual = |number: &String| number.parse::<f64>().is_ok_and(|read| serde_json::to_string(&read).is_ok_and(|usual| usual == *number));
+    rest == expected && numbers.iter().all(usual)
+}
+
+/// The JSON `text` with a 0 in the place of each number, and the numbers. A whole one stays: it is read as it is written.
+fn without_numbers(text: &str) -> (String, Vec<String>) {
+    let (mut rest, mut numbers, mut letters) = (String::new(), vec![], text.chars().peekable());
+    let mut quoted = false;
+    while let Some(letter) = letters.next() {
+        if !quoted && (letter == '-' || letter.is_ascii_digit()) {
+            let mut number = String::from(letter);
+            while let Some(next) = letters.next_if(|next| next.is_ascii_digit() || "+-.eE".contains(*next)) {
+                number.push(next);
+            }
+            if number.contains(['.', 'e', 'E']) {
+                numbers.push(std::mem::replace(&mut number, "0".into()));
+            }
+            rest.push_str(&number);
+            continue;
+        }
+        rest.push(letter);
+        if quoted && letter == '\\' {
+            rest.extend(letters.next());
+        } else if letter == '"' {
+            quoted = !quoted;
+        }
+    }
+    (rest, numbers)
 }
 
 /// A project the store would keep: a template without a meeting, and each meeting as if it had been sent alone.
@@ -264,6 +299,7 @@ mod tests {
         let id = "00000000-0000-4000-8000-000000000001";
         let meeting = serde_json::json!({
             "share_id": id, "title": "Kite", "started_at": "2026-02-01T10:00:00Z", "tags": tags, "segments": [sentence],
+            "summary": { "markdown": "A kite.", "provider": "invented", "model": "invented" }, "chapters": [{ "segment": 0, "title": "Kite" }],
         });
         serde_json::from_value(meeting).expect("a meeting")
     }
@@ -326,8 +362,30 @@ mod tests {
             let why = said(facts, &other, &asked).expect("it is found");
             assert!(why.contains(what), "{why}");
         }
-        let why = std::panic::catch_unwind(|| moved(&bytes, &spelled, asked.share_id, &COMPANIES[0]));
-        assert!(why.is_err(), "a server that spells the same meeting in two ways is found");
+        for (before, after) in [(&bytes, &spelled), (&spelled, &bytes)] {
+            let why = std::panic::catch_unwind(|| moved(before, after, asked.share_id, &COMPANIES[0]));
+            assert!(why.is_err(), "a server that spells the same meeting in two ways is found");
+        }
+    }
+
+    #[test]
+    fn a_text_is_spelled_in_one_way_but_for_what_a_number_reads_as() {
+        let expected = r#"{"text":"a \"1.5\" \\","t0":1.5,"t1":null,"at_s":-2e-7,"segment":3}"#;
+        assert!(spelled_as(expected, expected));
+        assert!(spelled_as(&expected.replace(":1.5", ":1.5000000000000002"), expected));
+        for (from, to) in [
+            (":1.5", ":1.50"),
+            (":1.5", ": 1.5"),
+            (":1.5", ":1"),
+            (":3", ":4"),
+            (":3", ":3.0"),
+            ("\"1.5", "\"1.6"),
+            ("2e-7", "0.0000002"),
+            ("null", "1.5"),
+            ("a ", "a  "),
+        ] {
+            assert!(!spelled_as(&expected.replace(from, to), expected), "{to}");
+        }
     }
 
     #[test]
