@@ -88,6 +88,27 @@ test('with the mouse: one of the two undoes the link of the server, and the othe
   await context.close();
 });
 
+test('a meeting withdrawn meanwhile: the page says so, and the focus stays in the list', async ({ page, browser, server }) => {
+  await open(page);
+  const suggested = others(page).filter({ hasText: 'est-ce la même réunion ?' });
+  const name = (await suggested.locator('strong').innerText()).replace('Réunion ', '');
+  const context = await browser.newContext({ baseURL: server, locale: 'fr-FR', ignoreHTTPSErrors: true });
+  const his = await context.newPage();
+  await signIn(his, 'bruno', '/account');
+  const me = await (await his.request.get('/web/api/me')).json();
+  const headers = { 'X-CSRF-Token': me.csrf_token, Origin: new URL(his.url()).origin };
+  const withdraw = async (id: string) =>
+    expect((await his.request.delete(`/web/api/me/meetings/${id}`, { headers })).status()).toBe(204);
+  const meetings: string[] = (await (await his.request.get('/web/api/me/meetings')).text()).match(/[0-9a-f]{8}-[0-9a-f-]{27}/g) ?? [];
+  await withdraw(meetings.find((id) => id.startsWith(name)) ?? '');
+  await context.close();
+
+  await suggested.getByRole('button', { name: YES }).press('Enter');
+  await expect(shared(page).getByRole('alert')).toContainText('n’existe pas');
+  await expect(others(page)).toHaveCount(2);
+  await expect(page.getByRole('heading', { name: 'La même réunion ?' })).toBeFocused();
+});
+
 test('a project archived meanwhile takes no link, and says so', async ({ page }) => {
   await open(page);
   const suggested = others(page).filter({ hasText: 'est-ce la même réunion ?' });

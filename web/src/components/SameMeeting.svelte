@@ -28,6 +28,7 @@
   let busy = false;
   let heading = $state<HTMLHeadingElement>();
   let list = $state<HTMLUListElement>();
+  let reason = $state<HTMLDivElement>();
 
   async function load() {
     const answer = await get<{ archived: boolean; meetings: Recorded[] }>(`/web/api/me/meetings/${meeting}/same`);
@@ -52,21 +53,24 @@
     // What was refused is not as the page says either: withdrawn, moved or archived meanwhile.
     await load();
     busy = false;
-    if (!answer.ok) return;
-    announce(same ? t('C’est noté : c’est la même réunion.') : t('C’est noté : ce n’est pas la même réunion.'));
-    onsaid();
-    // The button that was pressed is gone: its line has the focus.
+    if (answer.ok) {
+      announce(same ? t('C’est noté : c’est la même réunion.') : t('C’est noté : ce n’est pas la même réunion.'));
+      onsaid();
+    }
     await tick();
+    // The button that was pressed is there still, when what was refused changed nothing.
+    if (!answer.ok && document.activeElement !== document.body) return;
+    // It is gone: its line has the focus, or what is left when the line went with it.
     const at = meetings.findIndex((m) => m.id === one.id);
-    (at < 0 ? heading : list?.querySelectorAll('li')[at])?.focus();
+    (at < 0 ? (heading ?? reason) : list?.querySelectorAll('li')[at])?.focus();
   }
 
   onMount(() => void load());
 </script>
 
 {#if meetings.length > 0}
-  <h3 tabindex="-1" bind:this={heading}>{t('Au même moment')}</h3>
-  <p>{t('Ces réunions du même projet ont eu lieu en même temps que celle-ci. Un lien dit à l’application que c’est la même réunion. Il ne change aucune des deux et ne les fusionne pas. Chaque personne qui a partagé l’une des deux peut en décider, pour tout le monde.')}</p>
+  <h3 tabindex="-1" bind:this={heading}>{t('La même réunion ?')}</h3>
+  <p>{t('Ces réunions du même projet ont eu lieu en même temps que celle-ci, viennent du même fichier, ou quelqu’un a déjà dit si c’est la même. Un lien dit à l’application que c’est la même réunion. Il ne change aucune des deux et ne les fusionne pas. Chaque personne qui a partagé l’une des deux peut en décider, pour tout le monde.')}</p>
   {#if archived}<p class="meta">{t('Ce projet est archivé : un lien peut encore être défait, mais pas ajouté.')}</p>{/if}
   <ul class="rows" bind:this={list}>
     {#each meetings as one (one.id)}
@@ -92,7 +96,7 @@
     {/each}
   </ul>
 {/if}
-{#if refused && refused.kind !== 'signed-out'}<Problem failure={refused} />{/if}
+{#if refused && refused.kind !== 'signed-out'}<div tabindex="-1" bind:this={reason}><Problem failure={refused} /></div>{/if}
 {#if failure && failure.kind !== 'signed-out'}<Problem {failure} retry={load} />{/if}
 
 <style>

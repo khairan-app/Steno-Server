@@ -266,7 +266,8 @@ pub(crate) fn name(db: &Connection, events: &mut [LogEvent], reader: Option<Id>)
         if let Some(group) = &mut event.group {
             group.name = found(&mut groups, group.id, &|| group_name(db, group.id, reader).map(Some))?;
         }
-        // Who left the project reads of their own meeting only.
+        // Of two meetings, who left the project reads of the first only, as in the events that name one: theirs, or
+        // one they did something to while they could.
         if reader.is_some() && event.project.as_ref().is_none_or(|project| project.name.as_deref() == Some("")) {
             event.other_meeting = None;
         }

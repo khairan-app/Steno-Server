@@ -87,7 +87,7 @@ pub fn app(
     metrics: Arc<Metrics>,
 ) -> Router {
     let SignInDoor { router: sign_in, directory } = sign_in.into();
-    let limited = Arc::new(Limited::default());
+    let limited = Arc::new(Limited::new(limits));
     let web = web::Web::new(info, data.clone(), clock.clone(), log.clone(), metrics.clone(), limited.clone(), directory);
     let api = Arc::new(Api {
         everyone_creates_projects: info.everyone_creates_projects,
@@ -379,26 +379,39 @@ async fn withdraw(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// `POST /api/v1/meetings/{entry}/move`.
+/// `POST /api/v1/meetings/{entry}/move`. The links it makes and leaves are events too, so they count with those
+/// of what the person shares.
 async fn move_meeting(
     State(api): State<Arc<Api>>,
     Extension(actor): Extension<Actor>,
     Path(entry): Path<String>,
     body: Bytes,
-) -> Result<StatusCode, Refusal> {
+) -> Result<Response, Refusal> {
     let entry = id(&entry)?;
     // Unknown fields are ignored, as the contract says.
     let target = serde_json::from_slice::<Value>(&body).ok().and_then(|body| body.get("project_id")?.as_str().map(str::to_owned));
     let target = id(&target.ok_or(Refusal(Error::InvalidInput("a meeting moves to a project")))?)?;
+    let (person, written) = (actor.person, &api.limited.written);
+    if let Err(limited) = written.over(person, (api.clock)()) {
+        return Ok(limited.answer());
+    }
     let rules = api.uploads.rules.clone();
     let moved = move |tx: &Tx<'_>| {
         let from = tx.authorize_entry(&actor, entry, Right::Read)?;
         // Whose it is comes first: who may not move it learns nothing of the other project.
         from.may_move(entry)?;
-        from.move_to(entry, &tx.authorize(&actor, target, Right::Contribute)?, |file| title_enters(file, &rules))
+        from.move_to(entry, &tx.authorize(&actor, target, Right::Contribute)?, |file| title_enters(file, &rules))?;
+        Ok(tx.events())
     };
-    api.data.run(move |store| store.transaction(Time::now(), moved)).await?;
-    Ok(StatusCode::NO_CONTENT)
+    // Counted where it is written: a client that leaves does not wait for it.
+    let (limited, clock) = (api.limited.clone(), api.clock.clone());
+    let keep = move |store: &Store| {
+        let events = store.transaction(Time::now(), moved)?;
+        limited.written.spend(person, events, clock());
+        Ok(())
+    };
+    api.data.run(keep).await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 fn etag(hash: FileHash) -> String {

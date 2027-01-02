@@ -166,8 +166,7 @@ actions! {
     MeetingMovedIn "meeting_moved_in" Sharing,
     /// The server saw that two entries are of the same meeting, when one of them was shared, updated or moved.
     MeetingLinked "meeting_linked" Sharing,
-    /// A link the server had made is no more: an update changed when a meeting took place, or a copy of its file came
-    /// when it had as many links as there may be.
+    /// An update changed when a meeting took place: a link the server had made no longer holds.
     MeetingLinkEnded "meeting_link_ended" Sharing,
     /// Who shared one of two entries said that they are of the same meeting.
     MeetingLinkedByHand "meeting_linked_by_hand" Sharing,
@@ -570,7 +569,9 @@ impl Tx<'_> {
 
     /// For what happened before anyone was there to write it.
     pub(crate) fn record_at(&self, at: Time, record: &Record) -> Result<(), Error> {
-        self.change(|| append(&self.db, at, record))
+        self.change(|| append(&self.db, at, record))?;
+        self.events.set(self.events.get().saturating_add(1));
+        Ok(())
     }
 
     fn prune(&self, cutoff: Time) -> Result<u64, Error> {

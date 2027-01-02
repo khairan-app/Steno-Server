@@ -365,7 +365,9 @@ it: a newer database is refused by an older server and left as it is.
 
 Under **1 GiB** free, the server takes no new file: sharing is refused, reading, withdrawing and the
 audit log go on. It is a constant, not a key: a file is at most 32 MB and an event under 1 kB, so 1 GiB
-leaves a large company reading for weeks while the operator makes room. **If an audit event cannot be
+leaves a large company reading for weeks while the operator makes room. Somebody who means to fill it is slower than the
+operator, and named in the log: 150 MB a day by moving meetings (section 4), 100 MB by other changes at 120 a minute, and
+some 400 MB for each computer that asks for files as fast as it may. So a move does not look at the free space. **If an audit event cannot be
 written, nothing is read** (G7), and a failed write leaves no temporary file and no half entry.
 
 The free space is looked at before a share writes its files, and what others are writing is not counted. Two projects
@@ -447,20 +449,25 @@ next start removes; a refusal removes them before it is answered.
 **Looking for the same meeting** (#47) reads the times of the whole project at each share. Measured on the same
 machine (`measure.rs`), in a project that is full, 2,000 meetings:
 
-| | When no two took place at once | When all took place at once, 99,000 links | In groups of 100 that the update mixes, 99,000 links before and after |
-|---|---|---|---|
-| A meeting updated | 13 ms, 22 ms at the longest | 15 ms, 30 ms at the longest | 17 ms, 25 ms at the longest |
-| The whole project, new, in the transaction that writes | 0.25 s | 3.1 s | 3.4 s |
-| The same, each updated | 0.34 s | 1.5 s | **6.4 s** |
-| The same, nothing changed | 0.06 s | 0.7 s | 0.9 s |
-| The links a sync says | 2 ms | 0.13 s | 0.10 s |
-| What the page of a meeting asks | 1.4 ms | 1.7 ms | 1.3 ms |
+| | No two at once | All at once, of one person: 5,000 links | Groups that an update mixes, of one person | The same, of four people, one of whom sends their 500 |
+|---|---|---|---|---|
+| A meeting updated | 17 ms, 27 ms at the longest | 19 ms, 42 ms | 17 ms, 30 ms | 17 ms, 43 ms |
+| All of it, new, in the transaction that writes | 0.26 s, 2,001 events | 0.84 s, 6,998 | 0.48 s, 6,950 | 0.52 s, 9,218 |
+| The same, each updated | 0.34 s, 2,001 | 0.83 s, 2,001 | 0.72 s, 11,511 | 0.66 s, **17,891** |
+| The same, nothing changed | 0.06 s, 2,001 | 0.52 s, 2,001 | 0.12 s, 2,001 | 0.07 s, 501 |
+| The links a sync says | 4 ms | 22 ms | 13 ms | 38 ms |
+| What the page of a meeting asks | 3 ms | 2 ms | 3 ms | 2 ms |
 
-The last two columns are no real project: they are what a file made for it costs, nearly all of it the events, one for
-each link made and one for each that falls. The update of the last column writes 190,000 of them, 95,000 of each, and no
-file writes more than 200,000: 2,000 meetings have 100,000 links at most before it, and as many after. The others wait
-meanwhile, and whoever sent it is in the log. A machine busy with other things took up to 12 s for the 99,000 events of a
-new project: the update was not measured on one, and has twice as many.
+Only the first column is like a real project: the others are what a file made for it costs, which its bounds keep low (20
+links of the server for a meeting, 5 of them with the meetings of one person, section 7). **The others wait 0.9 s at most**,
+and no file writes more than some 18,000 events: 8,750 links that fall, as many that are made, and the 500 meetings. With 100
+links for each meeting it was 6.4 s and 190,000 events.
+
+**What one person writes in a day** is bounded too (`events_written`, section 12): 200,000 events by what they share and
+move, and the file that goes past it, so 218,000 at most, about **150 MB** (0.7 kB an event, its link and its indexes
+included). That is twelve files of the last column, and the others wait 8 s in all; or a hundred of the second, which write
+little and take their time: 83 s in all, 0.9 s at a time. A full project sent and then updated whole eighty times in the day
+is within it.
 
 **Deleting a project** of 2,000 meetings with files of 50 kB, on the same machine, holds the connection
 for **0.3 s**, once: 5 ms up to the commit, the rest removing the files. They go before the connection
@@ -1277,13 +1284,25 @@ Links go by pairs: A with B and B with C say nothing of A and C, so a wrong link
 for two entries: a link of the server, one somebody made, or one somebody undid. A suggestion is no row: it is found
 when the page asks. The page of each meeting under « Mon compte », « Ce que vous avez partagé », shows the links, the
 suggestions and what was undone, with who shared each and when it took place, never a title, and the buttons: this is not
-in the contract with the app. A copy of a file is never refused for the links of its meeting: where it makes more than
-100, the server lets go of links it had made, the shortest overlap first, and the log says so. Otherwise a list cut at 100
-would leave out a meeting that names this one. It lets go of none that somebody made: with more than 100 of those and
-of copies, `same_as` is cut in the order of the ids, and the page still shows every link that can be undone. A backup and
-an export take the links of a meeting with the version they copy, and none of the server's that does not hold for the two
-versions they have. Who did not share a meeting gets there the answer of one that does not exist, and two that
-did not take place at the same time answer as if the other did not exist either. The code is in `same_meeting.rs`, and
+in the contract with the app. Who did not share a meeting gets there the answer of one that does not exist, and two that did
+not take place at the same time answer as if the other did not exist either. To link two meetings or undo their link, who
+reads the project and shared neither is refused with `403`: they see both in the sync already.
+
+Technical bounds, within the 100 above, so that nobody's made-up meetings cost the others much or take their links:
+
+- **20 links of the server for a meeting, the longest overlaps first, 5 of them with the meetings of one person.** More that
+  overlap stay suggested.
+- **20 links in all with the meetings of one person**, made by hand included.
+- **No share, withdrawal or move undoes a link between the meetings of two others.** A copy of a file is never refused, and
+  nothing is undone to make room for it: past 100, `same_as` leaves out copies and keeps every link, so a copy may name a
+  meeting that does not name it.
+
+Accepted: four people together can take the 20 places of a meeting before it is linked to a fifth person's, which is then
+only suggested, and five can take the 100. Who shared the meeting undoes one of theirs to link another.
+
+A backup and an export take the links of a meeting with the version they copy, and none of the server's that does not hold
+for the two versions they have. Of meetings that change while it is made, a backup may lack a link that holds: once
+restored the two are suggested, and linked at the next share of one of them. The code is in `same_meeting.rs`, and
 the tests are in the file of that name:
 
 | Rule | Test |
@@ -1292,9 +1311,10 @@ the tests are in the file of that name:
 | Suggested below half, to who shared them only | `below_half_they_are_only_suggested_to_who_shared_them`, `a_suggestion_is_answered_by_one_of_those_who_shared_them`, `who_shared_one_of_two_meetings_says_whether_they_are_the_same` |
 | Undone, and made again by hand only | `what_one_of_them_undoes_the_server_does_not_link_again` |
 | Nobody else decides, nor learns of a meeting they cannot read | `nobody_else_says_what_two_meetings_are`, `nobody_else_sees_or_says_what_two_meetings_are`, `an_entry_of_another_project_is_never_linked_nor_said`, `the_log_says_links_to_who_reads_the_project_only` |
-| An update, a withdrawal, a move | `an_update_that_changes_the_time_changes_the_links_the_server_made`, `a_withdrawn_entry_leaves_no_link_and_nothing_is_remembered_of_it`, `a_moved_entry_leaves_its_links_and_finds_those_of_where_it_goes` |
+| An update, a withdrawal, a move | `an_update_that_changes_the_time_changes_the_links_the_server_made`, `a_withdrawn_entry_leaves_no_link_and_nothing_is_remembered_of_it`, `a_moved_entry_leaves_its_links_and_finds_those_of_where_it_goes`, `a_link_made_by_hand_does_not_follow_a_meeting_that_moves` |
 | A project archived or deleted, somebody gone | `an_archived_project_undoes_links_and_takes_none`, `a_deleted_project_leaves_no_link`, `who_left_keeps_their_links_until_their_meetings_go` |
-| 100 at most, and no length | `an_entry_has_a_hundred_links_at_most_and_the_longest_overlaps_come_first`, `a_copy_of_a_meeting_that_has_a_hundred_links_takes_the_place_of_the_shortest_overlap`, `links_made_by_hand_are_all_on_the_page_of_a_meeting_that_has_a_copy_too`, `a_meeting_that_lasted_no_time_is_neither_linked_nor_suggested` |
+| 20 by the server, 100 in all, and no length | `the_server_links_twenty_at_most_and_five_of_one_person_the_longest_overlaps_first`, `an_entry_has_a_hundred_links_at_most_and_twenty_of_one_person`, `twenty_of_one_person_by_hand_is_the_most`, `a_meeting_that_lasted_no_time_is_neither_linked_nor_suggested` |
+| Nobody undoes the links of others, nor fills the log | `nobody_makes_others_lose_a_link_between_their_meetings`, `a_project_sent_again_and_again_to_fill_the_log_is_stopped`, `a_meeting_moved_back_and_forth_is_stopped` |
 | A backup and an export, and what an earlier version held | `a_backup_brings_back_the_links_and_what_was_undone`, `the_links_of_a_meeting_updated_meanwhile_are_those_of_the_version_copied`, `a_link_that_does_not_hold_for_the_versions_copied_is_not_in_the_copy`, `a_meeting_updated_meanwhile_names_those_it_is_now_linked_to`, `what_an_earlier_version_held_is_suggested_then_linked_at_the_next_share`, `the_same_file_again_after_the_update_says_how_long_the_meeting_lasted` |
 
 ## 8. Team settings
@@ -1340,8 +1360,8 @@ titles (G3) is applied to every file that is received (section 7).
   (`role_end_changed`, `role_ended`: the end is a field of the event);
   policy and team settings changed;
   link between two meetings made by the server or by a person (`meeting_linked`, `meeting_linked_by_hand`), no longer
-  holding after an update or given up for a copy (`meeting_link_ended`), or undone by a person (`meeting_unlinked`):
-  each names both meetings, to who reads the project; administrator actions.
+  holding after an update (`meeting_link_ended`), or undone by a person (`meeting_unlinked`): each names both meetings, by
+  their ids and who shared them, to who reads the project and to the administrators; administrator actions.
 - A project renamed is an event too. A browser's sign-in and sign-out name the session, not a device.
 - A rule the operator changed in the configuration is an event when the server next starts
   (`policy_changed`): transcripts allowed, the shortest time between syncs, who creates projects,
@@ -1801,6 +1821,7 @@ refused (`tests/company.rs`).
 | `files` | 5,000 files asked for in 10 minutes for a device, `HEAD` included |
 | `uploads` | 30 files a minute and 2,000 a day for a person. A file counts once the rights, the size it announces, `uploads_in_progress` and `uploads_reading_time` let it pass, before it waits for room in memory; what becomes of it then changes nothing |
 | `uploads_reading_time` | 30 s in 10 minutes for a person: how long their files took to check |
+| `events_written` | 200,000 a day for a person: the events that what they share and move writes in the log, links between meetings included. The file or the move that goes past it is done, and the next is refused (section 4) |
 | `uploads_in_progress` | 2 files at once for a person, from the first byte to the answer |
 | `sign_in_starts`, `token_guesses` | The two of section 5, for an address |
 
@@ -1822,14 +1843,14 @@ nobody.
 | `GET /api/v1/me`, `/api/v1/projects`, `/api/v1/team-settings` | none | a token |
 | `POST /api/v1/projects`, `POST /web/api/projects` | `projects_created` | who may create one |
 | `PUT`, `DELETE /api/v1/subscriptions/{id}` | none | a manifest of 500 projects and 50,000 meetings at most |
-| `DELETE /api/v1/meetings/{entry}`, `POST /api/v1/meetings/{entry}/move` | none | a move reads the start of one stored file and writes two events (section 7) |
+| `DELETE /api/v1/meetings/{entry}`, `POST /api/v1/meetings/{entry}/move` | `events_written`, for a move | a move reads the start of one stored file and writes two events, and one for each link the server makes, 20 at most (section 7) |
 | `GET /api/v1/meetings/{entry}/file`, `GET /api/v1/projects/{id}/file` | `files` | 32 MB a file, sent in pieces of 64 KiB |
 | `GET /api/v1/sync` | `sync_interval` | 16 MB |
 | `GET /web/api/…`: `me`, `sessions`, `projects`, a project, its history (50 events a page), `admin/…` | none | a session; `admin/…` for administrators |
 | `GET /web/api/people` | `people_search` | three characters, twenty answers, a project one manages |
 | every other method under `/web/api/…` | none | a session and its CSRF token |
 | `GET /metrics` | none | its own listener |
-| `PUT /api/v1/projects/{id}/meetings/{share_id}`, `PUT /api/v1/meetings/{entry}/file`, `PUT /api/v1/projects/{id}/file` | `uploads`, `uploads_reading_time`, `uploads_in_progress` | the table below |
+| `PUT /api/v1/projects/{id}/meetings/{share_id}`, `PUT /api/v1/meetings/{entry}/file`, `PUT /api/v1/projects/{id}/file` | `uploads`, `uploads_reading_time`, `uploads_in_progress`, `events_written` | the table below |
 
 #### What an upload may cost (#43)
 
@@ -1844,6 +1865,7 @@ nobody.
 | A person's files at once | 2 | `429` |
 | A person's files | 30 a minute, 2,000 a day | `429` |
 | Time to check a person's files | 30 s in 10 minutes | `429` |
+| Events a person's files and moves write | 200,000 a day | `429` |
 | Reading on after an answer given before the end of the file, so that the client gets it | 5 s | the connection is closed |
 
 A place, its memory and its person's count are held until the work ends: a client that leaves in the middle of the
@@ -2068,7 +2090,7 @@ has reviewed the server. That changes the day somebody does: `SECURITY.md` then 
 | An administrator | Destroys a project that is not theirs | Only one with no owner whose account is open. Residual: they can close the owners' accounts or take their role away first, and then delete; the log holds each step, as an administrator | `an_administrator_deletes_only_a_project_with_no_owner_whose_account_is_open`, `an_owner_named_meanwhile_stops_the_administrator`, `an_administrator_who_takes_the_owners_away_first_is_logged_at_each_step` |
 | An administrator | Opens again the account of somebody who left | The account gives nothing by itself: the person must pass the company's provider again. Roles removed meanwhile stay removed; the event names the administrator | `an_administrator_opens_a_closed_account_again`, `a_reopened_account_gets_no_device_back`, `a_reopened_administrator_is_one_again_only_if_the_directory_says_so` |
 | A contributor holding a copy of someone else's file | Shares it before them, to claim the meeting or to block them (#85) | Each person has their own entry of a share id: nobody is blocked, and the copy is « shared by » the one who sent it. Residual: a changed copy can be shared, under the name of who changed it | `nobody_replaces_or_blocks_the_entry_of_another_and_only_an_owner_removes_it`, `a_meeting_shared_first_by_somebody_else_is_still_its_authors` |
-| A contributor, or a forged client | Gives a meeting false times, to have it linked to others or to learn of some | A link changes no file and merges nothing; any of those who shared undoes it. The server does not make it again. One of them may by hand, or by withdrawing theirs and sharing it again, which makes a new entry. Only meetings of the same project are compared, for who reads it already. 100 links at most for a meeting. Residual: a file made for it writes up to 200,000 events and makes the others wait for seconds (section 4); false links stay until somebody undoes them | `what_one_of_them_undoes_the_server_does_not_link_again`, `an_entry_of_another_project_is_never_linked_nor_said`, `nobody_else_sees_or_says_what_two_meetings_are`, `an_entry_has_a_hundred_links_at_most_and_the_longest_overlaps_come_first` |
+| A contributor, or a forged client | Gives a meeting false times, to have it linked to others or to learn of some | A link changes no file and merges nothing; any of those who shared undoes it. The server does not make it again. One of them may by hand, or by withdrawing theirs and sharing it again, which makes a new entry. Only meetings of the same project are compared, for who reads it already. 100 links at most for a meeting, 20 of them by the server and 5 of these with the meetings of one person, so nobody alone undoes the links of others or takes their places; a bound on what a person writes in a day. Residual: a file made for it makes the others wait 0.9 s, and one person writes up to 150 MB a day (section 4); false links stay until somebody undoes them; four people together can leave a true link only suggested (section 7) | `what_one_of_them_undoes_the_server_does_not_link_again`, `an_entry_of_another_project_is_never_linked_nor_said`, `nobody_else_sees_or_says_what_two_meetings_are`, `the_server_links_twenty_at_most_and_five_of_one_person_the_longest_overlaps_first`, `nobody_makes_others_lose_a_link_between_their_meetings`, `a_project_sent_again_and_again_to_fill_the_log_is_stopped` |
 | A reader | Shares a fetched copy into another project | The app does not send fetched copies, nor what was merged from them. Residual: a forged client, or an export opened elsewhere; the entry and the audit log name who shared it | The app repository |
 | A reader | Has their own AI agent, a cloud service included, read what colleagues shared | Allowed (#104), and said to whoever shares. Residual: what is shared leaves the company through the agents its members chose, until a setting forbids it | The app repository |
 | A contributor | Fakes the name of who shared | `shared_by` comes from the authenticated person, never from the file's free-text `sender` | `a_meeting_is_shared_updated_and_read_back`, `the_manifest_lists_what_one_subscribed_to_and_has_the_same_bytes_when_nothing_changed` |

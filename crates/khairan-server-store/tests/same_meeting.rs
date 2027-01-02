@@ -329,6 +329,20 @@ fn a_moved_entry_leaves_its_links_and_finds_those_of_where_it_goes() {
     assert_eq!(o.related(&o.bob, bobs.id).unwrap(), [(adas.id, Link::Linked), (cleos.id, Link::Undone)]);
 }
 
+/// A link that somebody made stays behind too: nothing of the project it left names it any more.
+#[test]
+fn a_link_made_by_hand_does_not_follow_a_meeting_that_moves() {
+    let o = Orbis::new();
+    let other = o.other(&[&o.bob]);
+    let (adas, bobs) = (o.record(&o.ada, (0, 60)), o.record(&o.bob, (50, 110)));
+    o.same(&o.bob, bobs.id, adas.id).unwrap();
+    o.take(&o.bob, bobs.id, other);
+    assert!(o.rows() == 0 && o.same_as(&o.ada, adas.id).is_empty() && o.same_as(&o.bob, bobs.id).is_empty());
+    // Back, it is a suggestion again.
+    o.take(&o.bob, bobs.id, o.project);
+    assert_eq!(o.related(&o.ada, adas.id).unwrap(), [(bobs.id, Link::Suggested)]);
+}
+
 #[test]
 fn an_archived_project_undoes_links_and_takes_none() {
     let o = Orbis::new();
@@ -377,100 +391,140 @@ fn who_left_keeps_their_links_until_their_meetings_go() {
     assert!(o.rows() == 0 && o.same_as(&o.ada, cleos.id).is_empty());
 }
 
-/// As many as the contract lists, the longest overlaps first; who has as many takes no more, by hand neither.
-#[test]
-fn an_entry_has_a_hundred_links_at_most_and_the_longest_overlaps_come_first() {
-    let o = Orbis::new();
-    let most = i64::try_from(SAME_MEETING).unwrap();
-    // One after the other: none overlaps another. Those that come later last longer.
+/// Everybody who may share here, the two outsiders included.
+fn everyone(o: &Orbis) -> [&Actor; 5] {
+    for who in [&o.cleo, &o.dan, &o.zoe] {
+        o.store.transaction(at(2), |tx| tx.authorize(&o.ada, o.project, Right::Manage)?.grant(who.person, Role::Contributor)).unwrap();
+    }
+    [&o.ada, &o.bob, &o.cleo, &o.dan, &o.zoe]
+}
+
+/// Meetings of these people in turn, one after the other, so that none overlaps another: each lasts a minute more
+/// than the one before. With the minute at which the last ends.
+fn in_a_row(o: &Orbis, people: &[&Actor], count: usize) -> (Vec<Id>, i64) {
     let mut from = 0;
-    let parts: Vec<Id> = (1..=most + 20)
-        .map(|length| {
-            let shared = o.record(&o.bob, (from, from + length));
-            from += length;
-            shared.id
-        })
-        .collect();
-    let whole = o.record(&o.ada, (0, from));
-    let mut longest = parts[20..].to_vec();
-    longest.sort();
-    assert_eq!(whole.same_as, longest);
-    assert_eq!(o.links(LINKED).len(), SAME_MEETING);
-    assert_eq!(o.links(LINKED)[0].2, parts.last().unwrap().to_string());
-    assert!(o.same_as(&o.ada, parts[0]).is_empty());
-    assert!(matches!(o.same(&o.bob, parts[0], whole.id), Err(Error::LimitReached)));
-    // Still suggested, so that one of them may take the place of another.
-    assert!(o.related(&o.bob, parts[0]).unwrap().contains(&(whole.id, Link::Suggested)));
-    o.not_same(&o.ada, whole.id, parts[30]).unwrap();
-    o.same(&o.bob, parts[0], whole.id).unwrap();
-    assert!(o.same_as(&o.ada, whole.id).contains(&parts[0]) && o.same_as(&o.ada, whole.id).len() == SAME_MEETING);
-    // Another that overlaps them all finds the first full.
-    let second = o.record(&o.ada, (0, from));
-    assert!(second.same_as.len() == SAME_MEETING && !second.same_as.contains(&whole.id));
+    let found = (1..).zip(people.iter().cycle()).take(count).map(|(length, who)| {
+        let shared = o.record(who, (from, from + length));
+        from += length;
+        shared.id
+    });
+    (found.collect(), from)
 }
 
-/// Another copy of a file is never refused for the links its meeting has: the server lets go of those it made, the
-/// shortest overlap first, so that two linked meetings always name each other.
-#[test]
-fn a_copy_of_a_meeting_that_has_a_hundred_links_takes_the_place_of_the_shortest_overlap() {
-    for moved in [false, true] {
-        let o = Orbis::new();
-        let most = i64::try_from(SAME_MEETING).unwrap();
-        let mut from = 0;
-        let parts: Vec<Id> = (1..=most)
-            .map(|length| {
-                let shared = o.record(&o.bob, (from, from + length));
-                from += length;
-                shared.id
-            })
-            .collect();
-        let whole = o.record(&o.ada, (0, from));
-        assert_eq!(whole.same_as.len(), SAME_MEETING);
-        // One that a person made stays, though it is the shortest.
-        o.not_same(&o.bob, parts[0], whole.id).unwrap();
-        o.same(&o.bob, parts[0], whole.id).unwrap();
-
-        // Of no length, so that it is linked to its copy alone.
-        let file = lasting(whole.share_id, (0, 0), 1);
-        let copy = if moved {
-            let other = o.other(&[&o.bob]);
-            let copy = o.put(&o.bob, other, &file).id;
-            o.take(&o.bob, copy, o.project);
-            copy
-        } else {
-            o.put(&o.bob, o.project, &file).id
-        };
-        let mut expected: Vec<Id> = parts.iter().copied().filter(|part| *part != parts[1]).chain([copy]).collect();
-        expected.sort();
-        assert_eq!(o.same_as(&o.ada, whole.id), expected, "moved: {moved}");
-        assert_eq!(o.links(ENDED), [event(&o.bob, whole.id, parts[1])]);
-        // Each of them says it of the other.
-        for other in parts.iter().chain([&copy]) {
-            assert_eq!(o.same_as(&o.ada, *other).contains(&whole.id), expected.contains(other));
-        }
-        assert!(o.related(&o.bob, parts[1]).unwrap().contains(&(whole.id, Link::Suggested)));
-        // It is full: the one that left does not come back by itself.
-        assert!(!o.put(&o.bob, o.project, &lasting(new_id(), (0, from), 1)).same_as.contains(&whole.id));
-        assert_eq!(o.links(ENDED).len(), 1);
-    }
+fn sorted(mut ids: Vec<Id>) -> Vec<Id> {
+    ids.sort();
+    ids
 }
 
-/// Made by hand, they all stay: the page still has each of them, to undo it.
+/// The server links a meeting to twenty others at most, the longest overlaps first, and to five of one person: one
+/// person's meetings do not take all the places. The others stay suggested, for somebody to link by hand.
 #[test]
-fn links_made_by_hand_are_all_on_the_page_of_a_meeting_that_has_a_copy_too() {
+fn the_server_links_twenty_at_most_and_five_of_one_person_the_longest_overlaps_first() {
     let o = Orbis::new();
-    let most = i64::try_from(SAME_MEETING).unwrap();
-    let whole = o.record(&o.ada, (0, most));
-    let others: Vec<Id> = (0..most).map(|minute| o.record(&o.bob, (minute, minute + 1)).id).collect();
-    for other in &others {
-        o.not_same(&o.bob, *other, whole.id).unwrap();
-        o.same(&o.bob, *other, whole.id).unwrap();
-    }
+    let people = everyone(&o);
+    let (parts, end) = in_a_row(&o, &people, 30);
+    let whole = o.record(&o.ada, (0, end));
+    assert_eq!(whole.same_as, sorted(parts[10..].to_vec()), "the twenty that last longest, four of each person");
+    assert_eq!(o.links(LINKED)[0].2, parts[29].to_string());
+    assert!(o.related(&o.ada, whole.id).unwrap().contains(&(parts[0], Link::Suggested)));
+    o.same(&o.ada, whole.id, parts[0]).unwrap();
+    assert_eq!(o.same_as(&o.ada, whole.id).len(), 21);
+
+    // All of one person, in a project of their own.
+    let o = Orbis::new();
+    let (parts, end) = in_a_row(&o, &[&o.bob], 8);
+    let whole = o.record(&o.ada, (0, end));
+    assert_eq!(whole.same_as, sorted(parts[3..].to_vec()));
+    // It is one person's for each of the two: his eight do not take hers either.
+    let second = o.record(&o.ada, (0, end));
+    assert_eq!(second.same_as, sorted([&parts[3..], &[whole.id]].concat()));
+}
+
+/// A hundred in all, copies of the file and links made by hand included, and twenty of one person.
+#[test]
+fn an_entry_has_a_hundred_links_at_most_and_twenty_of_one_person() {
+    let o = Orbis::new();
+    let people = everyone(&o);
+    let (parts, end) = in_a_row(&o, &people, SAME_MEETING + 5);
+    let whole = o.record(&o.ada, (0, end));
     let copy = o.put(&o.bob, o.project, &lasting(whole.share_id, (0, 0), 1)).id;
+    let linked = o.same_as(&o.ada, whole.id);
+    // By hand: twenty of each person, and one place less for the copy.
+    let (mut made, mut refused) = (Vec::new(), Vec::new());
+    for part in parts.iter().filter(|part| !linked.contains(part)) {
+        match o.same(&o.ada, whole.id, *part) {
+            Ok(()) => made.push(*part),
+            Err(Error::LimitReached) => refused.push(*part),
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!((linked.len(), made.len(), refused.len()), (21, SAME_MEETING - 21, 6));
+    assert_eq!(o.same_as(&o.ada, whole.id).len(), SAME_MEETING);
+    o.not_same(&o.ada, whole.id, made[0]).unwrap();
+    // Another of the same person takes the place, and no more.
+    o.same(&o.ada, whole.id, made[0]).unwrap();
+    assert!(matches!(o.same(&o.ada, whole.id, refused[0]), Err(Error::LimitReached)));
+
+    // A copy more is never refused, and nothing is undone for it: the links stay on the page, and it is the copies
+    // that the list leaves out.
+    let last = o.put(&o.cleo, o.project, &lasting(whole.share_id, (0, 0), 1));
+    assert_eq!(last.status, Status::Created);
     assert!(o.links(ENDED).is_empty());
-    let page = o.related(&o.ada, whole.id).unwrap();
-    assert_eq!(page.len(), SAME_MEETING);
-    assert!(others.iter().all(|other| page.contains(&(*other, Link::Linked))) && !page.contains(&(copy, Link::SameFile)));
+    let (said, page) = (o.same_as(&o.ada, whole.id), o.related(&o.ada, whole.id).unwrap());
+    let on_page: Vec<Id> = page.iter().filter(|(_, link)| matches!(link, Link::Linked | Link::SameFile)).map(|(id, _)| *id).collect();
+    assert_eq!((said.len(), &said), (SAME_MEETING, &on_page));
+    assert!(linked.iter().chain(&made).filter(|id| **id != copy).all(|id| said.contains(id)));
+    assert_eq!(o.update(&o.ada, &whole, (0, end), 1).same_as, said, "the answer to a share says the same");
+}
+
+#[test]
+fn twenty_of_one_person_by_hand_is_the_most() {
+    let o = Orbis::new();
+    let (parts, end) = in_a_row(&o, &[&o.bob], 22);
+    let whole = o.record(&o.ada, (0, end));
+    let said: Vec<bool> = parts[..17].iter().rev().map(|part| o.same(&o.bob, *part, whole.id).is_ok()).collect();
+    assert_eq!(said.iter().filter(|said| **said).count(), 15, "with the five of the server");
+    assert!(matches!(o.same(&o.ada, whole.id, parts[0]), Err(Error::LimitReached)));
+}
+
+/// What somebody shares, links by hand, withdraws and shares again never undoes a link between meetings of two
+/// others, nor takes the place of one to come.
+#[test]
+fn nobody_makes_others_lose_a_link_between_their_meetings() {
+    for bob_comes_last in [false, true] {
+        let o = Orbis::new();
+        everyone(&o);
+        let (adas, hour) = (o.record(&o.ada, (0, 60)), (0, 60));
+        let bob = || o.record(&o.bob, (2, 62)).id;
+        let early = (!bob_comes_last).then(bob);
+        // Ninety-nine at the very time of Ada's, each linked by hand when it can be, then a copy of her file.
+        let invented: Vec<Id> = (0..99).map(|_| o.record(&o.cleo, hour).id).collect();
+        for one in &invented {
+            let _ = o.same(&o.cleo, *one, adas.id);
+        }
+        let copy = |exported_at| o.put(&o.cleo, o.project, &lasting(adas.share_id, hour, exported_at)).id;
+        let mut copied = copy(1);
+        let bobs = early.unwrap_or_else(bob);
+        let linked = || o.same_as(&o.ada, adas.id).contains(&bobs) && o.same_as(&o.ada, bobs).contains(&adas.id);
+        assert!(linked(), "Bob comes last: {bob_comes_last}");
+        for _ in 0..3 {
+            o.withdraw(&o.cleo, copied).unwrap();
+            assert!(linked());
+            copied = copy(1);
+            assert!(linked());
+        }
+        // Ada still has room, by hand, for another of Bob's.
+        let near = o.record(&o.bob, (50, 110)).id;
+        o.same(&o.ada, adas.id, near).unwrap();
+        for one in invented.iter().chain([&copied]) {
+            o.withdraw(&o.cleo, *one).unwrap();
+        }
+        assert!(
+            linked()
+                && o.related(&o.ada, adas.id).unwrap() == sorted(vec![bobs, near]).iter().map(|id| (*id, Link::Linked)).collect::<Vec<_>>()
+        );
+        assert!(o.links(ENDED).is_empty());
+    }
 }
 
 #[test]
@@ -480,10 +534,6 @@ fn a_whole_project_is_linked_meeting_by_meeting() {
     let files = vec![lasting(new_id(), (0, 60), 1), lasting(new_id(), (10, 60), 1), lasting(new_id(), (500, 560), 1)];
     let file = CheckedProject::for_tests(b"template".to_vec(), files);
     let shared = o.store.share_project(|| at(4), &o.ada, o.project, &file).unwrap().meetings;
-    let sorted = |mut ids: Vec<Id>| {
-        ids.sort();
-        ids
-    };
     assert_eq!(shared[0].same_as, sorted(vec![bobs.id, shared[1].id]));
     assert_eq!(shared[1].same_as, sorted(vec![bobs.id, shared[0].id]));
     assert!(shared[2].same_as.is_empty());

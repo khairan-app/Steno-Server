@@ -400,8 +400,8 @@ export default {
   '{by} a déplacé une réunion d’un autre projet vers celui-ci.': '{by} moved a meeting from another project to this one.',
   '{by} a déplacé d’un autre projet vers celui-ci une réunion partagée par {person}.': '{by} moved from another project to this one a meeting shared by {person}.',
   'Le serveur a lié deux réunions qui ont eu lieu en même temps, après une action de {by}.': 'The server linked two meetings that took place at the same time, after something {by} did.',
-  'Le serveur a défait le lien entre deux réunions, après une action de {by} : leurs heures ne se recouvrent plus assez, ou l’une des deux en avait plus de 100.':
-    'The server undid the link between two meetings, after something {by} did: their times no longer overlap enough, or one of the two had more than 100 links.',
+  'Le serveur a défait le lien entre deux réunions : leurs heures ne se recouvrent plus assez, après une action de {by}.':
+    'The server undid the link between two meetings: their times no longer overlap enough, after something {by} did.',
   '{by} a dit que deux réunions sont la même.': '{by} said that two meetings are the same one.',
   '{by} a dit que deux réunions ne sont pas la même.': '{by} said that two meetings are not the same one.',
   '{by} a envoyé le modèle du projet, avec son contexte.': '{by} sent the template of the project, with its context.',
@@ -594,9 +594,9 @@ export default {
   'Cette réunion n’est plus sur le serveur.': 'This meeting is no longer on the server.',
   'Vous n’êtes plus membre de ce projet. La réunion y reste.': 'You are no longer a member of this project. The meeting stays in it.',
   'Vous n’êtes plus membre de ce projet : un de ses propriétaires peut retirer la réunion.': 'You are no longer a member of this project: one of its owners can remove the meeting.',
-  'Au même moment': 'At the same time',
-  'Ces réunions du même projet ont eu lieu en même temps que celle-ci. Un lien dit à l’application que c’est la même réunion. Il ne change aucune des deux et ne les fusionne pas. Chaque personne qui a partagé l’une des deux peut en décider, pour tout le monde.':
-    'These meetings of the same project took place at the same time as this one. A link tells the app that it is the same meeting. It changes neither of them and merges nothing. Anyone who shared one of the two can decide, for everybody.',
+  'La même réunion ?': 'The same meeting?',
+  'Ces réunions du même projet ont eu lieu en même temps que celle-ci, viennent du même fichier, ou quelqu’un a déjà dit si c’est la même. Un lien dit à l’application que c’est la même réunion. Il ne change aucune des deux et ne les fusionne pas. Chaque personne qui a partagé l’une des deux peut en décider, pour tout le monde.':
+    'These meetings of the same project took place at the same time as this one, come from the same file, or somebody already said whether they are the same. A link tells the app that it is the same meeting. It changes neither of them and merges nothing. Anyone who shared one of the two can decide, for everybody.',
   'Ce projet est archivé : un lien peut encore être défait, mais pas ajouté.': 'This project is archived: a link can still be undone, but not added.',
   'Le même fichier : ce lien ne peut pas être défait.': 'The same file: this link cannot be undone.',
   'Liée : c’est la même réunion.': 'Linked: it is the same meeting.',

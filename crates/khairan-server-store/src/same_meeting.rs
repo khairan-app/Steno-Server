@@ -8,17 +8,31 @@
 //!   until then.
 //! - Who shared one of them may undo a link, or make it again. The server makes none that somebody undid, and undoes
 //!   none that somebody made.
+//! - What one person shares never undoes a link between the meetings of two others, nor takes all the places of a
+//!   meeting: each has a bound on those of one person.
 //!
 //! Links go by pairs: that A is linked to B, and B to C, says nothing of A and C. A wrong link stays alone.
 
 use std::cmp::Reverse;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+use std::collections::hash_map::Entry::{Occupied, Vacant};
 
 use rusqlite::{Connection, OptionalExtension, Row, Statement};
 
 use crate::audit::{Action, Record};
 use crate::members::Named;
 use crate::{Error, Id, Proof, SAME_MEETING, Time};
+
+/// How many links the server makes for one entry: more people than record one meeting. Each is an event, so this
+/// bounds what one file writes. The other entries that overlap it stay suggested.
+const AUTOMATIC_LINKS: usize = 20;
+
+/// How many of them with the entries of one person, who would otherwise take the places of everybody else's with
+/// meetings of made-up times.
+const AUTOMATIC_OF_ONE_PERSON: usize = 5;
+
+/// How many links of one entry, made by hand included, with the entries of one person.
+const LINKS_OF_ONE_PERSON: usize = 20;
 
 /// When a meeting took place, in milliseconds.
 #[derive(Clone, Copy, Debug)]
@@ -116,8 +130,12 @@ fn pair(a: Id, b: Id) -> [Id; 2] {
     if a < b { [a, b] } else { [b, a] }
 }
 
+/// The entries that have a row with this one, and its state.
+const KNOWN: &str = "SELECT other, state FROM same_meeting WHERE one = ?1 UNION ALL SELECT one, state FROM same_meeting WHERE other = ?1";
+
 /// For each entry of the project that has some, the others of the same meeting in the order of their ids,
-/// [`SAME_MEETING`] at most. Read at once: one query for each would walk the project as many times.
+/// [`SAME_MEETING`] at most: every link, and as many copies of its file as there is room for. Read at once: one
+/// query for each would walk the project as many times.
 pub(crate) fn of_project(db: &Connection, project: Id) -> Result<HashMap<Id, Vec<Id>>, Error> {
     let mut found: HashMap<Id, Vec<Id>> = HashMap::new();
     let mut same_file: HashMap<Id, Vec<Id>> = HashMap::new();
@@ -126,11 +144,6 @@ pub(crate) fn of_project(db: &Connection, project: Id) -> Result<HashMap<Id, Vec
         let (share_id, id): (Id, Id) = row?;
         same_file.entry(share_id).or_default().push(id);
     }
-    for ids in same_file.values().filter(|ids| ids.len() > 1) {
-        for id in ids {
-            found.insert(*id, ids.iter().filter(|other| *other != id).take(SAME_MEETING).copied().collect());
-        }
-    }
     let sql = "SELECT s.one, s.other FROM shared_meeting m JOIN same_meeting s ON s.one = m.id
                WHERE m.project_id = ?1 AND s.state <> 'undone'";
     for row in db.prepare(sql)?.query_map([project], |r| Ok((r.get(0)?, r.get(1)?)))? {
@@ -138,11 +151,14 @@ pub(crate) fn of_project(db: &Connection, project: Id) -> Result<HashMap<Id, Vec
         found.entry(one).or_default().push(other);
         found.entry(other).or_default().push(one);
     }
-    for others in found.values_mut() {
-        others.sort_unstable();
-        others.dedup();
-        others.truncate(SAME_MEETING);
+    for ids in same_file.values().filter(|ids| ids.len() > 1) {
+        for id in ids {
+            let others = found.entry(*id).or_default();
+            let room = SAME_MEETING.saturating_sub(others.len());
+            others.extend(ids.iter().filter(|other| *other != id).take(room));
+        }
     }
+    found.values_mut().for_each(|others| others.sort_unstable());
     Ok(found)
 }
 
@@ -175,12 +191,15 @@ impl Proof<'_> {
     /// The others of the same meeting as this entry, as [`Proof::same_meetings`] says them.
     pub(crate) fn same_as(&self, share_id: Id, entry: Id) -> Result<Vec<Id>, Error> {
         let sql = format!(
-            "SELECT id FROM shared_meeting WHERE project_id = ?1 AND share_id = ?2 AND id <> ?3
-             UNION SELECT other FROM same_meeting WHERE one = ?3 AND state <> 'undone'
-             UNION SELECT one FROM same_meeting WHERE other = ?3 AND state <> 'undone'
-             ORDER BY 1 LIMIT {SAME_MEETING}"
+            "SELECT 0, other FROM same_meeting WHERE one = ?3 AND state <> 'undone'
+             UNION ALL SELECT 0, one FROM same_meeting WHERE other = ?3 AND state <> 'undone'
+             UNION ALL SELECT 1, id FROM shared_meeting WHERE project_id = ?1 AND share_id = ?2 AND id <> ?3
+             ORDER BY 1, 2 LIMIT {SAME_MEETING}"
         );
-        Ok(self.tx.db.prepare(&sql)?.query_map([self.project, share_id, entry], |r| r.get(0))?.collect::<Result<_, _>>()?)
+        let mut others: Vec<Id> =
+            self.tx.db.prepare(&sql)?.query_map([self.project, share_id, entry], |r| r.get(1))?.collect::<Result<_, _>>()?;
+        others.sort_unstable();
+        Ok(others)
     }
 
     fn recorded(&self) -> Result<Vec<Recorded>, Error> {
@@ -190,16 +209,15 @@ impl Proof<'_> {
 
     /// The entries that have a row with this one, and its state.
     fn known(&self, entry: Id) -> Result<HashMap<Id, String>, Error> {
-        let sql = "SELECT other, state FROM same_meeting WHERE one = ?1 UNION ALL SELECT one, state FROM same_meeting WHERE other = ?1";
-        Ok(self.tx.db.prepare(sql)?.query_map([entry], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?)
+        Ok(self.tx.db.prepare(KNOWN)?.query_map([entry], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?)
     }
 
     /// Links these entries, which were just shared, updated or moved here, to the others of the project that took
     /// place at the same time, and lets go of the links the server had made that no longer hold: an event for each.
     /// What somebody said of two entries is left as it is.
     ///
-    /// An entry has at most [`SAME_MEETING`] others, so the longest overlaps come first, and one that has as many
-    /// already takes no more, except a copy of its own file.
+    /// The longest overlaps come first, as far as both have room ([`Places`]). None is undone to make some: whoever
+    /// shares would undo links between the meetings of others.
     pub(crate) fn recognise(&self, entries: &[Id]) -> Result<(), Error> {
         let all = self.recorded()?;
         let by_id: HashMap<Id, &Recorded> = all.iter().map(|one| (one.id, one)).collect();
@@ -208,12 +226,12 @@ impl Proof<'_> {
             for (other, state) in self.known(one.id)? {
                 let holds = by_id.get(&other).is_some_and(|other| one.mostly(other));
                 if state == AUTOMATIC && !holds {
-                    self.end(one, other)?;
+                    let sql = "DELETE FROM same_meeting WHERE one = ?1 AND other = ?2";
+                    self.write(sql, one, other, Action::MeetingLinkEnded)?;
                 }
             }
         }
-        let mut places = self.places(&all)?;
-        self.make_room(&all, &entries, &mut places)?;
+        let mut places = self.places(&by_id)?;
         for one in entries {
             let mut found: Vec<&Recorded> = all.iter().filter(|other| other.share_id != one.share_id && one.mostly(other)).collect();
             if found.is_empty() {
@@ -223,59 +241,25 @@ impl Proof<'_> {
             found.retain(|other| !known.contains_key(&other.id));
             found.sort_by_cached_key(|other| (one.rank(other), other.id));
             for other in found {
-                if places.full(one)? {
+                if places.full(one, true)? {
                     break;
                 }
-                if !places.full(other)? {
+                if places.have_room(one, other, true)? {
                     self.link(one, other.id, AUTOMATIC, Action::MeetingLinked)?;
-                    places.taken(one);
-                    places.taken(other);
+                    places.taken(one, other)?;
                 }
             }
         }
         Ok(())
     }
 
-    /// A copy of a file is never refused, and takes a place among the others of each entry with its share id. One that
-    /// has too many then loses links the server had made, the shortest overlap first: cut at [`SAME_MEETING`], it
-    /// would not name an entry that names it. What somebody linked stays.
-    fn make_room(&self, all: &[Recorded], entries: &[&Recorded], places: &mut Places<'_>) -> Result<(), Error> {
-        let shared: HashSet<Id> = entries.iter().map(|one| one.share_id).collect();
-        for one in all.iter().filter(|one| shared.contains(&one.share_id)) {
-            // Links alone are never too many.
-            if places.copies(one) == 0 {
-                continue;
-            }
-            let over = places.others(one)?.saturating_sub(SAME_MEETING);
-            if over == 0 {
-                continue;
-            }
-            let known = self.known(one.id)?;
-            let mut made: Vec<&Recorded> =
-                all.iter().filter(|other| known.get(&other.id).is_some_and(|state| state == AUTOMATIC)).collect();
-            made.sort_by_cached_key(|other| Reverse((one.rank(other), other.id)));
-            for other in made.into_iter().take(over) {
-                self.end(one, other.id)?;
-                places.freed(one);
-                places.freed(other);
-            }
-        }
-        Ok(())
-    }
-
-    /// Lets go of a link the server had made.
-    fn end(&self, one: &Recorded, other: Id) -> Result<(), Error> {
-        self.write("DELETE FROM same_meeting WHERE one = ?1 AND other = ?2", one, other, Action::MeetingLinkEnded)
-    }
-
-    fn places(&self, all: &[Recorded]) -> Result<Places<'_>, Error> {
+    fn places<'s>(&'s self, all: &'s HashMap<Id, &'s Recorded>) -> Result<Places<'s>, Error> {
         let mut same_file: HashMap<Id, usize> = HashMap::new();
-        for one in all {
+        for one in all.values() {
             *same_file.entry(one.share_id).or_default() += 1;
         }
-        let sql = "SELECT (SELECT count(*) FROM same_meeting WHERE one = ?1 AND state <> 'undone')
-                        + (SELECT count(*) FROM same_meeting WHERE other = ?1 AND state <> 'undone')";
-        Ok(Places { same_file, linked: HashMap::new(), count: self.tx.db.prepare(sql)? })
+        let rows = self.tx.db.prepare(KNOWN)?;
+        Ok(Places { all, same_file, held: HashMap::new(), rows })
     }
 
     /// Changes the row of two entries, and writes the event.
@@ -331,8 +315,8 @@ impl Proof<'_> {
             _ => {}
         }
         self.takes_new()?;
-        let mut places = self.places(&all)?;
-        if places.full(mine)? || places.full(with)? {
+        let by_id = all.iter().map(|one| (one.id, one)).collect();
+        if !self.places(&by_id)?.have_room(mine, with, false)? {
             return Err(Error::LimitReached);
         }
         self.link(mine, with.id, PERSON, Action::MeetingLinkedByHand)
@@ -367,7 +351,7 @@ impl Proof<'_> {
                 None => {}
             }
         }
-        // As many as `same_as`, in its order. A link that somebody may undo is always there: there are never more.
+        // What `same_as` has, in its order. A link that somebody may undo is always there: there are never more.
         copies.sort_unstable_by_key(|(id, _)| *id);
         linked.extend(copies);
         linked.truncate(SAME_MEETING);
@@ -391,45 +375,75 @@ impl Proof<'_> {
     }
 }
 
-/// How many others each entry has, counted once.
+/// What each entry is linked to, read once.
 struct Places<'a> {
+    all: &'a HashMap<Id, &'a Recorded>,
     /// The entries of each share id.
     same_file: HashMap<Id, usize>,
-    linked: HashMap<Id, usize>,
-    count: Statement<'a>,
+    held: HashMap<Id, Held>,
+    rows: Statement<'a>,
+}
+
+/// The links of one entry, beyond the copies of its file.
+#[derive(Default)]
+struct Held {
+    links: usize,
+    automatic: usize,
+    /// Of them, those with the entries of each person: how many, and how many the server made.
+    of: HashMap<Id, (usize, usize)>,
+}
+
+impl Held {
+    fn add(&mut self, with: Id, automatic: bool) {
+        let of = self.of.entry(with).or_default();
+        *of = (of.0 + 1, of.1 + usize::from(automatic));
+        (self.links, self.automatic) = (self.links + 1, self.automatic + usize::from(automatic));
+    }
 }
 
 impl Places<'_> {
-    /// The other entries with its share id.
-    fn copies(&self, one: &Recorded) -> usize {
-        self.same_file.get(&one.share_id).map_or(0, |all| all - 1)
-    }
-
-    fn full(&mut self, one: &Recorded) -> Result<bool, Error> {
-        Ok(self.others(one)? >= SAME_MEETING)
-    }
-
-    fn others(&mut self, one: &Recorded) -> Result<usize, Error> {
-        let linked = match self.linked.get(&one.id) {
-            Some(linked) => *linked,
-            None => {
-                let linked = self.count.query_row([one.id], |r| r.get::<_, i64>(0))?;
-                let linked = usize::try_from(linked).unwrap_or(usize::MAX);
-                self.linked.insert(one.id, linked);
-                linked
+    fn held(&mut self, one: &Recorded) -> Result<&mut Held, Error> {
+        match self.held.entry(one.id) {
+            Occupied(held) => Ok(held.into_mut()),
+            Vacant(none) => {
+                let mut held = Held::default();
+                for row in self.rows.query_map([one.id], |r| Ok((r.get(0)?, r.get(1)?)))? {
+                    let (other, state): (Id, String) = row?;
+                    if let Some(other) = self.all.get(&other).filter(|_| state != UNDONE) {
+                        held.add(other.shared_by, state == AUTOMATIC);
+                    }
+                }
+                Ok(none.insert(held))
             }
-        };
-        Ok(self.copies(one).saturating_add(linked))
+        }
     }
 
-    /// One more, for an entry that was looked at.
-    fn taken(&mut self, one: &Recorded) {
-        self.linked.entry(one.id).and_modify(|linked| *linked += 1);
+    /// Whether this entry takes no more links, of the server or at all.
+    fn full(&mut self, one: &Recorded, automatic: bool) -> Result<bool, Error> {
+        let copies = self.same_file.get(&one.share_id).map_or(0, |all| all - 1);
+        let held = self.held(one)?;
+        Ok(copies.saturating_add(held.links) >= SAME_MEETING || (automatic && held.automatic >= AUTOMATIC_LINKS))
     }
 
-    /// One less, for an entry that was looked at or will be.
-    fn freed(&mut self, one: &Recorded) {
-        self.linked.entry(one.id).and_modify(|linked| *linked -= 1);
+    /// Whether these two may be linked, for what each has already.
+    fn have_room(&mut self, one: &Recorded, other: &Recorded, automatic: bool) -> Result<bool, Error> {
+        for (one, other) in [(one, other), (other, one)] {
+            if self.full(one, automatic)? {
+                return Ok(false);
+            }
+            let (links, made) = self.held(one)?.of.get(&other.shared_by).copied().unwrap_or_default();
+            if links >= LINKS_OF_ONE_PERSON || (automatic && made >= AUTOMATIC_OF_ONE_PERSON) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// The server linked these two.
+    fn taken(&mut self, one: &Recorded, other: &Recorded) -> Result<(), Error> {
+        self.held(one)?.add(other.shared_by, true);
+        self.held(other)?.add(one.shared_by, true);
+        Ok(())
     }
 }
 

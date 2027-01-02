@@ -214,8 +214,11 @@ The residual risks, in one place. Nothing in the server prevents these.
 - A person who may share can give a meeting false times, and have it linked to others of the project as the same one,
   100 at most. No file changes. Anyone who shared one of the two undoes it, and the server does not link them again. One
   of those who shared them still can, by hand, or by withdrawing theirs and sharing it again: it is then a new one, and
-  the server compares it as such. A whole project made for it writes up to 200,000 events in the log, and everybody
-  waits for it: 6 s where it was measured, more on a busy machine (`docs/design.md`, section 4).
+  the server compares it as such. A project made for it makes everybody wait 0.9 s each time, more on a busy machine, and
+  one person writes up to 218,000 events a day in the log this way, about 150 MB (`docs/design.md`, section 4).
+- One person alone cannot undo the link between the meetings of two others, nor take its place. Four together can, with
+  meetings of false times: the server then only suggests the true one, and who shared either links them by hand
+  (`docs/design.md`, section 7).
 - A member of a group that can write to a folder above the configuration, the client secret or the
   authority file can put another file in its place: the server does not refuse such a folder.
 - Inside a container, the server cannot see who may write to a folder on the host: a read-only mount of

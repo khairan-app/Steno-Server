@@ -190,7 +190,7 @@ function said(event: LogEvent): string {
     case 'meeting_linked':
       return t('Le serveur a lié deux réunions qui ont eu lieu en même temps, après une action de {by}.', vars);
     case 'meeting_link_ended':
-      return t('Le serveur a défait le lien entre deux réunions, après une action de {by} : leurs heures ne se recouvrent plus assez, ou l’une des deux en avait plus de 100.', vars);
+      return t('Le serveur a défait le lien entre deux réunions : leurs heures ne se recouvrent plus assez, après une action de {by}.', vars);
     case 'meeting_linked_by_hand':
       return t('{by} a dit que deux réunions sont la même.', vars);
     case 'meeting_unlinked':

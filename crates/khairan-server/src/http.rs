@@ -177,6 +177,8 @@ pub struct Limits {
     pub upload_turn: Duration,
     /// How long the files of one person may take to read in ten minutes.
     pub upload_reading: Duration,
+    /// How many events of the log the shares and the moves of one person may write in a day.
+    pub events_written: u32,
     /// How long an answer may wait for the client to take any of it.
     pub stall_timeout: Duration,
     pub connections: usize,
@@ -196,6 +198,8 @@ impl Default for Limits {
             upload_timeout: Duration::from_secs(120),
             upload_turn: Duration::from_secs(30),
             upload_reading: Duration::from_secs(30),
+            // A project of 2,000 meetings sent, then updated whole a hundred times, less one.
+            events_written: 200_000,
             stall_timeout: Duration::from_secs(30),
             connections: 512,
             shutdown_grace: Duration::from_secs(10),

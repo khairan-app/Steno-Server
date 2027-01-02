@@ -47,6 +47,8 @@ pub struct SharedProject {
     pub template_taken: bool,
     /// In the order of the file.
     pub meetings: Vec<Shared>,
+    /// How many events of the log it wrote ([`Tx::events`]).
+    pub events: u32,
 }
 
 impl Store {
@@ -151,7 +153,7 @@ impl Proof<'_> {
             }
             self.tx.store.files.flush()?;
             self.linked_all(&mut meetings)?;
-            Ok(SharedProject { template_taken, meetings })
+            Ok(SharedProject { template_taken, meetings, events: self.tx.events() })
         })
     }
 
