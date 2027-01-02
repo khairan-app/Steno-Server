@@ -5,6 +5,7 @@
 //! exist included. One layer over all the routes sees to it, so a route added under that prefix is
 //! covered without doing anything.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,7 +18,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, put};
 use futures_util::stream;
 use khairan_server_store::{
-    Account, Actor, Error, FileHash, Id, Limit, MANIFEST_ENTRIES, MANIFEST_PROJECTS, Meeting, Project, Right, Role, Store, Time, Tx,
+    Account, Actor, Error, FileHash, Id, Limit, MANIFEST_ENTRIES, MANIFEST_PROJECTS, Meeting, Project, Right, Role, SAME_MEETING, Store,
+    Time, Tx,
 };
 use serde_json::{Value, json};
 use tokio::io::AsyncReadExt as _;
@@ -40,6 +42,7 @@ const MANIFEST_BYTES: usize = 16 * 1024 * 1024;
 /// How much of a file is in memory at once, per download.
 const CHUNK: usize = 64 * 1024;
 
+mod upload;
 mod web;
 
 pub(crate) use web::{SESSION_COOKIE, form_from_here};
@@ -52,6 +55,7 @@ struct Api {
     team_settings: Option<Arc<TeamSettings>>,
     clock: Clock,
     limited: Arc<Limited>,
+    uploads: upload::Uploads,
 }
 
 /// The routes that sign people in, and who asks the identity provider about them again.
@@ -90,13 +94,15 @@ pub fn app(
         team_settings: info.team_settings.clone(),
         clock: clock.clone(),
         limited: limited.clone(),
+        uploads: upload::Uploads::new(info, limits),
     });
     let signed_in = Router::new()
         .route("/api/v1/me", get(me))
         .route("/api/v1/projects", get(projects).post(create_project))
         .route("/api/v1/subscriptions/{project_id}", put(subscribe).delete(unsubscribe))
         .route("/api/v1/meetings/{entry}", delete(withdraw))
-        .route("/api/v1/meetings/{entry}/file", get(meeting_file))
+        .route("/api/v1/projects/{id}/meetings/{share_id}", put(upload::share))
+        .route("/api/v1/meetings/{entry}/file", get(meeting_file).put(upload::replace))
         .route("/api/v1/sync", get(sync))
         .route("/api/v1/team-settings", get(team_settings))
         .with_state(api.clone());
@@ -175,14 +181,11 @@ impl From<Error> for Refusal {
     }
 }
 
-impl IntoResponse for Refusal {
-    fn into_response(self) -> Response {
-        let (status, code, message) = match &self.0 {
-            Error::Unauthorized | Error::AccountClosed => {
-                let mut response = http::error(StatusCode::UNAUTHORIZED);
-                response.headers_mut().insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
-                return response;
-            }
+impl Refusal {
+    /// The status, the contract's code and what goes with it; `None` for a failure of the server.
+    fn said(error: &Error) -> Option<(StatusCode, &'static str, &'static str)> {
+        Some(match error {
+            Error::Unauthorized | Error::AccountClosed => (StatusCode::UNAUTHORIZED, "unauthorized", "a valid token is required"),
             Error::NotFound => (StatusCode::NOT_FOUND, "not_found", "not found"),
             Error::Forbidden => (StatusCode::FORBIDDEN, "forbidden", "not allowed"),
             Error::NotYours => (StatusCode::FORBIDDEN, "not_yours", "shared by someone else"),
@@ -191,20 +194,34 @@ impl IntoResponse for Refusal {
             }
             Error::Outdated => (StatusCode::CONFLICT, "outdated", "not later than the stored version"),
             Error::LimitReached => (StatusCode::CONFLICT, "limit_reached", "a limit is reached"),
-            Error::StorageFull(Limit::Project) => return storage_full(&self.0, "project", "storage_project"),
-            Error::StorageFull(Limit::Person) => return storage_full(&self.0, "person", "storage_person"),
-            Error::StorageFull(Limit::Server) => return storage_full(&self.0, "server", "storage_server"),
-            // To who shares, the server is full and not broken.
-            Error::NoRoom => return storage_full(&self.0, "server", "disk_reserve"),
+            Error::StorageFull(_) | Error::NoRoom => (StatusCode::CONFLICT, "storage_full", "there is no room for this file"),
             Error::AccountOpen => (StatusCode::CONFLICT, "account_open", "the account is open"),
             Error::Erased => (StatusCode::CONFLICT, "erased", "the person's name was erased"),
             Error::Archived => (StatusCode::CONFLICT, "archived", "the project is archived"),
             Error::HasOwner => (StatusCode::CONFLICT, "has_owner", "the project has an owner"),
             Error::NotShared => (StatusCode::PRECONDITION_FAILED, "not_shared", "no entry to replace"),
             Error::InvalidInput(_) => (StatusCode::BAD_REQUEST, "invalid_request", "the request cannot be read"),
-            fault => return server_fault(fault),
-        };
+            _ => return None,
+        })
+    }
+}
+
+impl IntoResponse for Refusal {
+    fn into_response(self) -> Response {
+        let full = |limit, reached| storage_full(&self.0, limit, reached);
+        match &self.0 {
+            Error::StorageFull(Limit::Project) => return full("project", "storage_project"),
+            Error::StorageFull(Limit::Person) => return full("person", "storage_person"),
+            Error::StorageFull(Limit::Server) => return full("server", "storage_server"),
+            // To who shares, the server is full and not broken.
+            Error::NoRoom => return full("server", "disk_reserve"),
+            _ => {}
+        }
+        let Some((status, code, message)) = Self::said(&self.0) else { return server_fault(&self.0) };
         let mut response = http::refusal(status, code, message);
+        if status == StatusCode::UNAUTHORIZED {
+            response.headers_mut().insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+        }
         if matches!(self.0, Error::LimitReached) {
             response.extensions_mut().insert(Reached::new("store_count"));
         }
@@ -471,12 +488,19 @@ impl Listed {
             .projects
             .iter()
             .map(|(project, meetings)| {
+                let mut same = HashMap::<Id, Vec<Id>>::new();
+                for m in meetings {
+                    same.entry(m.share_id).or_default().push(m.id);
+                }
                 let meetings: Vec<Value> = meetings
                     .iter()
                     .map(|m| {
+                        // Within one project: who reads one of them reads the others.
+                        let others = same.get(&m.share_id).into_iter().flatten().filter(|other| **other != m.id);
+                        let same_as: Vec<String> = others.take(SAME_MEETING).map(Id::to_string).collect();
                         json!({ "id": m.id.to_string(), "share_id": m.share_id.to_string(), "etag": format!("sha256:{}", m.file),
                                 "exported_at": m.exported_at.rfc3339(), "shared_by": m.shared_by, "sharer_left": m.sharer_left,
-                                "transcript": m.transcript, "same_as": [] })
+                                "transcript": m.transcript, "same_as": same_as })
                     })
                     .collect();
                 json!({ "id": project.id.to_string(), "name": project.name, "role": role(project.role), "template_etag": null,
@@ -537,7 +561,7 @@ mod tests {
         }
     }
 
-    /// The uploads are not built (#40): the store decides, this maps it. The reserve of free space
+    /// The store decides, this maps it. The reserve of free space
     /// reads as a full server to who shares, and the operator's log and metrics tell the two apart.
     #[tokio::test]
     async fn a_file_there_is_no_room_for_is_storage_full_and_says_which_limit() {

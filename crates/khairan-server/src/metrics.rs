@@ -26,6 +26,10 @@ const BUCKETS: [f64; 4] = [0.005, 0.05, 0.5, 5.0];
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct SignInRefused;
 
+/// Set on the answer to a file that was not shared: the rule that refused it, a word of this code.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ShareRefused(pub(crate) &'static str);
+
 /// The counts since the server started.
 #[derive(Debug, Default)]
 pub struct Metrics {
@@ -37,6 +41,7 @@ struct Seen {
     requests: BTreeMap<(String, u16), u64>,
     durations: BTreeMap<String, Durations>,
     sign_ins_refused: u64,
+    shares_refused: BTreeMap<&'static str, u64>,
     limits: BTreeMap<&'static str, u64>,
     /// Whether the chain held when it was last looked at, and when that was.
     audit: Option<(bool, Time)>,
@@ -70,6 +75,9 @@ impl Metrics {
         if let Some(Reached { limit, .. }) = response.extensions().get() {
             *seen.limits.entry(limit).or_default() += 1;
         }
+        if let Some(ShareRefused(rule)) = response.extensions().get() {
+            *seen.shares_refused.entry(rule).or_default() += 1;
+        }
         if response.extensions().get::<SignInRefused>().is_some() {
             seen.sign_ins_refused += 1;
         }
@@ -98,6 +106,10 @@ impl Metrics {
         }
         family(&mut out, "khairan_sign_ins_refused_total", "counter");
         let _ = writeln!(out, "khairan_sign_ins_refused_total {}", seen.sign_ins_refused);
+        family(&mut out, "khairan_shares_refused_total", "counter");
+        for (rule, count) in &seen.shares_refused {
+            let _ = writeln!(out, "khairan_shares_refused_total{{rule=\"{rule}\"}} {count}");
+        }
         family(&mut out, "khairan_limits_reached_total", "counter");
         for (limit, count) in &seen.limits {
             let _ = writeln!(out, "khairan_limits_reached_total{{limit=\"{limit}\"}} {count}");

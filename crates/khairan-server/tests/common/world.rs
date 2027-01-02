@@ -66,10 +66,23 @@ pub(crate) struct Setup {
     pub(crate) access: &'static str,
     /// The content of the team settings file, when there is one.
     pub(crate) team_settings: Option<&'static str>,
+    /// Other lines of `[policy]`.
+    pub(crate) policy: &'static str,
+    /// The free space to keep, when a test says the disk is nearly full.
+    pub(crate) reserve: Option<u64>,
+    /// How long an upload waits for its turn.
+    pub(crate) upload_turn: Duration,
 }
 
-pub(crate) const USUAL: Setup =
-    Setup { name: "Orbis", proxy: BEHIND_PROXY, access: "admin_group = \"khairan-admins\"", team_settings: None };
+pub(crate) const USUAL: Setup = Setup {
+    name: "Orbis",
+    proxy: BEHIND_PROXY,
+    access: "admin_group = \"khairan-admins\"",
+    team_settings: None,
+    policy: "",
+    reserve: None,
+    upload_turn: Duration::from_secs(30),
+};
 
 pub(crate) struct World {
     pub(crate) fake: Fake,
@@ -92,9 +105,11 @@ pub(crate) async fn world_with(setup: Setup) -> World {
     let folder = Folder::new();
     let data = folder.dir("data", 0o700);
     let authority = folder.file("authority.pem", &fake.authority_pem, 0o644);
-    let policy = setup.team_settings.map_or_else(String::new, |content| {
-        format!("[policy]\nteam_settings_file = \"{}\"\n", folder.file("team-settings.toml", content, 0o600).display())
+    let team_settings = setup.team_settings.map_or_else(String::new, |content| {
+        format!("team_settings_file = \"{}\"\n", folder.file("team-settings.toml", content, 0o600).display())
     });
+    let policy = team_settings + setup.policy;
+    let policy = if policy.is_empty() { policy } else { format!("[policy]\n{policy}\n") };
     let text = format!(
         r#"data_dir = "{}"
 public_url = "{ORIGIN}"
@@ -122,6 +137,9 @@ ca_file = "{}"
     let client = outbound(&config, khairan_server_outbound::Limits::default()).unwrap().resolving_with(loopback);
     let mut store = Store::open(&config.data_dir).unwrap();
     store.limit_storage(config.storage);
+    if let Some(reserve) = setup.reserve {
+        store.keep_free_for_tests(reserve);
+    }
 
     let passed = Arc::new(AtomicU64::new(0));
     let since = passed.clone();
@@ -142,7 +160,7 @@ ca_file = "{}"
     };
     let data = Data::new(store);
     let sign_in = oauth::router(&config, Provider::new(&config, client), data.clone(), log.clone(), clock.clone());
-    let limits = Limits::default();
+    let limits = Limits { upload_turn: setup.upload_turn, ..Limits::default() };
     let metrics = Arc::new(Metrics::default());
     let app = app(&info, data.clone(), sign_in, clock, &limits, log, metrics.clone());
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -227,6 +245,10 @@ impl World {
     }
 
     pub(crate) async fn send(&self, method: &str, target: &str, headers: &[(&str, &str)], body: &str) -> Answer {
+        self.send_bytes(method, target, headers, body.as_bytes()).await
+    }
+
+    pub(crate) async fn send_bytes(&self, method: &str, target: &str, headers: &[(&str, &str)], body: &[u8]) -> Answer {
         let mut request = format!("{method} {target} HTTP/1.1\r\nHost: khairan.orbis.example\r\nConnection: close\r\n");
         for (name, value) in headers {
             request.push_str(&format!("{name}: {value}\r\n"));
@@ -235,10 +257,9 @@ impl World {
             request.push_str(&format!("Content-Length: {}\r\n", body.len()));
         }
         request.push_str("\r\n");
-        request.push_str(body);
         let mut stream = TcpStream::connect(self.address).await.unwrap();
         // A server that refuses early may close before everything is written.
-        let _ = stream.write_all(request.as_bytes()).await;
+        let _ = stream.write_all(&[request.as_bytes(), body].concat()).await;
         let mut all = Vec::new();
         let _ = stream.read_to_end(&mut all).await;
         let all = String::from_utf8_lossy(&all).into_owned();

@@ -1,0 +1,24 @@
+{
+  "about": "The title holds a word of the team settings' excluded_titles. The answer does not say which.",
+  "answer": {
+    "body": {
+      "error": {
+        "code": "excluded_title",
+        "message": "the title holds a word the company excludes"
+      }
+    },
+    "headers": {
+      "content-type": "application/json"
+    },
+    "status": 422
+  },
+  "request": {
+    "file": "UEsDBBQAAAAIAAAAIQBQUKHPnAAAAPEAAAANAAAAbWFuaWZlc3QuanNvbkVOzQoCIRC++xTDnNtFJSK8degN9lTEIjkb0q6KSixE7x7qRh/DwPczH/NmADj5uOiMCjBlch53RXxRTNY7VCAqf1pnSmQhytY9WojW4GMmM7ZzyeWh46LjchBc8TKXFtQhjP9GlL3oRXMSOUOxiCej4bzqJczUrBy1S/doQymf9JyoytsHCRVcGQAA8g1dXfuyjj+6QSIDuLHPF1BLAwQUAAAACAAAACEAgnQG0pgAAADrAAAAMgAAAG1lZXRpbmdzLzAwMDAwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwMi5qc29uRcrBCsIwEATQXyl7TmENIpqbfoMnRcqabDGYpiHZKiL+u1hSnMPAG+YN5UaZO+/AANa0c61/tV1Yo0GBeAkMBvYxThSazA/Pz2bsm8N4BQVFKAu7jgQMaNSbFlct6iPuDKJBPIECjq4+4hSCAkshdJTS4jINA+XXwsx9AXO+KHBsffFjrCQrf5TEdOdclSiLtz5RlHn5fAFQSwECFAMUAAAACAAAACEAUFChz5wAAADxAAAADQAAAAAAAAAAAAAApIEAAAAAbWFuaWZlc3QuanNvblBLAQIUAxQAAAAIAAAAIQCCdAbSmAAAAOsAAAAyAAAAAAAAAAAAAACkgccAAABtZWV0aW5ncy8wMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDIuanNvblBLBQYAAAAAAgACAJsAAACvAQAAAAA=",
+    "headers": {
+      "authorization": "Bearer {access_token}",
+      "content-type": "application/x-khairan"
+    },
+    "method": "PUT",
+    "path": "/api/v1/projects/{project_id}/meetings/00000000-0000-4000-8000-000000000002"
+  }
+}

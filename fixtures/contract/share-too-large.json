@@ -1,0 +1,23 @@
+{
+  "about": "A file past the server's limit, refused before it is read.",
+  "answer": {
+    "body": {
+      "error": {
+        "code": "too_large",
+        "message": "the request body is too large"
+      }
+    },
+    "headers": {
+      "content-type": "application/json"
+    },
+    "status": 413
+  },
+  "request": {
+    "headers": {
+      "authorization": "Bearer {access_token}",
+      "content-length": "33554433"
+    },
+    "method": "PUT",
+    "path": "/api/v1/projects/{project_id}/meetings/00000000-0000-4000-8000-000000000002"
+  }
+}

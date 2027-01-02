@@ -50,7 +50,7 @@ pub use export::{Exported, ServedBy};
 pub use groups::{AdminGroup, GroupRole};
 pub use journal::{Cursor, Entry, LOG_PAGE, Log, LogEvent, Period, Wanted};
 pub use limits::{Holding, Limit, StorageLimits};
-pub use meetings::{CheckedMeeting, MANIFEST_ENTRIES, MANIFEST_PROJECTS, Meeting, MeetingFacts, Project, Shared, Status};
+pub use meetings::{CheckedMeeting, MANIFEST_ENTRIES, MANIFEST_PROJECTS, Meeting, MeetingFacts, Project, SAME_MEETING, Shared, Status};
 pub use members::{AdminPerson, AdminProject, Event, Found, HISTORY_PAGE, History, Member, Named, OwnRole};
 pub use operator::{Operator, Person};
 pub use policy::{Creators, Rules};
@@ -139,6 +139,12 @@ impl Store {
             update_copy,
             _lock: lock,
         })
+    }
+
+    /// How much free space is kept, in the place of [`RESERVE`]: a test has no disk to fill.
+    #[cfg(feature = "test-hooks")]
+    pub fn keep_free_for_tests(&mut self, bytes: u64) {
+        self.reserve = bytes;
     }
 
     /// Made with the database, and never changed: an emptied server has another one.

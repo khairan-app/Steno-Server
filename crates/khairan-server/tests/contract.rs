@@ -7,6 +7,8 @@
 #![cfg(test)]
 
 mod common;
+#[path = "common/files.rs"]
+mod files;
 #[path = "common/provider.rs"]
 #[allow(dead_code, reason = "each test binary uses a part of the fake provider")]
 mod provider;
@@ -18,6 +20,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use khairan_format::{KIND_MEETING, KIND_PROJECT, Manifest, SharedMeeting, VERSION};
 use khairan_server_store::{Actor, CheckedMeeting, Id, MeetingFacts, Operator, Refresh, Right, Role, SignIn, Store, Time};
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -50,25 +55,6 @@ const CODES: &[(&str, u16)] = &[
     ("unavailable", 503),
 ];
 
-/// Codes that no route of the app's door answers yet. They come with the upload and the move, but
-/// `unavailable`, which nothing under `/api/v1` answers; `unsupported_format` could also come with
-/// a second format of the team settings. One that gets a fixture leaves this list.
-const NOT_YET: &[&str] = &[
-    "conflict",
-    "outdated",
-    "storage_full",
-    "archived",
-    "not_shared",
-    "invalid_file",
-    "unsupported_format",
-    "protected_file",
-    "confidential",
-    "excluded_title",
-    "transcript_forbidden",
-    "clock_ahead",
-    "unavailable",
-];
-
 /// Codes that `api.rs` maps for the pages only.
 const PAGES_ONLY: &[&str] = &["account_open", "erased", "has_owner"];
 
@@ -92,6 +78,8 @@ enum Body {
     Json(Value),
     /// As the token and revocation endpoints take it.
     Form(Vec<(String, String)>),
+    /// A `.khairan` file.
+    File(Vec<u8>),
 }
 
 fn request(method: &'static str, target: impl Into<String>) -> Request {
@@ -117,13 +105,19 @@ impl Request {
         self.body = Body::Form(fields.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())).collect());
         self.header("content-type", "application/x-www-form-urlencoded")
     }
+
+    fn file(mut self, file: &[u8]) -> Self {
+        self.body = Body::File(file.to_owned());
+        self.header("content-type", "application/x-khairan")
+    }
 }
 
 async fn send(world: &World, request: &Request) -> Answer {
     let body = match &request.body {
-        Body::None => String::new(),
-        Body::Json(body) => body.to_string(),
-        Body::Form(fields) => form(&fields.iter().map(|(name, value)| (name.as_str(), value.as_str())).collect::<Vec<_>>()),
+        Body::None => Vec::new(),
+        Body::Json(body) => body.to_string().into_bytes(),
+        Body::Form(fields) => form(&fields.iter().map(|(name, value)| (name.as_str(), value.as_str())).collect::<Vec<_>>()).into_bytes(),
+        Body::File(file) => file.clone(),
     };
     let mut text = format!("{} {} HTTP/1.1\r\nHost: khairan.orbis.example\r\nConnection: close\r\n", request.method, request.target);
     for (name, value) in &request.headers {
@@ -133,10 +127,9 @@ async fn send(world: &World, request: &Request) -> Answer {
         text.push_str(&format!("content-length: {}\r\n", body.len()));
     }
     text.push_str("\r\n");
-    text.push_str(&body);
     let mut stream = TcpStream::connect(world.address).await.unwrap();
     // A server that refuses early may close before everything is written.
-    let _ = stream.write_all(text.as_bytes()).await;
+    let _ = stream.write_all(&[text.as_bytes(), &body].concat()).await;
     let mut all = Vec::new();
     let _ = tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut all)).await.unwrap();
     let all = String::from_utf8(all).unwrap();
@@ -241,6 +234,7 @@ impl Fixtures {
         match &request.body {
             Body::None => {}
             Body::Json(body) => drop(asked.insert("body".into(), body.clone())),
+            Body::File(file) => drop(asked.insert("file".into(), json!(STANDARD.encode(file)))),
             Body::Form(fields) => drop(asked.insert("body".into(), fields.iter().map(|(n, v)| (n.clone(), json!(v))).collect())),
         }
         let exchange = named(
@@ -594,6 +588,184 @@ async fn the_files(fixtures: &mut Fixtures) {
     }
 }
 
+/// What the files of the fixtures are dated of, unless they say otherwise.
+const WRITTEN: &str = "2026-12-22T09:00:00Z";
+
+/// A file of this meeting. The same bytes at each run: nothing in it is random.
+fn meeting_file(exported_at: &str, meeting: SharedMeeting) -> Vec<u8> {
+    let listed = files::manifest(KIND_MEETING, vec![meeting.share_id.clone()]);
+    let listed = Manifest { transcript: !meeting.segments.is_empty(), exported_at: exported_at.to_owned(), ..listed };
+    khairan_format::write(&listed, None, &[meeting]).unwrap()
+}
+
+async fn the_shares(fixtures: &mut Fixtures) {
+    let shared = shared_with(Setup { team_settings: Some(TEAM_SETTINGS), ..USUAL }).await;
+    let world = &shared.world;
+    let (ada, bob, cleo, dan) = (&shared.ada, &shared.bob, &shared.cleo, &shared.dan);
+    let path = |n| format!("/api/v1/projects/{}/meetings/{}", shared.project, files::id(n));
+    let put = |who: &Person, n, file: &[u8]| request("PUT", path(n)).token(&who.token).file(file);
+    let values = |who: &'static str| {
+        let person = [ada, bob, cleo, dan][["ada", "bob", "cleo", "dan"].iter().position(|name| *name == who).unwrap()];
+        [("access_token", person.token.as_str()), ("project_id", &shared.project)]
+    };
+    let (first, entry) = (meeting_file(WRITTEN, files::full(1)), [("entry_id", "/id")]);
+
+    let about = "A meeting is shared. The etag is of the file as the server wrote it again, which is what it gives back.";
+    let created = fixtures.case(world, "share", about, put(bob, 1, &first), &values("bob"), &entry).await;
+    let bobs = created.json()["id"].as_str().unwrap().to_owned();
+    let about = "The same content again changes nothing.";
+    fixtures.case(world, "share-unchanged", about, put(bob, 1, &first), &values("bob"), &entry).await;
+    let corrected = SharedMeeting { title: "Corrected review".to_owned(), ..files::full(1) };
+    let later = meeting_file("2026-12-22T10:00:00Z", corrected.clone());
+    let about = "A later version replaces the person's own entry, and only replaces it: If-Match says so.";
+    fixtures.case(world, "share-updated", about, put(bob, 1, &later).header("if-match", "*"), &values("bob"), &entry).await;
+    let about = "A version that is not later than the one the server holds.";
+    fixtures.case(world, "share-outdated", about, put(bob, 1, &first), &values("bob"), &[]).await;
+    let about = "Somebody else shares the same meeting: an entry of their own, and the others are named.";
+    let [token, project] = values("ada");
+    fixtures.case(world, "share-same-meeting", about, put(ada, 1, &first), &[token, project, ("other_entry_id", &bobs)], &entry).await;
+
+    let about = "An owner had removed it, or it was never shared: an update asked with If-Match does not put it back.";
+    let ask = put(bob, 2, &meeting_file(WRITTEN, files::bare(2))).header("if-match", "*");
+    fixtures.case(world, "share-not-shared", about, ask, &values("bob"), &[]).await;
+    let about = "If-Match takes * alone.";
+    let ask = put(bob, 1, &later).header("if-match", "\"sha256:00\"");
+    fixtures.case(world, "share-invalid-request", about, ask, &values("bob"), &[]).await;
+    let about = "A reader of the project shares nothing in it.";
+    fixtures.case(world, "share-forbidden", about, put(cleo, 1, &first), &values("cleo"), &[]).await;
+    let about = "A project the person may not read is as one that does not exist.";
+    fixtures.case(world, "share-not-found", about, put(dan, 1, &first), &values("dan"), &[]).await;
+    let about = "A file past the server's limit, refused before it is read.";
+    let ask = request("PUT", path(2)).token(&bob.token).header("content-length", "33554433");
+    fixtures.case(world, "share-too-large", about, ask, &values("bob"), &[]).await;
+
+    let listed = files::manifest(KIND_MEETING, vec![files::id(2)]);
+    let newer = Manifest { version: VERSION + 1, ..listed.clone() };
+    let newer = files::Archive::of(&khairan_format::write(&newer, None, &[files::bare(2)]).unwrap());
+    // Its header alone is looked at: what follows need not open.
+    let mut protected = khairan_format::protect(&meeting_file(WRITTEN, files::bare(2)), "an invented password").unwrap();
+    protected[21..].fill(b'-');
+    let mut template = files::project();
+    template.template.confidential = true;
+    let confidential = files::manifest(KIND_PROJECT, vec![]);
+    let titled = SharedMeeting { title: "Annual review of Bob".to_owned(), ..files::bare(2) };
+    let ahead = Time::from_millis(i64::try_from((provider::NOW + 301) * 1000).unwrap()).rfc3339();
+    for (name, about, file) in [
+        (
+            "share-invalid-file",
+            "The file holds something a Khairan file does not: here sound. Any other fault of a file is answered this too.",
+            files::Archive::of(&meeting_file(WRITTEN, files::bare(2))).with("recording.ogg", b"OggS, made up").bytes(),
+        ),
+        (
+            "share-unsupported-format",
+            "A file of a newer Khairan than the server reads, which may hold what this one does not know.",
+            newer.with("drawings/1.svg", b"<svg/>").bytes(),
+        ),
+        ("share-protected-file", "A file protected by a password.", protected),
+        (
+            "share-confidential",
+            "A confidential project is never shared, whatever route its file is sent to.",
+            khairan_format::write(&confidential, Some(&template), &[]).unwrap(),
+        ),
+        (
+            "share-excluded-title",
+            "The title holds a word of the team settings' excluded_titles. The answer does not say which.",
+            khairan_format::write(&listed, None, &[titled]).unwrap(),
+        ),
+        ("share-clock-ahead", "The file is dated more than five minutes after the server's clock.", meeting_file(&ahead, files::bare(2))),
+    ] {
+        fixtures.case(world, name, about, put(bob, 2, &file), &values("bob"), &[]).await;
+    }
+
+    the_entry_of_another(fixtures, &shared, &bobs, corrected).await;
+
+    let (ada_actor, project) = (ada.actor, Id::parse(&shared.project).unwrap());
+    let archive = move |tx: &khairan_server_store::Tx<'_>| tx.authorize(&ada_actor, project, Right::Manage)?.archive();
+    world.data.run(move |store| store.transaction(Time::now(), archive)).await.unwrap();
+    let about = "The project is archived: it takes nothing new.";
+    fixtures.case(world, "share-archived", about, put(ada, 2, &first), &values("ada"), &[]).await;
+    let about = "The person shared this meeting in another project: they move it, or withdraw it first.";
+    let moved =
+        move |store: &Store| store.transaction(Time::now(), |tx| Ok(tx.create_project(&ada_actor, "Ocelot")?.project().to_string()));
+    let other = world.data.run(moved).await.unwrap();
+    let ask = request("PUT", format!("/api/v1/projects/{other}/meetings/{}", files::id(1))).token(&ada.token).file(&later);
+    let values = [("access_token", ada.token.as_str()), ("project_id", &other)];
+    fixtures.case(world, "share-conflict", about, ask, &values, &[]).await;
+
+    the_shares_a_server_cannot_take(fixtures).await;
+}
+
+/// `PUT /meetings/{entry}/file`, on what Bob shared.
+async fn the_entry_of_another(fixtures: &mut Fixtures, shared: &Shared, entry: &str, meeting: SharedMeeting) {
+    let (world, file) = (&shared.world, meeting_file("2026-12-22T11:00:00Z", meeting));
+    let replace = |who: &Person| request("PUT", format!("/api/v1/meetings/{entry}/file")).token(&who.token).file(&file);
+    let about = "A meeting the person may not read is as one that does not exist.";
+    let values = [("access_token", shared.dan.token.as_str()), ("entry_id", entry)];
+    fixtures.case(world, "meeting-replace-not-found", about, replace(&shared.dan), &values, &[]).await;
+    let about = "An owner replaces what another shared only once they have left.";
+    let values = [("access_token", shared.ada.token.as_str()), ("entry_id", entry)];
+    fixtures.case(world, "meeting-replace-not-yours", about, replace(&shared.ada), &values, &[]).await;
+    let (zoe, bob) = (administrator(world).await, shared.bob.actor.person);
+    world.data.run(move |store| store.transaction(Time::now(), |tx| tx.administrator(&zoe)?.close_account(bob))).await.unwrap();
+    let about = "Who shared the meeting has left: an owner of the project updates it.";
+    let learn = [("other_entry_id", "/same_as/0")];
+    fixtures.case(world, "meeting-replace", about, replace(&shared.ada), &values, &learn).await;
+}
+
+async fn the_shares_a_server_cannot_take(fixtures: &mut Fixtures) {
+    let share = |shared: &Shared, file: &[u8]| {
+        request("PUT", format!("/api/v1/projects/{}/meetings/{}", shared.project, files::id(1))).token(&shared.bob.token).file(file)
+    };
+    fn values(shared: &Shared) -> [(&'static str, &str); 2] {
+        [("access_token", &shared.bob.token), ("project_id", &shared.project)]
+    }
+    let (bare, full) = (meeting_file(WRITTEN, files::bare(1)), meeting_file(WRITTEN, files::full(1)));
+
+    let without = shared_with(Setup { policy: "transcripts_allowed = false", ..USUAL }).await;
+    let about = "The file holds a transcript, and this server takes none.";
+    fixtures.case(&without.world, "share-transcript-forbidden", about, share(&without, &full), &values(&without), &[]).await;
+
+    let small = shared_with(Setup { policy: "max_file_bytes = 1048576\nmax_person_mb = 1", ..USUAL }).await;
+    let database = rusqlite::Connection::open(small.world.folder().join("data").join("server.db")).unwrap();
+    database.execute("UPDATE shared_meeting SET size = 1048576", []).unwrap();
+    let about = "What this person shares has reached the limit the company set. `limit` is person, project or server.";
+    fixtures.case(&small.world, "share-storage-full", about, share(&small, &bare), &values(&small), &[]).await;
+
+    let busy = shared_with(Setup { upload_turn: Duration::from_millis(200), ..USUAL }).await;
+    let (ada, dan, project) = (busy.ada.actor, busy.dan.actor.person, Id::parse(&busy.project).unwrap());
+    let joined = move |store: &Store| {
+        let senders: Vec<Person> = (0..16).map(|n| sign_in(store, &format!("Sender {n}"))).collect();
+        store.transaction(Time::now(), |tx| {
+            for person in senders.iter().map(|sender| sender.actor.person).chain([dan]) {
+                tx.authorize(&ada, project, Right::Manage)?.grant(person, Role::Contributor)?;
+            }
+            Ok(senders)
+        })
+    };
+    let senders = busy.world.data.run(joined).await.unwrap();
+    // Sixteen people with two files each, announced and never sent: all the room there is for ordinary files.
+    let mut sending = Vec::new();
+    for (who, n) in senders.iter().flat_map(|who| [(who, 1), (who, 2)]) {
+        let (project, token) = (&busy.project, &who.token);
+        let mut stream = TcpStream::connect(busy.world.address).await.unwrap();
+        let head = format!(
+            "PUT /api/v1/projects/{project}/meetings/{} HTTP/1.1\r\nHost: khairan.orbis.example\r\nAuthorization: Bearer {token}\r\n\
+             Content-Length: 1048576\r\nExpect: 100-continue\r\n\r\n",
+            files::id(n)
+        );
+        stream.write_all(head.as_bytes()).await.unwrap();
+        // The server asks for the body once the file has its room.
+        let mut asked = [0; 12];
+        stream.read_exact(&mut asked).await.unwrap();
+        assert_eq!(&asked, b"HTTP/1.1 100");
+        sending.push(stream);
+    }
+    let about = "The server has too many files in hand: nothing was shared, and the app tries again later.";
+    let values = [("access_token", busy.dan.token.as_str()), ("project_id", &busy.project)];
+    let ask = request("PUT", format!("/api/v1/projects/{}/meetings/{}", busy.project, files::id(1))).token(&busy.dan.token).file(&bare);
+    fixtures.case(&busy.world, "share-unavailable", about, ask, &values, &[]).await;
+}
+
 async fn the_sync(fixtures: &mut Fixtures) {
     let shared = shared_with(Setup { team_settings: Some(TEAM_SETTINGS), ..USUAL }).await;
     let world = &shared.world;
@@ -750,18 +922,17 @@ fn missing(files: &[Value]) -> Vec<String> {
         }
     }
     for (code, _) in CODES {
-        match (answered.contains(*code), NOT_YET.contains(code)) {
-            (false, false) => wrong.push(format!("no fixture for the code `{code}`")),
-            (true, true) => wrong.push(format!("`{code}` has a fixture: take it out of NOT_YET")),
-            _ => {}
+        if !answered.contains(*code) {
+            wrong.push(format!("no fixture for the code `{code}`"));
         }
     }
     if !answered.contains("oauth invalid_grant") {
         wrong.push("no fixture for `invalid_grant`".to_owned());
     }
 
-    // A code that `api.rs` starts to answer is one of the contract's.
-    let api = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/api.rs")).unwrap();
+    // A code that `api.rs` or `upload.rs` starts to answer is one of the contract's.
+    let api =
+        include_str!("../src/api.rs").to_owned() + &include_str!("../src/api/upload.rs").replace("unprocessable(\"", "StatusCode::A, \"");
     for after in api.split("StatusCode::").skip(1) {
         let name = after.trim_start_matches(|c: char| c.is_ascii_uppercase() || c == '_');
         let Some(code) = name.strip_prefix(", \"").and_then(|rest| rest.split('"').next()) else { continue };
@@ -784,6 +955,7 @@ async fn the_server_answers_as_the_contract_fixtures_say() {
     the_projects(&mut fixtures).await;
     the_subscriptions(&mut fixtures).await;
     the_files(&mut fixtures).await;
+    the_shares(&mut fixtures).await;
     the_sync(&mut fixtures).await;
     the_team_settings(&mut fixtures).await;
 

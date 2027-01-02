@@ -53,21 +53,21 @@ say so when that date is far back: it says nothing of whether a fix exists.
 ## Security model
 
 The full threat model is in [`docs/design.md`](docs/design.md#threat-model). It must be reviewed,
-and this section completed, before any first release. In short, as built today: **the upload of meetings,
-the MCP endpoint and the company's AI are not built**. What is said of them here is the design, and
-nothing holds it yet.
+and this section completed, before any first release. In short, as built today: **the sharing of a
+whole project, the MCP endpoint and the company's AI are not built**. What is said of them here is the design, and
+nothing holds it yet. A meeting is shared and updated through the API, which the app cannot do yet.
 
 ### What never reaches the server
 
 - **Audio.** Capture, transcription and kept audio stay on each computer. The server accepts only
-  the text entries of a `.khairan` file and refuses anything else. This check is built, and waits for the
-  upload. It does not see what somebody hides inside an entry of a file they forge (below).
+  the text entries of a `.khairan` file and refuses anything else. It keeps a file that it writes again from the text it
+  read, never the bytes it received. It does not recognise sound that somebody wrote as text (below).
 - **Confidential meetings and projects, and asides.** The app never sends them; the server also
   refuses what it can recognise as confidential (a confidential project template, a title with an
-  excluded word of the team settings). This check is built, and waits for the upload.
+  excluded word of the team settings).
 - **Transcripts that were not ticked.** The app sends the summary, the decisions and the actions by
   default; the transcript only when the user ticks it, and never when an administrator forbids it
-  (the server then refuses it too). This check is built, and waits for the upload. It knows the sentences, the
+  (the server then refuses it too). It knows the sentences, the
   notes, the chapters and the speakers; a summary or a decision that quotes the meeting is not told apart.
 
 ### Who can read what
@@ -203,9 +203,10 @@ The residual risks, in one place. Nothing in the server prevents these.
 - `backup` and `export-all` each write their event in the log before anything leaves. Somebody with
   root on the host can copy the data directory without either, and leave no trace.
 - A backup holds every shared meeting.
-- Once meetings can be uploaded: a person who forges a file, without the app, can hide other data, sound
-  included, inside an entry that is expected: as raw bytes behind its compressed data, in a field the server
-  does not know, or as text. Tens of megabytes fit. `docs/design.md`, section 7, lists where.
+- A person who forges a file, without the app, can write other data, sound included, as text in a field the server
+  knows. Tens of megabytes fit. What they hide elsewhere in the file is not kept (`docs/design.md`, section 7).
+- A person who may share can send files made to be slow to read: the others then wait to share, a few seconds at a time
+  and for 30 s or so in ten minutes (`docs/design.md`, section 12). Several people add up. Reading and syncing go on.
 - A member of a group that can write to a folder above the configuration, the client secret or the
   authority file can put another file in its place: the server does not refuse such a folder.
 - Inside a container, the server cannot see who may write to a folder on the host: a read-only mount of

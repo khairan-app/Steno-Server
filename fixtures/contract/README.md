@@ -16,6 +16,8 @@ app repository.
 
 - Header names are in lower case. A request body of `application/x-www-form-urlencoded` is written as
   its fields. A JSON body is written as JSON, any other body as text, and `null` is no body.
+- The `.khairan` file of a share or an update is not in `body` but in `request.file`, in base64: the bytes to send as
+  they are, with the headers given. Each is a small made-up meeting, good or made wrong for the case.
 - `request.headers` are those that matter. `answer.headers` are those the app may read
   (`content-type`, `etag`, `location`, `retry-after`, `www-authenticate`, and where it matters
   `cache-control` and `content-length`); the others are not listed.
@@ -29,14 +31,8 @@ app repository.
 
 ## What is not here yet
 
-- **Upload** (`PUT /projects/{id}/file`, `PUT /projects/{id}/meetings/{share_id}`,
-  `PUT /meetings/{entry}/file`) is not built: it waits for the `.khairan` reader (#22). No upload
-  file, and none of its refusals: `conflict`, `outdated`, `archived`, `not_shared`, `invalid_file`,
-  `unsupported_format`, `protected_file`, `confidential`, `excluded_title`,
-  `transcript_forbidden`, `clock_ahead`.
-- **The template** (`GET /projects/{id}/file`), which the server writes from a shared project file,
-  and **the move** (`POST /meetings/{entry}/move`) are not built either.
-- `unavailable` (503): nothing under `/api/v1` answers it today.
+- **The project file** (`PUT /projects/{id}/file`), **the template** (`GET /projects/{id}/file`), which the
+  server writes from it, and **the move** (`POST /meetings/{entry}/move`) are not built.
 - Running the app's command line against this server waits for the app's side (#50).
 
 ## Writing them again

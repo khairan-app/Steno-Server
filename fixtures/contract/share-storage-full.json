@@ -1,0 +1,25 @@
+{
+  "about": "What this person shares has reached the limit the company set. `limit` is person, project or server.",
+  "answer": {
+    "body": {
+      "error": {
+        "code": "storage_full",
+        "limit": "person",
+        "message": "there is no room for this file"
+      }
+    },
+    "headers": {
+      "content-type": "application/json"
+    },
+    "status": 409
+  },
+  "request": {
+    "file": "UEsDBBQAAAAIAAAAIQCw4VYpnQAAAPEAAAANAAAAbWFuaWZlc3QuanNvbkVOTQsCIRC9+yuGObeLSkR569A/6FTEIjkb0q6KSixE/z3Ujd7hwfuYx7wZAI4+zjqjAkyZnMdNMV8Uk/UOFYiqn9aZUpmJsnWPVqIl+JjJDO1ccrnrhOykPPOD4lxxfmlFHcLwX0TZi160JJEzFIt5NBpOi57DRC3KUbt0jzaU8VFPiaq9fpBQwZUBACBf0VXaFtr/5AqBDODGPl9QSwMEFAAAAAgAAAAhAFP5H0KSAAAA5gAAADIAAABtZWV0aW5ncy8wMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDEuanNvbkXKwQrCMBAE0F+ROaewLSKaP/DuSZGyNCsGYwzJtiLiv4slxTkMvGHeKFfO0nsHC6pp5lr/aruwpoWBeg0Ci32cJKq4VZbJyxMGRTmruJ4VFh11m4bahroD7SyRJTrCQKKrjziGYDBwCD2ntLiM9zvn18IslwJ7Ohs4GXzxj1jJg/5RkvBNclXirH7wiaPOy+cLUEsBAhQDFAAAAAgAAAAhALDhVimdAAAA8QAAAA0AAAAAAAAAAAAAAKSBAAAAAG1hbmlmZXN0Lmpzb25QSwECFAMUAAAACAAAACEAU/kfQpIAAADmAAAAMgAAAAAAAAAAAAAApIHIAAAAbWVldGluZ3MvMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxLmpzb25QSwUGAAAAAAIAAgCbAAAAqgEAAAAA",
+    "headers": {
+      "authorization": "Bearer {access_token}",
+      "content-type": "application/x-khairan"
+    },
+    "method": "PUT",
+    "path": "/api/v1/projects/{project_id}/meetings/00000000-0000-4000-8000-000000000001"
+  }
+}

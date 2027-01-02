@@ -793,6 +793,7 @@ dependencies = [
  "aws-lc-rs",
  "getrandom 0.4.4",
  "hmac",
+ "khairan-server-store",
  "rusqlite",
  "rustix",
  "sha2",

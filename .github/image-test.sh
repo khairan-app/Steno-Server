@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Runs deploy/compose.yaml as an operator is told to, with a made-up certificate and secret, and asks
 # the server for what an operator asks. Publishes nothing. Needs the image tagged `khairan-server`
-# and sudo on Linux (the secret and the backup folder go to the image's user).
+# and sudo on Linux (the secret and the backup folder go to the image's user). On Linux, with TARGET set to
+# what the program was built for, it also measures what that takes in memory: this needs cargo and web/dist.
 set -euo pipefail
 
 work=$(mktemp -d)
@@ -101,3 +102,15 @@ exec_server check /backup/first
 compose stop --timeout 15 server
 [ "$(docker inspect --format '{{.State.ExitCode}}' "$id")" = 0 ]
 docker logs "$id" 2>&1 | tail -20
+
+# The program as the image holds it, with the allocator it is linked to: no other tells what it takes. CI
+# sets TARGET and has what this needs. The release's own job has neither, and runs on a commit CI passed.
+if ! linux || [ -z "${TARGET:-}" ]; then
+    echo "TARGET is not set, or this is not Linux: the memory of the program is not measured"
+else
+    files=$(docker create khairan-server)
+    docker cp "$files:/khairan-server" "$work/khairan-server"
+    docker rm "$files" >/dev/null
+    KHAIRAN_SERVER="$work/khairan-server" cargo test --locked --release --target "$TARGET" \
+        --package khairan-server --test upload_memory -- --ignored --nocapture
+fi

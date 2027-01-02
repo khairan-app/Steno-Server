@@ -13,4 +13,7 @@ disallowed-methods = [
     { path = "zip::read::read_zipfile_from_stream", reason = "khairan_file::read checks that the file holds nothing else" },
     { path = "zip::read::read_zipfile_from_stream_with_compressed_size", reason = "khairan_file::read checks that the file holds nothing else" },
     { path = "zip::read::read_zipfile_from_stream_with_options", reason = "khairan_file::read checks that the file holds nothing else" },
+    # Guarantees G1, G3 and G4: the store keeps what this makes, and checks nothing of it. The store itself does not
+    # know this path, which is "invalid" there.
+    { path = "khairan_server_store::CheckedMeeting::new", allow-invalid = true, reason = "khairan_file::check_meeting makes one, once the file passed every check" },
 ]

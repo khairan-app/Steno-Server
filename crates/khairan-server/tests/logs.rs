@@ -7,6 +7,8 @@
 #![cfg(test)]
 
 mod common;
+#[path = "common/files.rs"]
+mod files;
 #[path = "common/provider.rs"]
 #[allow(dead_code, reason = "each test binary uses a part of the fake provider")]
 mod provider;
@@ -19,13 +21,16 @@ use std::net::TcpStream;
 use std::path::Path;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::Router;
 use axum::routing::get;
 use common::Folder;
+use khairan_format::{KIND_MEETING, Manifest, SharedMeeting, SharedSpeaker, write};
 use khairan_server::config::Policy;
 use khairan_server::data::maintain;
 use khairan_server::http::{Info, Limits, Log, guard, panic_report, serve};
+use khairan_server_store::{SignIn, Time};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use world::*;
@@ -113,6 +118,33 @@ async fn logs_hold_no_content() {
     let project = made.json()["id"].as_str().unwrap().to_owned();
     for path in [format!("/web/api/people?project={project}&q={MARKER}"), format!("/web/api/projects/{project}/history")] {
         assert_eq!(world.get(&path, &[("Cookie", &cookie)]).await.status, 200, "{path}");
+    }
+
+    // A meeting that holds the marker everywhere, shared, and refused.
+    let meeting = || SharedMeeting { title: MARKER.to_owned(), tags: vec![MARKER.to_owned()], ..files::bare(1) };
+    let listed = Manifest { sender: Some(MARKER.to_owned()), ..files::manifest(KIND_MEETING, vec![files::id(1)]) };
+    // The app's door reads the computer's clock, not the one of this world.
+    let issuer = world.fake.issuer.clone();
+    let signed_in = world.data.run(move |store| {
+        let who = SignIn {
+            issuer: &issuer,
+            subject: MARKER,
+            name: MARKER,
+            email: None,
+            device_name: MARKER,
+            administrator_by_group: None,
+            project_creator: false,
+            groups: &[],
+        };
+        store.sign_in(Time::now(), &who, Duration::from_secs(3600))
+    });
+    let app = format!("Bearer {}", signed_in.await.unwrap().1.access_token);
+    let app = [("Authorization", app.as_str())];
+    for (speakers, status) in [(vec![], 200), (vec![SharedSpeaker { label: MARKER.to_owned(), display_name: MARKER.to_owned() }], 422)] {
+        let file = write(&listed, None, &[SharedMeeting { speakers, ..meeting() }]).unwrap();
+        let target = format!("/api/v1/projects/{project}/meetings/{}", files::id(1));
+        let answer = world.send_bytes("PUT", &target, &app, &file).await;
+        assert_eq!((answer.status, answer.body.contains(MARKER)), (status, false), "{}", answer.body);
     }
 
     // What the provider or the browser says back of a refused sign-in is theirs too.
