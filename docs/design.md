@@ -1648,7 +1648,7 @@ refused (`tests/company.rs`).
 | `token_refresh` | 10 rotations a minute for a device. A token that opens nothing is not counted |
 | `sync_interval` | 1 manifest a minute for a device |
 | `files` | 5,000 files asked for in 10 minutes for a device, `HEAD` included |
-| `uploads` | 30 files a minute and 2,000 a day for a person, of the files the server starts to receive: taken or refused in the end. One refused before that, by the rights, the size it announces or another limit of this table, is not counted |
+| `uploads` | 30 files a minute and 2,000 a day for a person. A file counts once the rights, the size it announces, `uploads_in_progress` and `uploads_reading_time` let it pass, before it waits for room in memory; what becomes of it then changes nothing |
 | `uploads_reading_time` | 30 s in 10 minutes for a person: how long their files took to check |
 | `uploads_in_progress` | 2 files at once for a person, from the first byte to the answer |
 | `sign_in_starts`, `token_guesses` | The two of section 5, for an address |
@@ -1749,7 +1749,7 @@ to its end:
 - **The others wait a few seconds**, for eight such files in 10 minutes, and not all day.
 
 **The day a company starts** (2,000 a day, 30 a minute): 300 meetings take a person 10 minutes, and a whole project,
-2,000 meetings, 67 minutes. A file refused once received counts too, or a
+2,000 meetings, 67 minutes. A file that is refused stays counted, or a
 script that is always refused would have no limit.
 
 **Who holds room and sends nothing.** A large file has its room once more than a megabyte of it came: to announce it is

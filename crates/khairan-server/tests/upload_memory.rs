@@ -119,7 +119,7 @@ fn start(folder: &Folder, people: usize) -> (Server, Vec<String>) {
 
 /// ```sh
 /// cargo build --release
-/// KHAIRAN_SERVER=target/release/khairan-server cargo test --release -p khairan-server --test upload_memory -- --ignored --nocapture
+/// KHAIRAN_SERVER=$PWD/target/release/khairan-server cargo test --release -p khairan-server --test upload_memory -- --ignored --nocapture
 /// ```
 #[test]
 #[ignore = "needs the program that is shipped: .github/image-test.sh runs it"]
