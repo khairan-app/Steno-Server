@@ -32,7 +32,7 @@ use crate::oauth::Clock;
 
 /// The largest file there is, whatever the configuration says.
 const LARGEST: usize = khairan_format::limits::MAX_FILE_BYTES;
-/// Files read at once. One made to be heavy takes some 310 MB for a second or more, and the processor
+/// Files read at once. One made to be heavy takes some 400 MB for a second or more, and the processor
 /// with it: the program of the image is measured at each change (docs/design.md, section 12).
 const READ_AT_ONCE: usize = 1;
 /// Up to here a file is ordinary, and has room of its own: those who send large ones, or announce them and

@@ -18,7 +18,7 @@
 //! section 7, says what can still hide.
 
 use std::collections::HashSet;
-use std::io::{Cursor, Read as _, Write as _};
+use std::io::{BufWriter, Cursor, Read as _, Write as _};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -216,18 +216,26 @@ fn on_time(bytes: &[u8], now: Time) -> Option<Vec<u8>> {
     let latest = now.plus(CLOCK_AHEAD);
     let late = |date: &str| Time::from_rfc3339(date).is_some_and(|date| date > latest);
     let mut zip = ZipArchive::new(Cursor::new(bytes)).ok()?;
-    let mut content = |name: &str| {
+    let content = |zip: &mut ZipArchive<Cursor<&[u8]>>, name: &str| {
         let mut content = Vec::new();
         zip.by_name(name).ok()?.take(MAX_UNZIPPED_BYTES).read_to_end(&mut content).ok()?;
         Some(content)
     };
-    let mut manifest: Manifest = serde_json::from_slice(&content(MANIFEST)?).ok()?;
+    let mut manifest: Manifest = serde_json::from_slice(&content(&mut zip, MANIFEST)?).ok()?;
     let [listed] = &manifest.meetings[..] else { return None };
     if !late(&manifest.exported_at) {
         return None;
     }
-    let name = format!("meetings/{listed}.json");
-    let mut meeting: SharedMeeting = serde_json::from_slice(&content(&name)?).ok()?;
+    // The reader takes a UUID in any of its forms, and looks for the entry by the usual one.
+    let digits = |id: &str| id.to_ascii_lowercase().trim_start_matches("urn:uuid:").replace(['-', '{', '}'], "");
+    let listed = digits(listed);
+    let name = (0..zip.len()).find_map(|index| {
+        let entry = zip.by_index_raw(index).ok()?;
+        let name = str::from_utf8(entry.name_raw()).ok()?;
+        let id = name.strip_prefix("meetings/")?.strip_suffix(".json")?;
+        (digits(id) == listed).then(|| name.to_owned())
+    })?;
+    let mut meeting: SharedMeeting = serde_json::from_slice(&content(&mut zip, &name)?).ok()?;
     manifest.exported_at = now.rfc3339();
     for check in meeting.actions.iter_mut().filter_map(|action| action.check.as_mut()).filter(|check| late(&check.checked_at)) {
         check.checked_at = now.rfc3339();
@@ -236,16 +244,17 @@ fn on_time(bytes: &[u8], now: Time) -> Option<Vec<u8>> {
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
     for index in 0..zip.len() {
         let entry = zip.by_index_raw(index).ok()?;
-        let (name, json) = match entry.name_raw() {
-            raw if raw == MANIFEST.as_bytes() => (MANIFEST, serde_json::to_vec(&manifest).ok()?),
-            raw if raw == name.as_bytes() => (&name[..], serde_json::to_vec(&meeting).ok()?),
-            _ => {
-                again.raw_copy_file(entry).ok()?;
-                continue;
-            }
-        };
-        again.start_file(name, options).ok()?;
-        again.write_all(&json).ok()?;
+        let (is_manifest, is_meeting) = (entry.name_raw() == MANIFEST.as_bytes(), entry.name_raw() == name.as_bytes());
+        if !is_manifest && !is_meeting {
+            again.raw_copy_file(entry).ok()?;
+            continue;
+        }
+        drop(entry);
+        again.start_file(if is_manifest { MANIFEST } else { &name }, options).ok()?;
+        // Straight into the archive: a meeting may be 128 MB, and is in memory once already.
+        let mut to = BufWriter::new(&mut again);
+        if is_manifest { serde_json::to_writer(&mut to, &manifest) } else { serde_json::to_writer(&mut to, &meeting) }.ok()?;
+        to.flush().ok()?;
     }
     Some(again.finish().ok()?.into_inner())
 }

@@ -285,7 +285,10 @@ fn draws(seed: usize) -> impl FnMut(usize) -> usize {
 
 /// A file made to cost the server a lot, by the name of its shape, and what it decompresses to: nearly all
 /// that a file may, 128 MB, in one meeting. It is made without ever being whole in memory.
+///
+/// `ahead many`: the same, by a computer whose clock is far ahead.
 pub(crate) fn heavy_file(shape: &str, n: usize) -> (Vec<u8>, usize) {
+    let (shape, ahead) = shape.strip_prefix("ahead ").map_or((shape, false), |shape| (shape, true));
     let words = |n: usize, most: usize| {
         let (mut draw, mut text) = (draws(n), String::with_capacity(most + 16));
         while text.len() < most {
@@ -315,7 +318,10 @@ pub(crate) fn heavy_file(shape: &str, n: usize) -> (Vec<u8>, usize) {
             (6_400, Box::new(|n| letters(n, of.as_bytes())))
         }
     };
-    let listed = ticked(manifest(KIND_MEETING, vec![id(n)]));
+    let mut listed = ticked(manifest(KIND_MEETING, vec![id(n)]));
+    if ahead {
+        listed.exported_at = "2099-01-02T10:00:00Z".into();
+    }
     let mut zip = ZipWriter::new(Cursor::new(vec![]));
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
     zip.start_file("manifest.json", options).unwrap();

@@ -593,6 +593,14 @@ async fn upload_rejects_a_clock_days_or_years_ahead() {
         checked.actions[0].check.as_mut().unwrap().checked_at = date.clone();
         refused("an action too", &written(&date, checked), "clock_ahead", "clock_ahead").await;
 
+        // By hand: the app's reader takes the id of a meeting in any form.
+        let name = format!("meetings/{}.json", files::id(1));
+        for id in [files::id(1).to_uppercase(), files::id(1).replace('-', ""), format!("urn:uuid:{}", files::id(1))] {
+            let listed = Manifest { exported_at: date.clone(), ..files::ticked(manifest(KIND_MEETING, vec![id.clone()])) };
+            let (listed, held) = (serde_json::to_vec(&listed).unwrap(), serde_json::to_vec(&full(1)).unwrap());
+            refused(&id, &zip_of(&[("manifest.json", &listed), (&name, &held)]), "clock_ahead", "clock_ahead").await;
+        }
+
         // What is not a file it could take, were it dated right, is refused for that.
         refused("another meeting", &written(&date, full(2)), "invalid_file", "another_meeting").await;
         refused("an excluded title", &written(&date, titled(1, EXCLUDED)), "excluded_title", "excluded_title").await;
@@ -603,7 +611,6 @@ async fn upload_rejects_a_clock_days_or_years_ahead() {
         refused("one more entry", &more, "invalid_file", "unexpected_content").await;
         let broken = SharedMeeting { started_at: "yesterday".to_owned(), ..full(1) };
         refused("another date", &written(&date, broken), "invalid_file", "invalid").await;
-        let name = format!("meetings/{}.json", files::id(1));
         let cut = zip_of(&[("manifest.json", &serde_json::to_vec(&listed).unwrap()), (&name, b"{")]);
         refused("half a meeting", &cut, "invalid_file", "invalid").await;
     }

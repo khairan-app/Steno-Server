@@ -17,9 +17,12 @@ use khairan_server_store::{Right, Role, SignIn, Store, Time};
 
 /// The program to measure.
 const SERVER: &str = "KHAIRAN_SERVER";
-/// What its process may take at most, in MiB: one reading, and the files that wait for theirs. The server of
-/// docs/operating.md has twice that.
+/// What its process may take at most, in MiB. It took 405: more than a hundred above is a change to look at,
+/// before the 1 GB of docs/operating.md is too little.
 const MOST: usize = 512;
+
+/// The one refusal it asks for: such a file is read twice.
+const AHEAD: &str = r#""clock_ahead""#;
 
 struct Server {
     child: Child,
@@ -50,7 +53,7 @@ impl Server {
         stream.write_all(file).unwrap();
         let mut answer = String::new();
         stream.read_to_string(&mut answer).unwrap();
-        assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
+        assert!(answer.starts_with("HTTP/1.1 200 ") || answer.contains(AHEAD), "{answer}");
         start.elapsed()
     }
 
@@ -138,8 +141,10 @@ fn files_made_to_be_heavy_take_so_much_memory_and_no_more() {
     for (what, shape, together, times) in [
         ("two long files at once", "long", 2, 15),
         ("one of 200,000 sentences", "many", 1, 1),
+        ("one of 200,000 sentences, by a clock that is ahead", "ahead many", 1, 1),
         ("one with accents only", "accents", 1, 1),
-        ("one of ordinary words, 30 MB", "words", 1, 1),
+        ("one of words that compress badly, 30 MB", "words", 1, 1),
+        ("one of three letters, by a clock that is ahead", "ahead letters abc", 1, 1),
         ("three files of 30 MB at once", "letters abc", 3, 1),
     ] {
         for _ in 0..times {
