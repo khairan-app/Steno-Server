@@ -80,6 +80,7 @@ describe('the history of a project', () => {
     const said = (action: string) => sentence({ ...event, action }).replaceAll('\u00a0', ' ');
     expect(said('project_archived')).toBe('Léa Martin a archivé le projet.');
     expect(said('project_reopened')).toBe('Léa Martin a rouvert le projet.');
+    expect(said('template_taken')).toBe('Léa Martin a envoyé le modèle du projet, avec son contexte.');
     expect(said('meeting_removed')).toBe('Léa Martin a retiré une réunion partagée par Bruno Petit.');
   });
 });

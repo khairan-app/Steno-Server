@@ -291,11 +291,13 @@ fn draws(seed: usize) -> impl FnMut(usize) -> usize {
 }
 
 /// A file made to cost the server a lot, by the name of its shape, and what it decompresses to: nearly all
-/// that a file may, 128 MB, in one meeting. It is made without ever being whole in memory.
+/// that a file may, 128 MB. It is made without ever being whole in memory.
 ///
-/// `ahead many`: the same, by a computer whose clock is far ahead.
+/// `ahead many`: the same, by a computer whose clock is far ahead. `project many`: the same meeting, in the file of
+/// a project.
 pub(crate) fn heavy_file(shape: &str, n: usize) -> (Vec<u8>, usize) {
     let (shape, ahead) = shape.strip_prefix("ahead ").map_or((shape, false), |shape| (shape, true));
+    let (shape, kind) = shape.strip_prefix("project ").map_or((shape, KIND_MEETING), |shape| (shape, KIND_PROJECT));
     let words = |n: usize, most: usize| {
         let (mut draw, mut text) = (draws(n), String::with_capacity(most + 16));
         while text.len() < most {
@@ -304,28 +306,52 @@ pub(crate) fn heavy_file(shape: &str, n: usize) -> (Vec<u8>, usize) {
         text.truncate(most);
         text
     };
-    let letters = |n: usize, of: &[u8]| {
-        let mut draw = draws(n);
-        (0..20_000).map(|_| char::from(of[draw(of.len())])).collect::<String>()
+    // Words of three to eight letters, some said far more often than others, and three times in four the same after
+    // the same: it compresses as a transcript does, seven times.
+    let speech = |n: usize| {
+        let (mut draw, mut text, mut word) = (draws(n), String::new(), 0);
+        while text.len() < 120 {
+            word = if word == 0 || draw(4) == 0 {
+                let most = draw(1_000) + 1;
+                draw(most) + 1
+            } else {
+                word * 7 % 1_000 + 1
+            };
+            text.push_str(&format!("{:08x} ", word * 2_654_435_761 % (1 << 32))[word % 6..]);
+        }
+        text
     };
-    let (count, text): (usize, Box<dyn Fn(usize) -> String + '_>) = match shape {
-        // Not heavy: half an hour of a meeting, and then one of eight hours.
-        "small" => (300, Box::new(|n| words(n, 120))),
-        "day" => (5_000, Box::new(|n| words(n, 120))),
+    let letters = |n: usize, count: usize, of: &[u8]| {
+        let mut draw = draws(n);
+        (0..count).map(|_| char::from(of[draw(of.len())])).collect::<String>()
+    };
+    /// How many meetings, how many sentences in each, and the text of each sentence.
+    type Shape<'a> = (usize, usize, Box<dyn Fn(usize) -> String + 'a>);
+    let (meetings, count, text): Shape<'_> = match shape {
+        // Not heavy: half an hour of a meeting, then one of eight hours, and then a year of a project, an hour each:
+        // 130 kB, and 18 compressed.
+        "small" => (1, 300, Box::new(|n| words(n, 120))),
+        "day" => (1, 5_000, Box::new(|n| words(n, 120))),
+        "year" => (950, 650, Box::new(speech)),
         // One letter all along: the file weighs a hundred kilobytes.
-        "long" => (6_500, Box::new(|_| "a".repeat(20_000))),
-        "many" => (200_000, Box::new(|_| "a".repeat(570))),
-        "accents" => (3_200, Box::new(|_| "é".repeat(19_900))),
+        "long" => (1, 6_500, Box::new(|_| "a".repeat(20_000))),
+        "many" => (1, 200_000, Box::new(|_| "a".repeat(570))),
+        "accents" => (1, 3_200, Box::new(|_| "é".repeat(19_900))),
         // As large as a file gets, compressed.
-        "words" => (4_500, Box::new(|n| words(n, 14_000))),
+        "words" => (1, 4_500, Box::new(|n| words(n, 14_000))),
+        // As many of both as there may be, nearly as large.
+        "many letters" => (1, 200_000, Box::new(|n| letters(n, 570, b"abc"))),
+        // As many meetings as a project may have.
+        "meetings" => (2_000, 3, Box::new(|n| letters(n, 20_000, b"abc"))),
+        "sentences" => (2_000, 100, Box::new(|n| letters(n, 570, b"abc"))),
         // `letters abc`: those letters at random. With few of them every place looks like many others, which is
         // what compressing costs the most.
         other => {
             let of = other.strip_prefix("letters ").unwrap_or_else(|| panic!("{other}"));
-            (6_400, Box::new(|n| letters(n, of.as_bytes())))
+            (1, 6_400, Box::new(|n| letters(n, 20_000, of.as_bytes())))
         }
     };
-    let mut listed = ticked(manifest(KIND_MEETING, vec![id(n)]));
+    let mut listed = ticked(manifest(kind, (n..n + meetings).map(id).collect()));
     if ahead {
         listed.exported_at = "2099-01-02T10:00:00Z".into();
     }
@@ -333,15 +359,22 @@ pub(crate) fn heavy_file(shape: &str, n: usize) -> (Vec<u8>, usize) {
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
     zip.start_file("manifest.json", options).unwrap();
     zip.write_all(&serde_json::to_vec(&listed).unwrap()).unwrap();
-    zip.start_file(format!("meetings/{}.json", id(n)), options).unwrap();
-    let empty = serde_json::to_string(&bare(n)).unwrap();
-    zip.write_all(format!("{},\"segments\":[", empty.strip_suffix('}').unwrap()).as_bytes()).unwrap();
-    let mut unzipped = 0;
-    for n in 0..count {
-        let said = json!({ "ts": "2026-01-02T09:00:05Z", "speaker": "S", "text": text(n) }).to_string();
-        unzipped += said.len() + 1;
-        zip.write_all(format!("{}{said}", if n == 0 { "" } else { "," }).as_bytes()).unwrap();
+    if kind == KIND_PROJECT {
+        zip.start_file("project.json", options).unwrap();
+        zip.write_all(&serde_json::to_vec(&project()).unwrap()).unwrap();
     }
-    zip.write_all(b"]}").unwrap();
+    let mut unzipped = 0;
+    for meeting in 0..meetings {
+        zip.start_file(format!("meetings/{}.json", id(n + meeting)), options).unwrap();
+        let empty = serde_json::to_string(&bare(n + meeting)).unwrap();
+        zip.write_all(format!("{},\"segments\":[", empty.strip_suffix('}').unwrap()).as_bytes()).unwrap();
+        for sentence in 0..count {
+            let text = text(meeting * count + sentence);
+            let said = json!({ "ts": "2026-01-02T09:00:05Z", "speaker": "S", "text": text }).to_string();
+            unzipped += said.len() + 1;
+            zip.write_all(format!("{}{said}", if sentence == 0 { "" } else { "," }).as_bytes()).unwrap();
+        }
+        zip.write_all(b"]}").unwrap();
+    }
     (zip.finish().unwrap().into_inner(), unzipped)
 }

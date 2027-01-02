@@ -725,7 +725,10 @@ fn what_an_upload_costs_to_check() {
     let (sent, company) = (bytes.len(), rules(true, None));
     let asked = Asked { share_id: Id::parse(&id(1)).unwrap(), now: Time::now(), most_bytes: MAX_FILE_BYTES };
     let start = Instant::now();
-    let checked = khairan_file::check_meeting(bytes, &company, &asked).map(|_| ());
+    let checked = match shape.contains("project ") {
+        true => khairan_file::check_project(bytes, &company, asked.now, asked.most_bytes).map(|_| ()),
+        false => khairan_file::check_meeting(bytes, &company, &asked).map(|_| ()),
+    };
     assert_eq!(checked, if shape.starts_with("ahead ") { Err(Refused::ClockAhead) } else { Ok(()) });
     println!("{shape}: {sent} bytes, {unzipped} once decompressed; checked and written again in {:?}", start.elapsed());
 }

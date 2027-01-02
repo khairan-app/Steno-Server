@@ -221,6 +221,7 @@ pub fn check_project(bytes: Vec<u8>, rules: &UploadRules, now: Time, most_bytes:
     let (bytes, mut ahead) = match valid(&bytes) {
         Err(Refused::Invalid) => {
             let on_time = on_time(&bytes, now).ok_or(Refused::Invalid)?;
+            drop(bytes);
             valid(&on_time)?;
             (on_time, true)
         }

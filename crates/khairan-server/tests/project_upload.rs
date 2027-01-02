@@ -305,21 +305,21 @@ async fn a_project_by_a_clock_that_is_ahead_is_refused_whole() {
         // By hand: a date too far ahead is one the app's writer refuses.
         let meetings = [full(2), checked];
         files.extend([
-            ("two meetings", forged(&date, &meetings), 422, "clock_ahead", "clock_ahead"),
-            ("no meeting", forged(&date, &[]), 422, "clock_ahead", "clock_ahead"),
+            ("two meetings", hand_made(&date, &project(), &meetings), 422, "clock_ahead", "clock_ahead"),
+            ("no meeting", hand_made(&date, &project(), &[]), 422, "clock_ahead", "clock_ahead"),
             ("an excluded title as well", excluded, 422, "excluded_title", "excluded_title"),
         ]);
     }
     refused_whole(&world, files).await;
 }
 
-/// A project file whose dates are not looked at.
-fn forged(exported_at: &str, meetings: &[SharedMeeting]) -> Vec<u8> {
+/// A project file that the app's writer does not look at, and might refuse.
+fn hand_made(exported_at: &str, project: &SharedProject, meetings: &[SharedMeeting]) -> Vec<u8> {
     let listed = manifest(KIND_PROJECT, meetings.iter().map(|one| one.share_id.clone()).collect());
     let listed = Manifest { exported_at: exported_at.to_owned(), ..files::ticked(listed) };
     let mut entries = vec![
         ("manifest.json".to_owned(), serde_json::to_vec(&listed).unwrap()),
-        ("project.json".to_owned(), serde_json::to_vec(&project()).unwrap()),
+        ("project.json".to_owned(), serde_json::to_vec(project).unwrap()),
     ];
     entries.extend(meetings.iter().map(|one| (format!("meetings/{}.json", one.share_id), serde_json::to_vec(one).unwrap())));
     zip_of(&entries.iter().map(|(name, content)| (name.as_str(), content.as_slice())).collect::<Vec<_>>())
@@ -524,6 +524,26 @@ async fn the_template_is_read_back_as_a_project_file_without_a_meeting() {
     // Sent back as it is, it is a project without a meeting.
     statuses(&world.share_all(&world.ada, &given.body).await, "taken");
     assert_eq!(world.template(&world.cleo).await.body, given.body);
+}
+
+/// What a template takes on the disk at most, which no limit counts: docs/design.md, section 4, says 250 kB.
+#[tokio::test]
+async fn the_longest_template_takes_so_much_and_no_more() {
+    let world = World::new().await;
+    // Characters of four bytes that compress badly, as many as a context may have.
+    let mut state = 7_u32;
+    let mut character = || {
+        state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        char::from_u32(0x20000 + (state >> 15) % 0xA000).unwrap()
+    };
+    let context: String = (0..60_000).map(|_| character()).collect();
+    statuses(&world.share_all(&world.ada, &project_file(&hour(10), &with_context(&context), &[])).await, "taken");
+    let held = world.template(&world.cleo).await.body.len();
+    assert!((100_000..250_000).contains(&held), "{held}");
+    let longer = with_context(&(context + "x"));
+    let refused = world.share_all(&world.ada, &hand_made(&hour(10), &longer, &[])).await;
+    refused.refused(422, "invalid_file");
+    assert_eq!(world.template(&world.cleo).await.body.len(), held);
 }
 
 /// As many meetings as a project may hold, which is as many as a file may.
