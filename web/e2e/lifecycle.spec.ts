@@ -161,7 +161,7 @@ test('an administrator erases the name of somebody who left, and withdraws what 
   await offer.focus();
   await page.keyboard.press('Enter');
   await expect(dialog.getByRole('button', { name: 'Annuler' })).toBeFocused();
-  for (const said of ['« ancien membre »', 'sans propriétaire', 'par cette personne ou par quelqu’un d’autre', 'dans son modèle', 'qui l’a envoyé', 'sauvegardes', 'revenir en arrière']) await expect(dialog).toContainText(said);
+  for (const said of ['« ancien membre »', 'sans propriétaire', 'par cette personne ou par quelqu’un d’autre', 'dans son modèle', 'un nom d’expéditeur', 'sauvegardes', 'revenir en arrière']) await expect(dialog).toContainText(said);
   const confirm = dialog.getByRole('button', { name: 'Effacer définitivement' });
   await expect(confirm).toBeDisabled();
   await dialog.getByLabel('Pour confirmer, saisissez le nom de la personne').fill('Emma');

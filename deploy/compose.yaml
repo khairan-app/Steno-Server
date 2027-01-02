@@ -20,6 +20,8 @@ services:
   server:
     image: khairan-server
     restart: unless-stopped
+    # A stop waits for the project being written (docs/operating.md, Stop it). Docker alone gives 10 s.
+    stop_grace_period: 60s
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]

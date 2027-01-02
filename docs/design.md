@@ -335,9 +335,15 @@ has no button for it: it is for who already has the host.
 
 No lock is held while the files are copied. A meeting withdrawn or a project deleted while the command
 runs is not in the result, `export.json` included, and one updated meanwhile is copied as it is now:
-the live database is asked about each one again as the list is written. One that is moved meanwhile is in the
-project where it was when the command started. A file that is missing or does
+the live database is asked about each one again as the list is written. A file that is missing or does
 not match its hash, or a full disk, fails the command, which removes the folder.
+
+**An export that succeeds holds every meeting that was on the server from the start of the command to its end**,
+wherever it was moved meanwhile: to a project that was there, to one created since, or several times. It is in the
+project where it was when the command started. When that project was deleted since, the project is still in the
+result, with its name and members of then, no template, and only the meetings that had left it. A deleted project
+that no meeting had left is not in it. What is shared or created while the command runs is not in it
+(`a_meeting_moved_meanwhile_is_in_it`, `a_meeting_moved_then_withdrawn_is_not_in_it`).
 
 It is not a backup: `restore` does not take it.
 
@@ -360,6 +366,10 @@ Under **1 GiB** free, the server takes no new file: sharing is refused, reading,
 audit log go on. It is a constant, not a key: a file is at most 32 MB and an event under 1 kB, so 1 GiB
 leaves a large company reading for weeks while the operator makes room. **If an audit event cannot be
 written, nothing is read** (G7), and a failed write leaves no temporary file and no half entry.
+
+The free space is looked at before a share writes its files, and what others are writing is not counted. Two projects
+that arrive together can both pass and leave a little less than 1 GiB: by what the server holds in memory of the files
+it receives at most, 128 MB (section 12).
 
 **Storage limits** (**decided on 2026-12-27**, #108): the operator may set how much a project, a person and
 the whole server hold, with `max_project_mb`, `max_person_mb` and `max_server_mb` under `[policy]`, in
@@ -859,7 +869,8 @@ Project roles (a person's role is the highest of their own grant and their group
   computers. What stays is the id of the person and those of their devices, for the log and for the answer to
   a closed account. It cannot be undone, and the account cannot be reopened. The shared files do not change:
   a name written inside a meeting stays until the meeting is corrected or removed, and one in the template of a
-  project until an owner sends another or the project is deleted, whoever wrote it. Each file also keeps its `sender`, and a project its name.
+  project until an owner sends another or the project is deleted, whoever wrote it. Each file also keeps its `sender`,
+  a name written in the app, which may not be that of the person who shared it, and a project its name.
   Backups and exports made before still hold the name. One event, `person_erased`, by id.
   - **A closed account stays closed.** Issuer and subject are replaced by their HMAC-SHA-256 with
     `token.key`, under a label of its own, which backups hold with the database. Every sign-in computes it and
@@ -1021,8 +1032,11 @@ once in the log, without the address: behind an undeclared proxy, everyone is co
 - **The move** (`POST /api/v1/meetings/{entry}/move`, built, #43) keeps the entry, its file and who shared it. It
   applies the checks of the target project: role, archived or not, 2,000 meetings, title. The company may have excluded a
   word of the title since the meeting was shared: the server reads it again in the stored file, which is no read by
-  anybody and has no event. A meeting that is in the target already answers `204`, and nothing is checked. Leaving an
-  archived project is allowed, entering one is not.
+  anybody and has no event. Leaving an archived project is allowed, entering one is not. A meeting that is in the target
+  already answers `204`: nothing is checked, nothing changes and **no event is written**.
+- **No limit of its own on the move.** No bytes are sent and little is read, but each move writes two events. Somebody
+  who contributes to two projects can move a meeting of theirs back and forth in a loop, and make the log grow as fast
+  as the server answers. The log says who it is each time. A project that is full, in meetings or in size, takes none.
 - **Provisional: a move to a project that has no room** under the company's limit answers `409 storage_full` with
   `"limit": "project"`. The contract does not list that code for this route yet, and the maintainer has not confirmed
   it. One call in the store decides it (`Proof::project_has_room`, in `moving.rs`), with its test
@@ -1092,11 +1106,14 @@ whole or refused whole.
   wrong. Nothing of a refused file stays: no meeting, no template, no file on the disk, no event.
 - **The store asks twice** (section 4): a first transaction refuses what can be before the disk is touched, the files are
   written, and a second transaction asks everything again. What changed in between counts.
-- A project without a meeting is valid. It brings its template, and from a contributor it changes nothing.
 - An event for each meeting, as if they had been shared one by one, and one for the template.
+- A project without a meeting is valid, and brings its template. From a contributor, whose template is left aside, it
+  changes nothing and **no event is written**: the answer is `200`, with `"template": "kept"` and no meeting.
 
 `shared_by` is the person of the token: the file's `sender` is free text and decides nothing. `If-Match: *` asks for a
-replacement only, and any other value is refused (`400`) rather than taken for a plain share.
+replacement only, and any other value is refused (`400`) rather than taken for a plain share. That is for a meeting. **On
+a project, `If-Match` is not read**: the contract gives a project file no such check. A meeting that an owner had removed
+comes back with it, answered `created`, and the app says so.
 
 | What is refused | Answer | `rule` in the log and the metrics |
 |---|---|---|
@@ -1737,7 +1754,7 @@ nobody.
 | `GET /api/v1/me`, `/api/v1/projects`, `/api/v1/team-settings` | none | a token |
 | `POST /api/v1/projects`, `POST /web/api/projects` | `projects_created` | who may create one |
 | `PUT`, `DELETE /api/v1/subscriptions/{id}` | none | a manifest of 500 projects and 50,000 meetings at most |
-| `DELETE /api/v1/meetings/{entry}`, `POST /api/v1/meetings/{entry}/move` | none | a move reads the start of one stored file |
+| `DELETE /api/v1/meetings/{entry}`, `POST /api/v1/meetings/{entry}/move` | none | a move reads the start of one stored file and writes two events (section 7) |
 | `GET /api/v1/meetings/{entry}/file`, `GET /api/v1/projects/{id}/file` | `files` | 32 MB a file, sent in pieces of 64 KiB |
 | `GET /api/v1/sync` | `sync_interval` | 16 MB |
 | `GET /web/api/…`: `me`, `sessions`, `projects`, a project, its history (50 events a page), `admin/…` | none | a session; `admin/…` for administrators |
@@ -1789,7 +1806,7 @@ Compressing the file that is kept is what the files of random letters cost. A pr
 for the app's reader to say that it is valid as a whole; by a clock that is ahead, it is written once more too.
 
 **Memory, measured on the program that is shipped**: `.github/image-test.sh` takes it out of the image at each change,
-on the Linux machines of the CI, and `upload_memory` sends it 76 files made to be heavy, by 40 people. Above 512 MiB, the
+on the Linux machines of the CI, and `upload_memory` sends it 80 files made to be heavy, by 40 people. Above 512 MiB, the
 change is refused. A release is not measured again: its commit is one that the CI passed.
 
 | On Linux, in MiB | arm64 | amd64 |
@@ -1803,8 +1820,9 @@ change is refused. A release is not measured again: its commit is one that the C
 | At most, three such projects at once: one is read, two wait with 27 MB each | **485** | **486** |
 
 The 200,000 sentences are what takes the most. Dated by a clock that is ahead, a file is read twice, and takes no more.
-A project takes no more than its largest meeting alone: that one is looked at last, once the file received is let go.
-Kept until the end, that file made it 512 on amd64.
+A project takes no more than its largest meeting alone: each meeting is set apart, still compressed, and the file received
+is let go before the first is read. What a file says of the size of its meetings is not believed: one that says it
+falsely takes no more. Kept until the end, the file received made it 512 on amd64.
 
 The binary is linked with musl, whose allocator gives back what a reading frees. **That of macOS keeps it**: the same
 program built there grew to 3.7 GB over thirty files, and came down later by itself. A server built on a Mac is for

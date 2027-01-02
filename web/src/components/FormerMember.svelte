@@ -76,7 +76,7 @@
     <p>{t('Ses rôles, ses groupes et ses abonnements prennent fin : un projet dont cette personne était seule propriétaire reste sans propriétaire. Son compte ne pourra plus être rouvert.')}</p>
     <p>
       {t('Les réunions partagées restent dans leurs projets.')}
-      {t('Son nom reste là où il a été écrit, par cette personne ou par quelqu’un d’autre : dans une réunion, dans le nom d’un projet ou dans son modèle (ses réglages et son contexte). Le fichier d’une réunion ou d’un modèle dit aussi qui l’a envoyé.')}
+      {t('Son nom reste là où il a été écrit, par cette personne ou par quelqu’un d’autre : dans une réunion, dans le nom d’un projet ou dans son modèle (ses réglages et son contexte). Le fichier d’une réunion ou d’un modèle garde aussi un nom d’expéditeur, tel qu’il est écrit dans l’application.')}
       {t('Une réunion se corrige ou se retire. Un modèle reste sur le serveur jusqu’à ce qu’un propriétaire en envoie un autre, ou que le projet soit supprimé.')}
       {t('Les sauvegardes et les exports faits avant gardent aussi son nom.')}
     </p>

@@ -281,7 +281,19 @@ sudo -u khairan khairan-server serve --config /etc/khairan-server/config.toml
 ```
 
 Run the last line under your service manager, as that user. It logs to standard error and stops
-cleanly on `SIGTERM`.
+cleanly on `SIGTERM`: see [Stop it](#stop-it) for how long that may take.
+
+### Stop it
+
+On `SIGTERM` the server takes no new connection, gives the requests in progress 10 s, and then **waits for what it is
+writing**. A project of 2,000 meetings takes up to 20 s to write on the laptop of [What to plan](#what-to-plan), so a
+stop may take 30 s there, and more on a slower disk. Give it **60 s** before it is killed.
+
+- `deploy/compose.yaml` says so (`stop_grace_period`). Docker alone gives 10 s: `docker stop -t 60 <container>`.
+- systemd gives 90 s unless told otherwise, and `khairan-server.service` leaves it so.
+
+Killed in the middle, it loses nothing that it had answered for, and keeps nothing of the project it was writing: the
+next start removes the files left. Who was sharing it sends it again.
 
 ## 3. Configure, and TLS
 
@@ -431,7 +443,8 @@ A backup cut by a crash or a kill leaves a folder without the file `complete`. I
 `restore`, but **it still holds shared meetings: delete it** (`sudo rm -rf backup/<date>`). Delete old
 backups too: a meeting withdrawn since is still in them.
 
-`check` without a folder looks for damage in the live data. `audit verify` checks the audit log's
+`check` without a folder looks for damage in the live data. Beside a running server, it waits up to 30 s before it says
+that a file written in the last hour is nobody's: a share may be about to end. `audit verify` checks the audit log's
 chain, and `audit export` prints it as JSON lines, for your own log system.
 
 An administrator also reads, verifies and downloads the log in the pages. A downloaded file is whole
@@ -449,7 +462,8 @@ docker compose exec server /khairan-server export-all /backup/export-$(date +%F)
 It writes every shared meeting as the `.khairan` file the server keeps, one folder per project, with the project's
 template (`project.khairan`) when it has one, and `export.json` (projects, members and roles, who shared what; [`design.md`](design.md), section 4). The
 [README](../README.md#leaving) says how the app opens them. It takes the room of the shared files
-again, and of a copy of the database while it runs.
+again, and of a copy of the database while it runs. A meeting moved while it runs is in the project it was in at the start,
+even if that project was deleted since.
 
 **It is not a backup**: `restore` does not take it, and it holds no role, account or log that a server
 could be filled from. **Protect it as a backup**, for it holds everything that was shared, with names
