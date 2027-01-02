@@ -294,7 +294,7 @@ fn draws(seed: usize) -> impl FnMut(usize) -> usize {
 /// that a file may, 128 MB. It is made without ever being whole in memory.
 ///
 /// `ahead many`: the same, by a computer whose clock is far ahead. `project many`: the same meeting, in the file of
-/// a project.
+/// a project, which has a short one after it.
 pub(crate) fn heavy_file(shape: &str, n: usize) -> (Vec<u8>, usize) {
     let (shape, ahead) = shape.strip_prefix("ahead ").map_or((shape, false), |shape| (shape, true));
     let (shape, kind) = shape.strip_prefix("project ").map_or((shape, KIND_MEETING), |shape| (shape, KIND_PROJECT));
@@ -351,7 +351,8 @@ pub(crate) fn heavy_file(shape: &str, n: usize) -> (Vec<u8>, usize) {
             (1, 6_400, Box::new(|n| letters(n, 20_000, of.as_bytes())))
         }
     };
-    let mut listed = ticked(manifest(kind, (n..n + meetings).map(id).collect()));
+    let short = usize::from(kind == KIND_PROJECT && meetings == 1);
+    let mut listed = ticked(manifest(kind, (n..n + meetings + short).map(id).collect()));
     if ahead {
         listed.exported_at = "2099-01-02T10:00:00Z".into();
     }
@@ -375,6 +376,10 @@ pub(crate) fn heavy_file(shape: &str, n: usize) -> (Vec<u8>, usize) {
             zip.write_all(format!("{}{said}", if sentence == 0 { "" } else { "," }).as_bytes()).unwrap();
         }
         zip.write_all(b"]}").unwrap();
+    }
+    if short == 1 {
+        zip.start_file(format!("meetings/{}.json", id(n + 1)), options).unwrap();
+        zip.write_all(&serde_json::to_vec(&bare(n + 1)).unwrap()).unwrap();
     }
     (zip.finish().unwrap().into_inner(), unzipped)
 }

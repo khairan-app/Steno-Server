@@ -17,7 +17,7 @@ use khairan_server_store::{Right, Role, SignIn, Store, Time};
 
 /// The program to measure.
 const SERVER: &str = "KHAIRAN_SERVER";
-/// What its process may take at most, in MiB. It took some 405: more than a hundred above is a change to look at,
+/// What its process may take at most, in MiB. It takes some 485 (docs/design.md, section 12): more is a change to look at,
 /// before the 1 GB of docs/operating.md is too little.
 const MOST: usize = 512;
 
@@ -152,8 +152,8 @@ fn files_made_to_be_heavy_take_so_much_memory_and_no_more() {
         ("one of words that compress badly, 30 MB", "words", 1, 1),
         ("one of three letters, by a clock that is ahead", "ahead letters abc", 1, 1),
         ("three files of 30 MB at once", "letters abc", 3, 1),
-        ("a project of one meeting of 200,000 sentences", "project many", 1, 1),
-        ("a project of one meeting of 200,000 sentences of letters at random, 27 MB", "project many letters", 1, 1),
+        ("a project of one meeting of 200,000 sentences and a short one", "project many", 1, 1),
+        ("the same of letters at random, 27 MB", "project many letters", 1, 1),
         ("the same, by a clock that is ahead", "ahead project many letters", 1, 1),
         ("a project of a year of meetings, 17 MB", "project year", 1, 1),
         ("three projects of 27 MB at once", "project many letters", 3, 1),

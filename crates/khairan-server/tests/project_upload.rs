@@ -98,6 +98,19 @@ fn listing(listed: &Manifest, meetings: &[SharedMeeting]) -> Vec<u8> {
     write(listed, Some(&project()), meetings).unwrap()
 }
 
+/// The largest is looked at last, and that does not show.
+#[tokio::test]
+async fn a_project_is_answered_in_the_order_of_its_file() {
+    let world = World::new().await;
+    let long = |n| SharedMeeting { title: "An invented review.".repeat(10), ..full(n) };
+    let answer = world.share_all(&world.ada, &project_file(&hour(10), &project(), &[full(5), long(3), full(4), bare(1)])).await;
+    assert_eq!(statuses(&answer, "taken"), ["created"; 4]);
+    let of = |name: &str| answer.json()["meetings"].as_array().unwrap().iter().map(|one| one[name].clone()).collect::<Vec<_>>();
+    assert_eq!(of("share_id"), [5, 3, 4, 1].map(files::id));
+    let alone = [full(5), long(3), full(4)].map(|meeting| digest(&written(&hour(10), meeting)));
+    assert_eq!(of("etag")[..3], alone);
+}
+
 #[tokio::test]
 async fn a_project_is_shared_whole_and_answered_meeting_by_meeting() {
     let world = World::new().await;

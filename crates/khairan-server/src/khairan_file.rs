@@ -18,7 +18,8 @@
 //! section 7, says what can still hide.
 //!
 //! A project goes through [`check_project`], which makes of each of its meetings the file that would have been
-//! sent for it alone, and gives it to [`check_meeting`]: there is one way in, and one meeting in memory at a time.
+//! sent for it alone, and gives it to [`check_meeting`]: there is one way in, and one meeting in memory at a time,
+//! the largest without the file it came from.
 
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -250,17 +251,40 @@ pub fn check_project(bytes: Vec<u8>, rules: &UploadRules, now: Time, most_bytes:
     let template = write_each(&manifest, file.project.as_ref(), none, most_bytes).map_err(|e| refused(&e))?;
     read(&template, rules)?;
 
-    let mut meetings = Vec::with_capacity(listed.len());
-    for id in listed {
+    // The largest goes last, once the file received is let go: no large meeting is read beside it.
+    let mut left = Vec::with_capacity(listed.len());
+    for (place, id) in listed.into_iter().enumerate() {
         // The reader takes a UUID in any of its forms, and looks for the entry by the usual one.
         let share_id = share_id(&id).ok_or(Refused::Invalid)?;
-        let alone = parts.file(KIND_MEETING, vec![id], &format!("meetings/{share_id}.json"))?;
+        let entry = format!("meetings/{share_id}.json");
+        left.push((parts.size(&entry)?, place, share_id, id, entry));
+    }
+    left.sort_unstable();
+    let mut meetings = Vec::with_capacity(left.len());
+    let mut take = |place: usize, share_id, alone| {
         match check_meeting(alone, rules, &Asked { share_id, now, most_bytes }) {
             Err(Refused::ClockAhead) => ahead = true,
-            meeting => meetings.push(meeting?),
+            meeting => meetings.push((place, meeting?)),
         }
+        Ok(())
+    };
+    let largest = left.pop();
+    for (_, place, share_id, id, entry) in left {
+        take(place, share_id, parts.file(KIND_MEETING, vec![id], &entry)?)?;
     }
-    if ahead { Err(Refused::ClockAhead) } else { Ok(CheckedProject::new(template, meetings)) }
+    if let Some((_, place, share_id, id, entry)) = largest {
+        let alone = parts.file(KIND_MEETING, vec![id], &entry)?;
+        drop(parts);
+        drop(plain);
+        drop(bytes);
+        take(place, share_id, alone)?;
+    }
+    if ahead {
+        return Err(Refused::ClockAhead);
+    }
+    // In the order of the file, which is that of the answer.
+    meetings.sort_unstable_by_key(|(place, _)| *place);
+    Ok(CheckedProject::new(template, meetings.into_iter().map(|(_, meeting)| meeting).collect()))
 }
 
 /// Whether the app's reader takes the whole file: one meeting is in memory at a time.
@@ -289,6 +313,12 @@ impl<'a> Parts<'a> {
         let mut zip = ZipArchive::new(Cursor::new(bytes)).map_err(|_not_an_archive| Refused::Invalid)?;
         let manifest = content(&mut zip, MANIFEST, &mut MAX_UNZIPPED_BYTES.clone()).and_then(|json| serde_json::from_slice(&json).ok());
         Ok(Self { zip, manifest: manifest.ok_or(Refused::Invalid)? })
+    }
+
+    /// What an entry decompresses to, as the file says.
+    fn size(&mut self, entry: &str) -> Result<u64, Refused> {
+        let index = self.zip.index_for_name(entry).ok_or(Refused::Invalid)?;
+        Ok(self.zip.by_index_raw(index).map_err(|_not_there| Refused::Invalid)?.size())
     }
 
     /// A file of this kind and manifest, with one entry, which is copied as it is compressed.
