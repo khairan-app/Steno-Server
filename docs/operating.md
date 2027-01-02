@@ -3,8 +3,8 @@
 For whoever installs and looks after the server of a company. Orbis and `orbis.example` are made up:
 put your own.
 
-> **There is no release and nobody can share yet.** People can sign in from the app, and the server
-> can be backed up and restored. There is no guaranteed support and no guaranteed time to fix.
+> **There is no release, and the app cannot share a meeting yet.** The server takes one through its API, people can
+> sign in from the app, and the server can be backed up and restored. There is no guaranteed support and no guaranteed time to fix.
 
 **What you answer for**: the host, its disk encryption, the backups, TLS, the registration at the
 identity provider, who can write the configuration, and applying updates. **Anybody with root on the
@@ -78,7 +78,13 @@ above expects, so that nobody meets it in ordinary use and a script does:
 | 500 | 34 MB | 58 MB | 500 answers in 1.3 s | 178 |
 | 5,000 | 136 MB | 165 MB | 5,000 answers in 19 s | 167 |
 
-**2 processor cores and 1 GB of memory** are far above what was used. An answer to « what is there »
+**2 processor cores and 2 GB of memory**: the table is far under it, and the rest is for the files that people share.
+An ordinary one is checked in about 2 ms. One made to be heavy, which only somebody of the company who may share can
+send, took the server up to 920 MB for about a second, so it checks one file at a time. With the files that wait
+(128 MB at most) and the service itself, that is 1.2 GB. With less memory the system may stop the server on such a
+file. How it was measured: [`design.md`](design.md), section 12.
+
+An answer to « what is there »
 for a project of 2,000 meetings takes about 10 ms of processor, a meeting received about 2 ms. With
 5,000 people, the server took 10 s to start and `audit verify` 33 s. 5,000
 people syncing every 30 minutes ask 3 times a second. The requests that wait on the disk, each meeting
@@ -100,7 +106,10 @@ the other way for a large company.
   teams to start a new project.
 - One computer gets at most 500 projects and 50,000 meetings, one manifest a minute and 5,000 files in
   10 minutes; a person stays signed in on 20 computers and 20 browsers.
-- Not measured: a Linux server and its disks; TLS; sharing, which the app cannot do yet; the pages;
+- One person sends at most 2 files at once, 30 a minute and 500 a day. A file has two minutes to arrive, which takes
+  2.3 Mbit/s for one of 32 MB. `max_file_bytes` lowers that size. A proxy in front of the server must let a body of
+  that size through.
+- Not measured: a Linux server and its disks; TLS; many people sharing at once; the pages;
   many people signing in at once; more than one year of meetings; files near the largest size.
 
 ### Browsers
@@ -353,8 +362,8 @@ already applied.
   `check-config` says the same without starting.
 - It does not check each other setting. A file that the app refuses changes nothing on anybody's computer.
 - A word of `privacy.excluded_titles` is looked for anywhere in a title, without case or accents: a short one is found
-  inside longer words too. The app makes a meeting whose title holds one confidential. The server will refuse it if it
-  is sent all the same, once meetings can be shared. A word with no letter and no digit (`***`, an emoji) excludes
+  inside longer words too. The app makes a meeting whose title holds one confidential. The server refuses it if it
+  is sent all the same. A word with no letter and no digit (`***`, an emoji) excludes
   nothing, in the app and here.
 - **Check how many of these words are in effect.** A key written wrong (`excluded_title`, `[Privacy]`, or outside
   `[privacy]`) is ignored by the app and by the server, and nothing is then excluded. The server says the number at each
@@ -430,7 +439,7 @@ To leave the server, or to hand over what it holds, into a folder that does not 
 docker compose exec server /khairan-server export-all /backup/export-$(date +%F) --config /etc/khairan-server/config.toml
 ```
 
-It writes every shared meeting as the `.khairan` file the app sent, one folder per project, and
+It writes every shared meeting as the `.khairan` file the server keeps, one folder per project, and
 `export.json` (projects, members and roles, who shared what; [`design.md`](design.md), section 4). The
 [README](../README.md#leaving) says how the app opens them. It takes the room of the shared files
 again, and of a copy of the database while it runs.
@@ -535,13 +544,13 @@ title or a token. The server keeps no log file: keeping and rotating them is you
 | `listening` | The server is up: `address`, `public_url` |
 | `metrics_listening` | The metrics are served on `address` (section 9) |
 | `start_failed` | It did not start: `why`. Fix it, or run `check-config` |
-| `request` | One per request: `method`, `route` (the pattern, `null` for none), `status`, `duration_ms`. `error` when the status is 5xx, and `fault` says what the server could not do |
+| `request` | One per request: `method`, `route` (the pattern, `null` for none), `status`, `duration_ms`. `error` when the status is 5xx, and `fault` says what the server could not do. `rule`, when a share or an update was refused: see below |
 | `sign_in_not_started`, `sign_in_not_completed` | `why`: the provider could not be read or reached, refused, or what it sent did not pass. Check the registration (section 1), the authorities (section 3), and `identity_provider.other_hosts` |
 | `directory_not_asked` | `why`: the provider did not renew a sign-in (unreachable, refused, or a token that did not pass). One person: they left or lost access. Everybody: check the provider, its keys and the client secret, within the day |
 | `sign_in_ended` | The provider's refusal, or its silence for a day, ended a device or a browser's session |
 | `sign_in_refused` | Somebody came back from the provider to a sign-in their browser did not start, or too late; or pressed on a page already answered, left more than five minutes, or that was not this server's |
 | `request` with a `fault` about room or a storage limit | A share was refused (`409`): the fault says which limit, or that the disk is short |
-| `limit_reached` | Somebody, or a script, went past `limit` (one line a window): `person` or `device` says who. One person often: look at their computers. `sign_in_starts` from a whole company: the proxy is not declared. `sign_ins`: one person signed in more than 10 times in a minute or 100 in a day, which a script does |
+| `limit_reached` | Somebody, or a script, went past `limit` (one line a window): `person` or `device` says who. One person often: look at their computers. `sign_in_starts` from a whole company: the proxy is not declared. `sign_ins`: one person signed in more than 10 times in a minute or 100 in a day, which a script does. `uploads`, `uploads_in_progress`: one person sends many files. `uploads_memory`, `uploads_reading`: the server had too many files in hand and asked somebody to come back (`503`); if it lasts, look for who sends heavy ones |
 | `connection_refused` | With `reverse_proxy.addresses`, something that is not listed connected (`family`: `ipv4` or `ipv6`). If nobody can reach the server, it is your proxy: list its address, in that family (section 3). One line a minute at most |
 | `forwarded_address_ignored` | A proxy that is not in `reverse_proxy.addresses` sent `X-Forwarded-For`. Put its address there; until then everybody behind it shares one sign-in limit |
 | `team_settings_loaded` | The team settings were read. `excluded_titles`: how many words of `privacy.excluded_titles` are in effect. Zero when you wrote some: look at the spelling of the key (section 3) |
@@ -551,6 +560,19 @@ title or a token. The server keeps no log file: keeping and rotating them is you
 | `audit_log_broken` | The event number `seq` does not fit: the log was changed or damaged. Compare with your exports, and find who reached the host |
 | `audit_log_not_looked_after` | `fault`: often a full disk, free some room |
 | `panic` | A bug at `file`, `line`: report it, privately if it looks like a security one |
+
+**`rule`**, why a meeting was not taken. Nothing of it was kept, and the line never says what it held. The app is
+told why:
+
+| `rule` | Why |
+|---|---|
+| `excluded_title`, `transcript_forbidden` | Your own rules (section 3). Often, after a change of them: computers that have not received it yet |
+| `confidential`, `transcript_not_ticked`, `unexpected_content`, `another_meeting` | The app never sends such a file. Once: look at that computer's version. Often: somebody makes files by hand |
+| `newer_format` | The app is newer than this server: update the server |
+| `clock_ahead` | The clock of that computer, or of the server, is wrong by more than 5 minutes |
+| `too_large`, `protected`, `invalid` | Over `max_file_bytes`, with a password, or not a file the server can read |
+| `storage_full` | A storage limit, or the disk: `fault` says which |
+| `outdated`, `conflict`, `archived`, `limit_reached`, `forbidden`, `not_found`, `not_yours`, `not_shared` | Ordinary answers: an older version, a project that is archived or full, a right that is not there |
 
 A change to a rule of the configuration is in the audit log, not only here: when the server starts
 with another value than the last time for `transcripts_allowed`, `min_sync_interval_s`,
@@ -583,6 +605,7 @@ one of the internal network, never a published port). The counts start again wit
 | `khairan_request_duration_seconds{route}` | See what became slow |
 | `khairan_sign_ins_refused_total` | Notice a registration that refuses people, or somebody trying |
 | `khairan_limits_reached_total{limit}` | See which limit people or a script run into |
+| `khairan_shares_refused_total{rule}` | See which rule refuses meetings (section 8), and notice files made by hand |
 | `khairan_database_bytes`, `khairan_files_bytes` | Plan the disk and the backups |
 | `khairan_free_bytes` | Alert before the reserve of 1 GiB is reached |
 | `khairan_stored_bytes` | What the storage limits count: the shared files, each meeting's own |

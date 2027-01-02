@@ -28,7 +28,8 @@ Nothing can be released until these are settled:
 - [ ] **A pre-release with a call for review**, « not for real data », before the first version
   ([#93](https://github.com/khairan-app/khairan-server/issues/93)). No independent review is paid for:
   `SECURITY.md` says that none took place, until one does. The pre-release needs the rest of this list first.
-- [ ] **Something to release**: nobody can share a meeting yet. The upload and its checks
+- [ ] **Something to release**: the app cannot share a meeting yet. The server takes one through its API; the sharing of a
+  project and the move of a meeting remain. The upload and its checks
   ([#39](https://github.com/khairan-app/khairan-server/issues/39),
   [#42](https://github.com/khairan-app/khairan-server/issues/42),
   [#43](https://github.com/khairan-app/khairan-server/issues/43),

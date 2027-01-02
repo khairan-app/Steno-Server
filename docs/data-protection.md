@@ -8,7 +8,7 @@ for: what the law asks of it is for Orbis to find out. The Khairan project hosts
 nothing and cannot see what the server holds.
 
 It describes what the server does **today**. There is no release yet, and **the app cannot send a
-meeting to the server, or remove one, yet**: what is said of shared meetings is how the server keeps,
+meeting to the server, or remove one, yet**: what is said of shared meetings is how the server takes, keeps,
 serves and removes one.
 
 ## What is stored
@@ -23,7 +23,7 @@ host, or with a backup, can read all of it**, meetings included: encrypting the 
 | The identity provider's refresh tokens | One for each computer and each browser signed in, when the provider gives one, encrypted with the key `directory.key` kept beside the database | Nobody through the server, which only sends it back to the provider. Whoever has the host has the key too | As long as its sign-in | Deleted with the device or the session. In no backup |
 | Projects and roles | A project's name, who created it and when; who has which role, given by whom and when, and until when if it was given an end; who subscribed to it | Its members; administrators | Until removed, or until the end it was given | Removing the person from the project; its end; deleting the project |
 | Groups of the directory | Only those an administrator chose: the value the provider sends and a name; who of those who signed in is in each; their roles on projects. **Nothing of a person's other groups** | Administrators see the groups, and on « Personnes » which of them each person is in; a project's owners and members see a group that has a role there, and who of it is known | A membership until the provider says otherwise at a sign-in or when asked again | Leaving the group at the provider; an administrator taking the group off the list |
-| Shared meetings | The file the app sent: summary, decisions, actions, and the transcript only when its sender ticked it. So the names and words of the people in the meeting, **members or not, of Orbis or not**. Beside it: who shared it, into which project, when the meeting started and ended, and the size of the file. When the operator set a storage limit, what one person's meetings take is shown **to that person alone**, and what a project's take to its contributors, its owners and the administrators | The members of the project. **An administrator who is not a member does not** | Until removed: nothing deletes one by itself | The person who shared it removes it in the app or under « Mon compte »; an owner of the project removes it in the app; the project is deleted; or an administrator withdraws everything a closed account shared |
+| Shared meetings | What the server read of the file the app sent, written again: summary, decisions, actions, and the transcript only when its sender ticked it. So the names and words of the people in the meeting, **members or not, of Orbis or not**. Beside it: who shared it, into which project, when the meeting started and ended, and the size of the file. When the operator set a storage limit, what one person's meetings take is shown **to that person alone**, and what a project's take to its contributors, its owners and the administrators | The members of the project. **An administrator who is not a member does not** | Until removed: nothing deletes one by itself | The person who shared it removes it in the app or under « Mon compte »; an owner of the project removes it in the app; the project is deleted; or an administrator withdraws everything a closed account shared |
 | Audit log | See [below](#the-audit-log) | Administrators; a project's owners for their project; each person for what they did and what is about them; who shared a meeting for that meeting | One year unless Orbis sets otherwise | With age only |
 | The server's own log lines | Route names, counts, durations, statuses; the id of a person or of a computer when they go past a limit (one line a window). No name, address of a person, title or token. A visitor's IP address is held in memory to limit sign-in attempts and is not written; how often a person signed in is counted in memory too, a day at most, under a digest of who they are at the provider | Whoever reads the host's logs | As the host keeps them: the server keeps no file | By the host's log rotation |
 | Backups | A copy of the database and the shared files at a date, without sign-ins. The audit log says that a backup was made, not where it went | Whoever can read the backup | Until Orbis deletes it | Delete the folder |
@@ -35,8 +35,11 @@ Orbis's, not the server's.
 
 ## Never stored
 
-- **Sound.** Recording and transcription stay on each computer; the server takes text only.
-- **Confidential meetings and projects**: the app does not send them.
+- **Sound.** Recording and transcription stay on each computer; the server takes text only. Somebody who makes a file by
+  hand could still write sound as text, which nothing tells from a summary.
+- **Confidential meetings and projects**: the app does not send them, and the server refuses a title that holds a word
+  the company excludes. It cannot know the others.
+- **A meeting that the server refused**: nothing of it is kept, and the log says only which rule refused it.
 - **Passwords**: people sign in at the identity provider. What the server keeps of it is a refresh
   token (see the table), never the password.
 - **The titles of meetings, outside the shared file itself**: neither the database nor the log holds

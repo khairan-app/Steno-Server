@@ -9,7 +9,8 @@ computer, and nothing goes through us.
 > starts from its [configuration](docs/khairan-server.example.toml)
 > (`khairan-server serve --config <file>`), signs the app and a browser in with the company's
 > identity provider, answers the app's reads, has web pages for projects, their members and its
-> administration, and can be backed up and restored. Nobody can share a meeting yet.
+> administration, and can be backed up and restored. It takes a shared meeting through its API, but the app cannot
+> send one yet.
 > [`docs/operating.md`](docs/operating.md) says how to install and run it, and
 > [`docs/data-protection.md`](docs/data-protection.md) what personal data it then holds.
 
@@ -72,8 +73,8 @@ Each guarantee gets an automated test when it is implemented ([`AGENTS.md`](AGEN
 
 ## Leaving
 
-What the server stores are the `.khairan` files the app wrote, unchanged, and the MIT app opens them
-without any server. Whoever runs the server gets them all with one command, beside a running server
+What the server stores are `.khairan` files, written again from what it read of those the app sent, and the MIT app
+opens them without any server. Whoever runs the server gets them all with one command, beside a running server
 or not:
 
 ```sh

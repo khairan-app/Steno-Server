@@ -39,7 +39,8 @@ Where things are:
 
 **Status**: `serve` opens the store, signs the app in with the identity provider (`/oauth/…`) and
 answers `GET /api/v1/server` and, to a token, the app's reads (projects, subscriptions, manifest,
-files, withdrawal). A browser signs in at `/sign-in` and the server's own pages (`web/`) call `/web/api/…`
+files, withdrawal), and takes a meeting it shares or updates, which the app cannot do yet. Project files and the move
+of a meeting are not built. A browser signs in at `/sign-in` and the server's own pages (`web/`) call `/web/api/…`
 (session, projects, members, administration, audit log); they show no meeting yet. The operator's commands (`admin`, `audit`, `backup`, `restore`, `check`, `export-all`) work on
 the host. The maintainer answered the questions that came before
 any code on 2026-12-27: the first slice (`docs/design.md`, section 14) can be built. A part whose
@@ -232,8 +233,12 @@ Do not settle these in code, in a pull request or in documentation. Write them u
   crate at once, so `hyper::client` compiles elsewhere too: a test reads the sources for it.
 - A `.khairan` file is read by `khairan_file::read` only: the app's reader alone lets through what else a file
   holds (G1), and `clippy.toml` refuses it, and what opens an archive, elsewhere. It applies G3 and G4 from
-  the `UploadRules`, made from the server's `Info` alone: give them no other constructor. Reading is still not the whole
-  check of an upload (docs/design.md, section 7).
+  the `UploadRules`, made from the server's `Info` alone: give them no other constructor. Reading is not the whole
+  check of an upload: `khairan_file::check_meeting` is, and it alone makes the `CheckedMeeting` the store takes, from the file
+  written again (docs/design.md, section 7). `clippy.toml` refuses `CheckedMeeting::new` elsewhere. `for_tests` is
+  there only with the store's feature `test-hooks`, which dev-dependencies alone may turn on.
+- The limits of uploads rest on what a file costs to check (docs/design.md, section 12). Measure it again when the reader
+  or `zip` changes: `what_an_upload_costs_to_check`, in `tests/khairan_file.rs`, says how.
 - `crates/khairan-server/src/from_app.rs` is a copy of the app's comparison of titles, under MIT: never change it here. When
   `khairan-format`'s `rev` is raised and its test fails, copy it again, and write `tests/excluded-titles.json` from what the
   app's code answers, never by hand.
