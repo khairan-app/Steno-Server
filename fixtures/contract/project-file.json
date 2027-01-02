@@ -1,0 +1,19 @@
+{
+  "about": "The template, in the last project file that an owner sent, without its meetings.",
+  "answer": {
+    "file": "UEsDBBQAAAAIAAAAIQDuzTYfjwAAAMMAAAANAAAAbWFuaWZlc3QuanNvbkWMzQrCMBCE732KsGdbNjkI5ubBN/BUkRKarUSbHzZBCuK7S5qDx/nmm/l0QsAS2ZsCWkAuFCIcKnwTZxcDaCH3/HLBViVxfNJcmkRbilzITm2uUB17qXqlrnjSiBpxbKJJafo/ghrkIFuTKVjiCs/WiMtmfFqpVYVNyDO7VM8Xs2basScqLjwyaHG7d98fUEsDBBQAAAAIAAAAIQATUsCusQAAACcBAAAMAAAAcHJvamVjdC5qc29uVU7LCsJADLz3K4actRT0oL15FH9BkNDGurJmZTf1gfjvsqVFzWFgJjOTvAqA0omjHFxLNagaZz7AMsNqolW1HpBmOWVyuXo2oRqvAgBI+ZIZ7ZzJ4AGoCWrysCxvFE5voiYtrjGcpbFyr1vDiRPsHuCdSiqn5E+/9t6Pqmfteu6GO6LfKzGKZ3NB/+1N0KNrRc2xpxpH9knGVRTLetBDy89ENRbVuOFONH+cewrgXbw/UEsBAhQDFAAAAAgAAAAhAO7NNh+PAAAAwwAAAA0AAAAAAAAAAAAAAKSBAAAAAG1hbmlmZXN0Lmpzb25QSwECFAMUAAAACAAAACEAE1LArrEAAAAnAQAADAAAAAAAAAAAAAAApIG6AAAAcHJvamVjdC5qc29uUEsFBgAAAAACAAIAdQAAAJUBAAAAAA==",
+    "headers": {
+      "content-length": "544",
+      "content-type": "application/x-khairan",
+      "etag": "\"sha256:67713eb213cf99c750539245bdc5d4a56603c4406eed1b0629e446921d316ceb\""
+    },
+    "status": 200
+  },
+  "request": {
+    "headers": {
+      "authorization": "Bearer {access_token}"
+    },
+    "method": "GET",
+    "path": "/api/v1/projects/{project_id}/file"
+  }
+}

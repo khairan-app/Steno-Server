@@ -1,0 +1,19 @@
+{
+  "about": "Who shared the meeting moves it: it keeps its id, its file and who shared it.",
+  "answer": {
+    "body": null,
+    "headers": {},
+    "status": 204
+  },
+  "request": {
+    "body": {
+      "project_id": "{target_project_id}"
+    },
+    "headers": {
+      "authorization": "Bearer {access_token}",
+      "content-type": "application/json"
+    },
+    "method": "POST",
+    "path": "/api/v1/meetings/{entry_id}/move"
+  }
+}

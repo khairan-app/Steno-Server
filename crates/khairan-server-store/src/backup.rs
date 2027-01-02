@@ -14,10 +14,11 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use rusqlite::types::Value;
-use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params_from_iter};
 use sha2::{Digest, Sha256};
 
 use crate::audit::{self, Action, Record, Verification};
+use crate::files::UNFINISHED;
 use crate::value::Time;
 use crate::{Error, FileHash, Id, Interface, Operator, db};
 
@@ -32,7 +33,7 @@ pub(crate) const RESTORING: &str = "restoring";
 /// a table that is in neither list, so that a new one is looked at.
 const CREDENTIALS: [&str; 3] = ["token", "session", "provider_token"];
 #[cfg(test)]
-const KEPT: [&str; 13] = [
+const KEPT: [&str; 14] = [
     "server",
     "person",
     "device",
@@ -42,6 +43,7 @@ const KEPT: [&str; 13] = [
     "group_member",
     "group_grant",
     "shared_meeting",
+    "project_template",
     "subscription",
     "policy",
     "audit_event",
@@ -86,14 +88,63 @@ const BEFORE_UPDATE_KEPT: Duration = Duration::from_secs(30 * 24 * 3600);
 /// nobody's: a share writes its file just before it commits.
 const SETTLE: Duration = Duration::from_secs(1);
 
+/// How many times [`SETTLE`] is waited when the file was written lately: those of a whole project all have their
+/// name before the database names the first.
+const SETTLE_TIMES: u32 = 30;
+
+/// How long one that is still being written is left alone beside a running server: those of a whole project are
+/// all written before the first has its name.
+const WRITING: Duration = Duration::from_secs(3600);
+
+/// What names a file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileOf {
+    /// A shared meeting, by its entry.
+    Entry(Id),
+    /// The template of this project.
+    Template(Id),
+}
+
+impl fmt::Display for FileOf {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Entry(id) => write!(f, "entry {id}"),
+            Self::Template(id) => write!(f, "template of project {id}"),
+        }
+    }
+}
+
+impl FileOf {
+    fn id(self) -> Id {
+        match self {
+            Self::Entry(id) | Self::Template(id) => id,
+        }
+    }
+
+    /// The table of its row, the key it has there, and what a new version of it changes: first the file.
+    fn stored(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::Entry(_) => ("shared_meeting", "id", "file_hash, exported_at, uploaded_at, transcript, started_at, ended_at, size"),
+            Self::Template(_) => ("project_template", "project_id", "file_hash"),
+        }
+    }
+
+    /// Takes it out of a copy, which follows the server.
+    pub(crate) fn leave(self, copy: &Connection) -> Result<(), Error> {
+        let (table, key, _) = self.stored();
+        copy.execute(&format!("DELETE FROM {table} WHERE {key} = ?1"), [self.id()])?;
+        Ok(())
+    }
+}
+
 /// One thing `check` found. It names ids and numbers, never a title, a name or a path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Damage {
     MissingFile {
-        entry: Id,
+        of: FileOf,
     },
     AlteredFile {
-        entry: Id,
+        of: FileOf,
     },
     /// The name is given only when it is one the server makes.
     UnusedFile {
@@ -109,8 +160,8 @@ pub enum Damage {
 impl fmt::Display for Damage {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::MissingFile { entry } => write!(f, "entry {entry}: the file is missing"),
-            Self::AlteredFile { entry } => write!(f, "entry {entry}: the file does not match its hash"),
+            Self::MissingFile { of } => write!(f, "{of}: the file is missing"),
+            Self::AlteredFile { of } => write!(f, "{of}: the file does not match its hash"),
             Self::UnusedFile { hash: Some(hash) } => write!(f, "file {hash}: nothing references it"),
             Self::UnusedFile { hash: None } => f.write_str("an unfinished or unknown file: nothing references it"),
             Self::Key => f.write_str("the token key is missing or damaged"),
@@ -120,12 +171,16 @@ impl fmt::Display for Damage {
     }
 }
 
+/// A copy taken before an update has the tables of the version before.
+fn has_table(db: &Connection, table: &str) -> Result<bool, Error> {
+    Ok(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1")?.exists([table])?)
+}
+
 /// Takes out of a copy of the database everything that would open a session, and leaves no trace of
 /// it in the file. The devices stay, signed out: they say whose an old token was.
 pub(crate) fn sign_everyone_out(db: &Connection, now: Time) -> Result<(), Error> {
     for table in CREDENTIALS {
-        // A copy taken before an update has the tables of the version before.
-        if db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1")?.exists([table])? {
+        if has_table(db, table)? {
             db.execute(&format!("DELETE FROM {table}"), [])?;
         }
     }
@@ -247,15 +302,19 @@ fn copy_file(from: &Path, hash: FileHash, to: Option<&Path>) -> Result<Copied, E
     Ok(if FileHash::from_digest(digest.finalize().into()) == hash { Copied::Whole } else { Copied::Altered })
 }
 
-fn entries(db: &Connection) -> Result<Vec<(Id, FileHash)>, Error> {
-    Ok(db
+/// Every file the database names, with what names it: the meetings, then the templates.
+fn named(db: &Connection) -> Result<Vec<(FileOf, FileHash)>, Error> {
+    let mut all = db
         .prepare("SELECT id, file_hash FROM shared_meeting ORDER BY id")?
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-        .collect::<Result<_, _>>()?)
-}
-
-fn file_of(db: &Connection, entry: Id) -> Result<Option<FileHash>, Error> {
-    Ok(db.query_row("SELECT file_hash FROM shared_meeting WHERE id = ?1", [entry], |r| r.get(0)).optional()?)
+        .query_map([], |r| Ok((FileOf::Entry(r.get(0)?), r.get(1)?)))?
+        .collect::<Result<Vec<_>, _>>()?;
+    if has_table(db, "project_template")? {
+        let mut templates = db.prepare("SELECT project_id, file_hash FROM project_template ORDER BY project_id")?;
+        for template in templates.query_map([], |r| Ok((FileOf::Template(r.get(0)?), r.get(1)?)))? {
+            all.push(template?);
+        }
+    }
+    Ok(all)
 }
 
 fn key(path: &Path) -> Result<Option<[u8; 32]>, Error> {
@@ -268,32 +327,32 @@ fn key(path: &Path) -> Result<Option<[u8; 32]>, Error> {
     Ok(bytes.try_into().ok())
 }
 
-/// Copies the file of an entry of the snapshot, to where `to` says for its hash, or nowhere when
-/// it says it is there already. A meeting may have been withdrawn or replaced since the snapshot:
-/// the live database says so, and the copy follows it. A file that is missing while its entry still
-/// names it is a damage. Gives the hash of the version now in the copy, `None` when the entry left.
-pub(crate) fn copy_entry(
+/// Copies a file that the snapshot names, to where `to` says for its hash, or nowhere when it says it
+/// is there already. A meeting may have been withdrawn or replaced since the snapshot, a template too:
+/// the live database says so, and the copy follows it. A file that is missing while something still
+/// names it is a damage. Gives the hash of the version now in the copy, `None` when nothing is left.
+pub(crate) fn copy_named(
     live: &Connection,
     copy: &Connection,
     from: &Path,
-    (entry, mut hash): (Id, FileHash),
+    (of, mut hash): (FileOf, FileHash),
     to: impl Fn(FileHash) -> Option<PathBuf>,
 ) -> Result<Option<FileHash>, Error> {
     while let Some(target) = to(hash) {
         match copy_file(from, hash, Some(&target))? {
             Copied::Whole => break,
-            Copied::Altered => return Err(Error::Damaged(vec![Damage::AlteredFile { entry }])),
-            Copied::Missing => match live_row(live, entry)? {
+            Copied::Altered => return Err(Error::Damaged(vec![Damage::AlteredFile { of }])),
+            Copied::Missing => match live_row(live, of)? {
                 None => {
-                    copy.execute("DELETE FROM shared_meeting WHERE id = ?1", [entry])?;
+                    of.leave(copy)?;
                     return Ok(None);
                 }
                 // Replaced since the snapshot: the copy takes the row and, next, its file.
                 Some(row) if row.0 != hash => {
-                    follow(copy, entry, &row)?;
+                    follow(copy, of, &row)?;
                     hash = row.0;
                 }
-                Some(_) => return Err(Error::Damaged(vec![Damage::MissingFile { entry }])),
+                Some(_) => return Err(Error::Damaged(vec![Damage::MissingFile { of }])),
             },
         }
     }
@@ -303,31 +362,29 @@ pub(crate) fn copy_entry(
 /// Copies the files the snapshot names, one for each hash.
 fn copy_files(live: &Connection, copy: &Connection, from: &Path, to: &Path) -> Result<(), Error> {
     let mut done = HashSet::new();
-    for named in entries(copy)? {
+    for one in named(copy)? {
         let new = |hash: FileHash| (!done.contains(&hash)).then(|| to.join(hash.to_string()));
-        if let Some(hash) = copy_entry(live, copy, from, named, new)? {
+        if let Some(hash) = copy_named(live, copy, from, one, new)? {
             done.insert(hash);
         }
     }
     Ok(())
 }
 
-/// What a new version of an entry changes.
-const VERSION: &str = "file_hash, exported_at, uploaded_at, transcript, started_at, ended_at";
-
-/// An entry as the server has it now. Read in one statement, so that the hash and the rest are of
-/// the same version.
-pub(crate) fn live_row(live: &Connection, entry: Id) -> Result<Option<(FileHash, [Value; 5])>, Error> {
-    let sql = format!("SELECT {VERSION} FROM shared_meeting WHERE id = ?1");
-    Ok(live.query_row(&sql, [entry], |r| Ok((r.get(0)?, [r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?]))).optional()?)
+/// What names a file as the server has it now: the file, and every column that changes with it. Read in one
+/// statement, so that they are of the same version.
+pub(crate) fn live_row(live: &Connection, of: FileOf) -> Result<Option<(FileHash, Vec<Value>)>, Error> {
+    let (table, key, version) = of.stored();
+    let mut row = live.prepare(&format!("SELECT {version} FROM {table} WHERE {key} = ?1"))?;
+    let columns = row.column_count();
+    Ok(row.query_row([of.id()], |r| Ok((r.get(0)?, (0..columns).map(|n| r.get(n)).collect::<Result<_, _>>()?))).optional()?)
 }
 
-pub(crate) fn follow(copy: &Connection, entry: Id, (hash, rest): &(FileHash, [Value; 5])) -> Result<(), Error> {
-    let [exported, uploaded, transcript, started, ended] = rest;
-    copy.execute(
-        &format!("UPDATE shared_meeting SET ({VERSION}) = (?2, ?3, ?4, ?5, ?6, ?7) WHERE id = ?1"),
-        params![entry, hash, exported, uploaded, transcript, started, ended],
-    )?;
+pub(crate) fn follow(copy: &Connection, of: FileOf, (_, values): &(FileHash, Vec<Value>)) -> Result<(), Error> {
+    let (table, key, version) = of.stored();
+    let places = vec!["?"; values.len()].join(", ");
+    let values = values.iter().cloned().chain([Value::Text(of.id().to_string())]);
+    copy.execute(&format!("UPDATE {table} SET ({version}) = ({places}) WHERE {key} = ?"), params_from_iter(values))?;
     Ok(())
 }
 
@@ -429,6 +486,18 @@ fn plain_database(dir: &Path) -> io::Result<bool> {
     Ok(true)
 }
 
+/// Whether this file was written so lately that the share it is of may not have ended.
+fn written_lately(path: &Path) -> bool {
+    let written = fs::symlink_metadata(path).and_then(|metadata| metadata.modified());
+    // A date in the future is a clock that went back.
+    written.is_ok_and(|at| at.elapsed().map_or(true, |age| age < WRITING))
+}
+
+/// Whether the server may still be writing this file beside, before it gives it its name.
+fn being_written(path: &Path) -> bool {
+    path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with(UNFINISHED)) && written_lately(path)
+}
+
 /// What is damaged in a data directory or a backup, which have the same layout. `running` is for a
 /// directory a server may be writing: how long to wait before a finding is believed.
 fn inspect(dir: &Path, running: Option<Duration>) -> Result<Vec<Damage>, Error> {
@@ -448,32 +517,38 @@ fn inspect(dir: &Path, running: Option<Duration>) -> Result<Vec<Damage>, Error> 
 
     let files = dir.join("files");
     let mut read = HashMap::new();
-    for (entry, hash) in entries(&db)? {
+    for (of, hash) in named(&db)? {
         let found = match read.get(&hash) {
             Some(found) => found,
             None => read.entry(hash).or_insert(copy_file(&files, hash, None)?),
         };
         match found {
             Copied::Whole => {}
-            Copied::Altered => damage.push(Damage::AlteredFile { entry }),
+            Copied::Altered => damage.push(Damage::AlteredFile { of }),
             // Withdrawn or replaced since it was listed: the server removed the file.
-            Copied::Missing if file_of(&db, entry)? != Some(hash) => {}
-            Copied::Missing => damage.push(Damage::MissingFile { entry }),
+            Copied::Missing if live_row(&db, of)?.map(|row| row.0) != Some(hash) => {}
+            Copied::Missing => damage.push(Damage::MissingFile { of }),
         }
     }
 
     let unused = |names: Vec<PathBuf>| -> Result<Vec<PathBuf>, Error> {
-        let used: HashSet<String> = entries(&db)?.into_iter().map(|(_, hash)| hash.to_string()).collect();
+        let used: HashSet<String> = named(&db)?.into_iter().map(|(_, hash)| hash.to_string()).collect();
         Ok(names.into_iter().filter(|p| !p.file_name().and_then(|n| n.to_str()).is_some_and(|n| used.contains(n))).collect())
     };
     let listed = fs::read_dir(&files)?.map(|e| e.map(|e| e.path())).collect::<Result<Vec<_>, _>>()?;
     let mut nobody = unused(listed)?;
-    if let Some(settle) = running
-        && !nobody.is_empty()
-    {
-        std::thread::sleep(settle);
-        nobody = unused(nobody)?;
-        nobody.retain(|path| path.exists());
+    if let Some(settle) = running {
+        for _ in 0..SETTLE_TIMES {
+            if nobody.is_empty() {
+                break;
+            }
+            std::thread::sleep(settle);
+            nobody = unused(nobody)?;
+            nobody.retain(|path| path.exists() && !being_written(path));
+            if !nobody.iter().any(|path| written_lately(path)) {
+                break;
+            }
+        }
     }
     nobody.sort();
     damage.extend(nobody.iter().map(|p| Damage::UnusedFile { hash: p.file_name().and_then(|n| n.to_str()).and_then(FileHash::parse) }));
@@ -536,13 +611,13 @@ fn write_restored(now: Time, made: Time, from: &Path, data: &Path) -> Result<(),
     audit::append(&tx, now, &Record { backup_at: Some(made), ..Record::new(Action::Restored, Interface::Admin) })?;
     tx.commit()?;
     let mut copied = HashSet::new();
-    for (entry, hash) in entries(&db)? {
+    for (of, hash) in named(&db)? {
         if copied.insert(hash) {
             // Checked again as it is read: the folder may have changed since it was checked.
             match copy_file(&from.join("files"), hash, Some(&files.join(hash.to_string())))? {
                 Copied::Whole => {}
-                Copied::Missing => return Err(Error::Damaged(vec![Damage::MissingFile { entry }])),
-                Copied::Altered => return Err(Error::Damaged(vec![Damage::AlteredFile { entry }])),
+                Copied::Missing => return Err(Error::Damaged(vec![Damage::MissingFile { of }])),
+                Copied::Altered => return Err(Error::Damaged(vec![Damage::AlteredFile { of }])),
             }
         }
     }
@@ -600,6 +675,16 @@ pub(crate) mod tests {
                 .unwrap()
         }
 
+        /// Shares a project file without a meeting, for its template.
+        pub(crate) fn give_template(&self, text: &str) {
+            let file = crate::CheckedProject::for_tests(text.as_bytes().to_vec(), Vec::new());
+            assert!(self.store.share_project(Time::now, &self.ada, self.project, &file).unwrap().template_taken);
+        }
+
+        pub(crate) fn delete_project(&self) {
+            self.store.transaction(Time::now(), |tx| tx.authorize(&self.ada, self.project, Right::Manage)?.delete()).unwrap();
+        }
+
         fn back_up(&self, between: impl FnOnce()) -> Result<PathBuf, Error> {
             let to = self.root.join("backup");
             Operator::open(&self.root.join("data"))?.backup_with(Time::now(), &to, between)?;
@@ -623,13 +708,71 @@ pub(crate) mod tests {
                 server.store.transaction(Time::now(), |tx| tx.authorize_entry(&server.ada, gone, Right::Read)?.withdraw(gone)).unwrap();
             })
             .unwrap();
-        let listed: Vec<Id> = entries(&read_only(&folder.join(DATABASE)).unwrap()).unwrap().into_iter().map(|(id, _)| id).collect();
-        assert_eq!(listed, [kept]);
+        let listed: Vec<_> = named(&read_only(&folder.join(DATABASE)).unwrap()).unwrap().into_iter().map(|(of, _)| of).collect();
+        assert_eq!(listed, [FileOf::Entry(kept)]);
         assert_eq!(check_backup(&folder).unwrap(), []);
         // Its metadata is not left in the file either.
         let bytes = fs::read(folder.join(DATABASE)).unwrap();
         let hash = FileHash::of(b"to be withdrawn").to_string();
         assert!(!bytes.windows(hash.len()).any(|w| w == hash.as_bytes()));
+    }
+
+    #[test]
+    fn a_template_replaced_or_gone_between_the_snapshot_and_the_files_is_as_it_is_now() {
+        for deleted in [false, true] {
+            let server = Server::new();
+            server.give_template("the first context");
+            let folder =
+                server.back_up(|| if deleted { server.delete_project() } else { server.give_template("the second context") }).unwrap();
+            let found = named(&read_only(&folder.join(DATABASE)).unwrap()).unwrap();
+            let second = (FileOf::Template(server.project), FileHash::of(b"the second context"));
+            assert_eq!(found, if deleted { vec![] } else { vec![second] });
+            assert_eq!(check_backup(&folder).unwrap(), []);
+        }
+    }
+
+    /// Beside a running server, the files of a project that are being written are no damage; what an hour left
+    /// there is, and so is any in a backup, which nobody writes.
+    #[test]
+    fn a_file_being_written_is_no_damage_beside_a_running_server() {
+        let server = Server::new();
+        let files = server.root.join("data").join("files");
+        let unfinished = files.join(format!("{UNFINISHED}0123"));
+        fs::write(&unfinished, b"half a meeting").unwrap();
+        assert_eq!(inspect(&server.root.join("data"), Some(Duration::ZERO)).unwrap(), []);
+        assert_eq!(inspect(&server.root.join("data"), None).unwrap(), [Damage::UnusedFile { hash: None }]);
+        let old = SystemTime::now() - WRITING - Duration::from_secs(1);
+        File::options().write(true).open(&unfinished).unwrap().set_modified(old).unwrap();
+        assert_eq!(inspect(&server.root.join("data"), Some(Duration::ZERO)).unwrap(), [Damage::UnusedFile { hash: None }]);
+    }
+
+    /// The files of a project all have their name before the database names the first, and that can take longer
+    /// than one wait.
+    #[test]
+    fn a_file_the_database_is_about_to_name_is_no_damage_beside_a_running_server() {
+        let server = Server::new();
+        let named_later = FileHash::of(b"minutes");
+        let path = server.root.join("data").join("files").join(named_later.to_string());
+        fs::write(&path, b"minutes").unwrap();
+        let settle = Duration::from_millis(100);
+        let found = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(settle * 4);
+                server.share(Id::random().unwrap(), 1, "minutes");
+            });
+            inspect(&server.root.join("data"), Some(settle)).unwrap()
+        });
+        assert_eq!(found, []);
+
+        // One that nothing ever names is said, at once when it is old.
+        let lost = server.root.join("data").join("files").join(FileHash::of(b"lost").to_string());
+        fs::write(&lost, b"lost").unwrap();
+        let said = [Damage::UnusedFile { hash: Some(FileHash::of(b"lost")) }];
+        assert_eq!(inspect(&server.root.join("data"), Some(Duration::ZERO)).unwrap(), said);
+        File::options().write(true).open(&lost).unwrap().set_modified(SystemTime::now() - WRITING * 2).unwrap();
+        let start = std::time::Instant::now();
+        assert_eq!(inspect(&server.root.join("data"), Some(settle)).unwrap(), said);
+        assert!(start.elapsed() < settle * 10, "{:?}", start.elapsed());
     }
 
     #[test]
@@ -643,7 +786,9 @@ pub(crate) mod tests {
             })
             .unwrap();
         let copy = read_only(&folder.join(DATABASE)).unwrap();
-        assert_eq!(file_of(&copy, entry).unwrap(), Some(FileHash::of(b"second")));
+        let (hash, columns) = live_row(&copy, FileOf::Entry(entry)).unwrap().unwrap();
+        // Its size too: the limits count it once the backup is restored.
+        assert_eq!((hash, columns.last()), (FileHash::of(b"second"), Some(&Value::Integer(6))));
         assert_eq!(check_backup(&folder).unwrap(), []);
     }
 

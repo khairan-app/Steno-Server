@@ -31,14 +31,20 @@
     {t('La taille de chaque réunion partagée est gardée : si une limite de place est fixée, ce que vous occupez n’est montré qu’à vous, et ce qu’un projet occupe à ses contributeurs, à ses propriétaires et aux administrateurs.')}
   </p>
   <p>
-    {t('Chaque réunion reçue par une application est notée dans un journal, avec les connexions et les changements de droits : les administrateurs le lisent, et les propriétaires d’un projet ce qui concerne le leur.')}
+    {t('Chaque réunion reçue par une application, comme chaque modèle de projet, est notée dans un journal, avec les connexions et les changements de droits : les administrateurs le lisent, et les propriétaires d’un projet ce qui concerne le leur.')}
     {t('Qui a partagé une réunion voit qui l’a reçue, et chacun trouve dans « Mon compte » ce que le journal dit de lui.')}
     {t('Ce journal est gardé un an, sauf si votre entreprise a réglé une autre durée.')}
   </p>
   <p>
     {t('Une réunion que vous avez partagée se retire depuis l’application Khairan, ou dans « Mon compte » tant que vous avez accès à son projet ; les propriétaires du projet peuvent aussi la retirer.')}
-    {t('Une fois votre compte fermé, un administrateur peut retirer tout ce que vous avez partagé, et effacer du serveur votre nom et votre adresse.')}
+    {t('Une fois votre compte fermé, un administrateur peut retirer toutes les réunions que vous avez partagées, et effacer de votre compte votre nom et votre adresse.')}
     {t('À la synchronisation suivante, l’application de chacun supprime alors sa copie, mais pas sur un ordinateur qui ne se connecte plus au serveur, ni dans un fichier déjà exporté.')}
+    {t('Une fois votre compte fermé, un propriétaire du projet peut aussi mettre à jour vos réunions, ou les déplacer dans un autre projet, dont les membres les liront.')}
+  </p>
+  <p>
+    {t('Votre nom reste là où il a été écrit, par vous ou par quelqu’un d’autre : dans une réunion, dans le nom d’un projet ou dans son modèle (ses réglages et son contexte). Le fichier d’une réunion ou d’un modèle garde aussi un nom d’expéditeur, tel qu’il est écrit dans l’application.')}
+    {t('Une réunion se corrige ou se retire. Un modèle reste sur le serveur jusqu’à ce qu’un propriétaire en envoie un autre, ou que le projet soit supprimé.')}
+    {t('Les sauvegardes et les exports faits avant gardent aussi votre nom.')}
   </p>
   {#if first}
     <div class="end">

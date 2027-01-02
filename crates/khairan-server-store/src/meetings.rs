@@ -6,6 +6,7 @@ use std::fs::File;
 use rusqlite::{OptionalExtension, Row, params};
 
 use crate::audit::{Action, Record};
+use crate::files::Staged;
 use crate::{Actor, Error, FileHash, Id, Proof, Right, Role, Store, Time, Tx};
 
 /// The most entries of one project, and the most a person's manifest lists (the contract).
@@ -31,25 +32,31 @@ pub struct MeetingFacts {
 /// `khairan_file::check_meeting` of `khairan-server` and nothing else, once the file passed every rule:
 /// `clippy.toml` refuses [`CheckedMeeting::new`] anywhere else.
 pub struct CheckedMeeting {
-    facts: MeetingFacts,
-    bytes: Vec<u8>,
+    pub(crate) facts: MeetingFacts,
+    pub(crate) bytes: Vec<u8>,
+    /// Of the bytes: taken here, and not while a transaction makes the others wait.
+    pub(crate) hash: FileHash,
 }
 
 impl CheckedMeeting {
     /// The file `bytes`, which passed every check, and what was read in it. **Nothing is checked
     /// here**: only the function that checks a file may call this.
     pub fn new(facts: MeetingFacts, bytes: Vec<u8>) -> Self {
-        Self { facts, bytes }
+        Self { facts, hash: FileHash::of(&bytes), bytes }
     }
 
     /// Nothing is checked. Not in the server that is built for use: the feature is for tests.
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn for_tests(facts: MeetingFacts, bytes: Vec<u8>) -> Self {
-        Self { facts, bytes }
+        Self::new(facts, bytes)
+    }
+
+    pub(crate) fn size(&self) -> u64 {
+        u64::try_from(self.bytes.len()).unwrap_or(u64::MAX)
     }
 
     /// As the database holds it: a file is at most 32 MB.
-    fn size(&self) -> i64 {
+    fn stored_size(&self) -> i64 {
         i64::try_from(self.bytes.len()).unwrap_or(i64::MAX)
     }
 }
@@ -87,6 +94,8 @@ pub struct Project {
     pub role: Role,
     pub subscribed: bool,
     pub archived: bool,
+    /// The file of its template, `None` when no owner sent one.
+    pub template: Option<FileHash>,
     /// When the person stops being a member, if nothing changes: their own role has an end, and no
     /// group gives them one here.
     pub ends_at: Option<Time>,
@@ -144,15 +153,40 @@ fn meeting(row: &Row<'_>) -> rusqlite::Result<Meeting> {
 }
 
 /// What an update is compared with.
-struct Entry {
-    id: Id,
-    share_id: Id,
-    shared_by: Id,
-    project: Id,
-    file: FileHash,
-    size: u64,
+pub(crate) struct Entry {
+    pub(crate) id: Id,
+    pub(crate) share_id: Id,
+    pub(crate) shared_by: Id,
+    pub(crate) project: Id,
+    pub(crate) file: FileHash,
+    pub(crate) size: u64,
     exported_at: Time,
 }
+
+impl Entry {
+    /// What a file of this entry's meeting does to it, if it may.
+    fn given(self, meeting: &CheckedMeeting) -> Result<Change, Error> {
+        if meeting.hash == self.file {
+            Ok(Change::Nothing(self))
+        } else if meeting.facts.exported_at <= self.exported_at {
+            Err(Error::Outdated)
+        } else {
+            Ok(Change::Update(self))
+        }
+    }
+}
+
+/// What a file does to the entries.
+pub(crate) enum Change {
+    Create,
+    Update(Entry),
+    /// The same bytes again.
+    Nothing(Entry),
+}
+
+/// Whether something names a file: an entry, or the template of a project.
+pub(crate) const FILE_USED: &str = "SELECT EXISTS (SELECT 1 FROM shared_meeting WHERE file_hash = ?1)
+        OR EXISTS (SELECT 1 FROM project_template WHERE file_hash = ?1)";
 
 impl Store {
     /// A shared file, open, for a member of its project. **The only way to its bytes**, and it
@@ -163,7 +197,8 @@ impl Store {
 
     /// The files the database names.
     pub(crate) fn used_files(db: &rusqlite::Connection) -> Result<HashSet<String>, Error> {
-        Ok(db.prepare("SELECT file_hash FROM shared_meeting")?.query_map([], |row| row.get(0))?.collect::<Result<_, _>>()?)
+        let sql = "SELECT file_hash FROM shared_meeting UNION SELECT file_hash FROM project_template";
+        Ok(db.prepare(sql)?.query_map([], |row| row.get(0))?.collect::<Result<_, _>>()?)
     }
 }
 
@@ -198,27 +233,41 @@ impl<'t> Tx<'t> {
             .optional()?)
     }
 
-    fn write_file(&self, bytes: &[u8]) -> Result<FileHash, Error> {
+    /// Puts a file under its name, from those that were written beside when it is one of them. Whoever gives
+    /// some flushes the names.
+    pub(crate) fn keep_file(&self, hash: FileHash, bytes: &[u8], staged: Option<&Staged<'_>>) -> Result<(), Error> {
+        // Noted first, so that what a failure leaves is looked at when the transaction ends.
+        self.files.borrow_mut().push(hash);
+        if let Some(staged) = staged
+            && staged.name(hash)?
+        {
+            return Ok(());
+        }
         self.store.room_for(bytes.len())?;
-        // Noted before the write, so that even a partial one is looked at when the transaction ends.
-        self.files.borrow_mut().push(FileHash::of(bytes));
-        self.store.files.write(bytes)
+        self.store.files.write(bytes).map(drop)
+    }
+
+    /// A file that an entry or a template stops naming: it goes when the transaction ends, unless another
+    /// names it.
+    pub(crate) fn let_go(&self, file: FileHash) {
+        self.files.borrow_mut().push(file);
     }
 }
 
 impl Proof<'_> {
     /// The project's name and the person's place in it.
     pub fn info(&self) -> Result<Project, Error> {
-        let (name, subscribed, archived, ends_at) = self.tx.db.query_row(
+        let (name, subscribed, archived, ends_at, template) = self.tx.db.query_row(
             "SELECT name, EXISTS (SELECT 1 FROM subscription WHERE project_id = ?1 AND person_id = ?2), archived_at IS NOT NULL,
                  (SELECT g.ends_at FROM project_grant g WHERE g.project_id = ?1 AND g.person_id = ?2
                   AND NOT EXISTS (SELECT 1 FROM group_grant x JOIN group_member m ON m.group_id = x.group_id
-                                  WHERE x.project_id = ?1 AND m.person_id = ?2))
+                                  WHERE x.project_id = ?1 AND m.person_id = ?2)),
+                 (SELECT file_hash FROM project_template WHERE project_id = ?1)
              FROM project WHERE id = ?1",
             [self.project, self.actor.person],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )?;
-        Ok(Project { id: self.project, name, role: self.role, subscribed, archived, ends_at })
+        Ok(Project { id: self.project, name, role: self.role, subscribed, archived, template, ends_at })
     }
 
     /// The entries of the project: ids, dates and who shared each, no content.
@@ -234,7 +283,7 @@ impl Proof<'_> {
     }
 
     /// The entry, only when it is in the project this proof is about.
-    fn entry(&self, entry: Id) -> Result<Entry, Error> {
+    pub(crate) fn entry(&self, entry: Id) -> Result<Entry, Error> {
         self.tx.find_entry("id = ?1 AND project_id = ?2", [entry, self.project])?.ok_or(Error::NotFound)
     }
 
@@ -268,16 +317,30 @@ impl Proof<'_> {
     fn own_entry(&self, share_id: Id, replace_only: bool) -> Result<Option<Entry>, Error> {
         self.need(Right::Contribute)?;
         self.takes_new()?;
+        let mine = self.mine(share_id)?;
+        if mine.is_none() {
+            if replace_only {
+                return Err(Error::NotShared);
+            }
+            self.has_places(1)?;
+        }
+        Ok(mine)
+    }
+
+    /// The person's entry of this share id, if there is one: in this project, or nowhere.
+    pub(crate) fn mine(&self, share_id: Id) -> Result<Option<Entry>, Error> {
         match self.tx.find_entry("shared_by = ?1 AND share_id = ?2", [self.actor.person, share_id])? {
             Some(mine) if mine.project != self.project => Err(Error::Conflict),
-            Some(mine) => Ok(Some(mine)),
-            None if replace_only => Err(Error::NotShared),
-            None => {
-                let count: i64 =
-                    self.tx.db.query_row("SELECT count(*) FROM shared_meeting WHERE project_id = ?1", [self.project], |r| r.get(0))?;
-                if count >= PROJECT_ENTRIES { Err(Error::LimitReached) } else { Ok(None) }
-            }
+            mine => Ok(mine),
         }
+    }
+
+    /// Refuses so many more entries when the project cannot hold them.
+    pub(crate) fn has_places(&self, more: usize) -> Result<(), Error> {
+        let sql = "SELECT count(*) FROM shared_meeting WHERE project_id = ?1";
+        let count: i64 = self.tx.db.query_row(sql, [self.project], |r| r.get(0))?;
+        let after = i64::try_from(more).map_or(i64::MAX, |more| count.saturating_add(more));
+        if after > PROJECT_ENTRIES { Err(Error::LimitReached) } else { Ok(()) }
     }
 
     /// The other entries of this project that have this share id.
@@ -288,14 +351,41 @@ impl Proof<'_> {
     }
 
     fn put(&self, meeting: &CheckedMeeting, replace_only: bool) -> Result<Shared, Error> {
-        let facts = meeting.facts;
-        match self.own_entry(facts.share_id, replace_only)? {
-            Some(mine) => self.update(&mine, meeting),
+        match self.own_entry(meeting.facts.share_id, replace_only)? {
+            Some(mine) => self.update(mine, meeting),
             None => {
-                self.within_limits(meeting.bytes.len().try_into().unwrap_or(u64::MAX), None, true)?;
-                let id = Id::random()?;
-                self.tx.change(|| {
-                    let file = self.tx.write_file(&meeting.bytes)?;
+                self.within_limits(meeting.size(), None, true)?;
+                self.linked(self.apply(&Change::Create, meeting, None)?)
+            }
+        }
+    }
+
+    fn update(&self, old: Entry, meeting: &CheckedMeeting) -> Result<Shared, Error> {
+        let change = old.given(meeting)?;
+        if let Change::Update(old) = &change {
+            self.within_limits(meeting.size(), Some(old.size), old.shared_by == self.actor.person)?;
+        }
+        self.linked(self.apply(&change, meeting, None)?)
+    }
+
+    /// With the other entries of the same meeting.
+    fn linked(&self, shared: Shared) -> Result<Shared, Error> {
+        Ok(Shared { same_as: self.same_meeting(shared.share_id, shared.id)?, ..shared })
+    }
+
+    /// What a file does to the person's own entry of its meeting, for who may share here.
+    pub(crate) fn change_of(&self, meeting: &CheckedMeeting) -> Result<Change, Error> {
+        self.mine(meeting.facts.share_id)?.map_or(Ok(Change::Create), |mine| mine.given(meeting))
+    }
+
+    /// Does `change`, which was allowed, and writes its event. The answer says of no other entry yet.
+    pub(crate) fn apply(&self, change: &Change, meeting: &CheckedMeeting, staged: Option<&Staged<'_>>) -> Result<Shared, Error> {
+        let (facts, file) = (meeting.facts, meeting.hash);
+        self.tx.change(|| {
+            let (id, share_id, status, action) = match change {
+                Change::Create => {
+                    let id = Id::random()?;
+                    self.tx.keep_file(file, &meeting.bytes, staged)?;
                     self.tx.db.execute(
                         "INSERT INTO shared_meeting
                          (id, share_id, shared_by, project_id, file_hash, exported_at, uploaded_at, transcript, started_at, ended_at, size)
@@ -311,60 +401,39 @@ impl Proof<'_> {
                             facts.transcript,
                             facts.started_at,
                             facts.ended_at,
-                            meeting.size()
+                            meeting.stored_size()
                         ],
                     )?;
-                    let record = self.record(Action::MeetingShared);
-                    self.tx.record(&Record { entry: Some(id), share_id: Some(facts.share_id), ..record })?;
-                    let same_as = self.same_meeting(facts.share_id, id)?;
-                    Ok(Shared { id, share_id: facts.share_id, status: Status::Created, file, same_as })
-                })
-            }
-        }
-    }
-
-    fn update(&self, old: &Entry, meeting: &CheckedMeeting) -> Result<Shared, Error> {
-        let facts = meeting.facts;
-        let file = FileHash::of(&meeting.bytes);
-        let status = if file == old.file {
-            Status::Unchanged
-        } else if facts.exported_at <= old.exported_at {
-            return Err(Error::Outdated);
-        } else {
-            Status::Updated
-        };
-        if status == Status::Updated {
-            self.within_limits(meeting.bytes.len().try_into().unwrap_or(u64::MAX), Some(old.size), old.shared_by == self.actor.person)?;
-        }
-        self.tx.change(|| {
-            let mut action = Action::MeetingUnchanged;
-            if status == Status::Updated {
-                action = Action::MeetingUpdated;
-                self.tx.files.borrow_mut().push(old.file);
-                self.tx.write_file(&meeting.bytes)?;
-                self.tx.db.execute(
-                    "UPDATE shared_meeting SET file_hash = ?2, exported_at = ?3, uploaded_at = ?4, transcript = ?5,
-                     started_at = ?6, ended_at = ?7, size = ?8 WHERE id = ?1",
-                    params![
-                        old.id,
-                        file,
-                        facts.exported_at,
-                        self.tx.now,
-                        facts.transcript,
-                        facts.started_at,
-                        facts.ended_at,
-                        meeting.size()
-                    ],
-                )?;
-            }
-            self.tx.record(&Record { entry: Some(old.id), share_id: Some(old.share_id), ..self.record(action) })?;
-            let same_as = self.same_meeting(old.share_id, old.id)?;
-            Ok(Shared { id: old.id, share_id: old.share_id, status, file, same_as })
+                    (id, facts.share_id, Status::Created, Action::MeetingShared)
+                }
+                Change::Update(old) => {
+                    self.tx.let_go(old.file);
+                    self.tx.keep_file(file, &meeting.bytes, staged)?;
+                    self.tx.db.execute(
+                        "UPDATE shared_meeting SET file_hash = ?2, exported_at = ?3, uploaded_at = ?4, transcript = ?5,
+                         started_at = ?6, ended_at = ?7, size = ?8 WHERE id = ?1",
+                        params![
+                            old.id,
+                            file,
+                            facts.exported_at,
+                            self.tx.now,
+                            facts.transcript,
+                            facts.started_at,
+                            facts.ended_at,
+                            meeting.stored_size()
+                        ],
+                    )?;
+                    (old.id, old.share_id, Status::Updated, Action::MeetingUpdated)
+                }
+                Change::Nothing(old) => (old.id, old.share_id, Status::Unchanged, Action::MeetingUnchanged),
+            };
+            self.tx.record(&Record { entry: Some(id), share_id: Some(share_id), ..self.record(action) })?;
+            Ok(Shared { id, share_id, status, file, same_as: Vec::new() })
         })
     }
 
     /// Who shared an entry changes it; once their account is closed, an owner does.
-    fn may_change(&self, entry: &Entry) -> Result<(), Error> {
+    pub(crate) fn may_change(&self, entry: &Entry) -> Result<(), Error> {
         if entry.shared_by == self.actor.person {
             return Ok(());
         }
@@ -395,7 +464,7 @@ impl Proof<'_> {
         if meeting.facts.share_id != old.share_id {
             return Err(Error::InvalidInput("the file is of another meeting"));
         }
-        self.update(&old, meeting)
+        self.update(old, meeting)
     }
 
     /// Removes an entry. Its file goes at once when nothing else uses it. Whoever shared it takes it
@@ -411,7 +480,7 @@ impl Proof<'_> {
             return Err(Error::NotYours);
         };
         self.tx.change(|| {
-            self.tx.files.borrow_mut().push(old.file);
+            self.tx.let_go(old.file);
             self.tx.db.execute("DELETE FROM shared_meeting WHERE id = ?1", [entry])?;
             self.tx.record(&Record { entry: Some(entry), share_id: Some(old.share_id), person, ..self.record(action) })
         })

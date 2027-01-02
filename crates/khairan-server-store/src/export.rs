@@ -1,18 +1,18 @@
-//! `export-all` (docs/design.md, section 4): everything that was shared, as the files the app wrote,
+//! `export-all` (docs/design.md, section 4): everything that was shared, as the files the server keeps,
 //! and a JSON file that says whose they are. The app opens them without any server.
 //!
-//! A folder: `projects/<project id>/<entry id>.khairan`, and `export.json`, written last, which
-//! says that the export is whole. No title and no name is in a path. It is no backup: nothing
-//! restores it.
+//! A folder: `projects/<project id>/<entry id>.khairan`, `project.khairan` beside them for the template
+//! of a project that has one, and `export.json`, written last, which says that the export is whole. No title and
+//! no name is in a path. It is no backup: nothing restores it.
 
 use std::fs;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
-use rusqlite::{Connection, Row};
+use rusqlite::{Connection, OptionalExtension as _, Row};
 
 use crate::audit::{self, Action, json_string};
-use crate::backup::{copy_entry, create, follow, live_row, new_folder, outside, sign_everyone_out, snapshot, sync_directory};
+use crate::backup::{FileOf, copy_named, create, follow, live_row, new_folder, outside, sign_everyone_out, snapshot, sync_directory};
 use crate::rights::forget_ended_roles;
 use crate::value::Time;
 use crate::{Error, FileHash, Id, Operator, Role};
@@ -82,18 +82,25 @@ impl Operator {
 
 const LIST_PARTIAL: &str = "export.json.partial";
 
-/// The path of an entry's file, from the export's folder.
-fn file_path(project: Id, entry: Id) -> String {
-    format!("projects/{project}/{entry}.khairan")
+/// The path of a file, from the export's folder.
+fn file_path(project: Id, of: FileOf) -> String {
+    match of {
+        FileOf::Entry(entry) => format!("projects/{project}/{entry}.khairan"),
+        // No id is this word.
+        FileOf::Template(_) => format!("projects/{project}/project.khairan"),
+    }
 }
 
-/// The entries of one project, 2,000 at most: what is held in memory does not grow with the number
-/// of projects.
-fn entries_of(copy: &Connection, project: Id) -> Result<Vec<(Id, FileHash)>, Error> {
-    Ok(copy
-        .prepare("SELECT id, file_hash FROM shared_meeting WHERE project_id = ?1 ORDER BY id")?
-        .query_map([project], |r| Ok((r.get(0)?, r.get(1)?)))?
-        .collect::<Result<_, _>>()?)
+/// The files of one project, its template and 2,000 entries at most: what is held in memory does not
+/// grow with the number of projects.
+fn files_of(copy: &Connection, project: Id) -> Result<Vec<(FileOf, FileHash)>, Error> {
+    let template = copy
+        .query_row("SELECT file_hash FROM project_template WHERE project_id = ?1", [project], |r| r.get(0))
+        .optional()?
+        .map(|hash| (FileOf::Template(project), hash));
+    let mut entries = copy.prepare("SELECT id, file_hash FROM shared_meeting WHERE project_id = ?1 ORDER BY id")?;
+    let entries = entries.query_map([project], |r| Ok((FileOf::Entry(r.get(0)?), r.get(1)?)))?;
+    Ok(template.into_iter().map(Ok).chain(entries).collect::<Result<_, _>>()?)
 }
 
 struct Export<'a> {
@@ -106,9 +113,9 @@ struct Export<'a> {
 }
 
 impl Export<'_> {
-    fn copy_file(&self, project: Id, named: (Id, FileHash)) -> Result<(), Error> {
+    fn copy_file(&self, project: Id, named: (FileOf, FileHash)) -> Result<(), Error> {
         let target = self.to.join(file_path(project, named.0));
-        copy_entry(self.live, self.copy, &self.files, named, |_| Some(target.clone()))?;
+        copy_named(self.live, self.copy, &self.files, named, |_| Some(target.clone()))?;
         Ok(())
     }
 
@@ -117,11 +124,11 @@ impl Export<'_> {
         let mut projects = self.copy.prepare("SELECT id FROM project ORDER BY id")?;
         for project in projects.query_map([], |r| r.get::<_, Id>(0))? {
             let project = project?;
-            let entries = entries_of(self.copy, project)?;
-            if !entries.is_empty() {
+            let files = files_of(self.copy, project)?;
+            if !files.is_empty() {
                 new_folder(&self.to.join("projects").join(project.to_string()))?;
             }
-            for named in entries {
+            for named in files {
                 self.copy_file(project, named)?;
             }
         }
@@ -129,19 +136,20 @@ impl Export<'_> {
     }
 
     /// Follows what the server did while the files were copied: what was withdrawn or deleted
-    /// leaves the export, what was updated is copied again.
+    /// leaves the export, what was updated is copied again. A meeting moved to another project stays
+    /// where it was in the copy.
     fn catch_up(&self, project: Id) -> Result<(), Error> {
-        for (entry, hash) in entries_of(self.copy, project)? {
-            let target = self.to.join(file_path(project, entry));
-            match live_row(self.live, entry)? {
+        for (of, hash) in files_of(self.copy, project)? {
+            let target = self.to.join(file_path(project, of));
+            match live_row(self.live, of)? {
                 None => {
                     fs::remove_file(target)?;
-                    self.copy.execute("DELETE FROM shared_meeting WHERE id = ?1", [entry])?;
+                    of.leave(self.copy)?;
                 }
                 Some(row) if row.0 != hash => {
                     fs::remove_file(target)?;
-                    follow(self.copy, entry, &row)?;
-                    self.copy_file(project, (entry, row.0))?;
+                    follow(self.copy, of, &row)?;
+                    self.copy_file(project, (of, row.0))?;
                 }
                 Some(_) => {}
             }
@@ -165,18 +173,23 @@ impl Export<'_> {
         while let Some(row) = rows.next()? {
             let (id, name, archived): (Id, String, bool) = (row.get(0)?, row.get(1)?, row.get(2)?);
             let folder = self.to.join("projects").join(id.to_string());
-            if !self.live.prepare("SELECT 1 FROM project WHERE id = ?1")?.exists([id])? {
+            let gone = !self.live.prepare("SELECT 1 FROM project WHERE id = ?1")?.exists([id])?;
+            self.catch_up(id)?;
+            // A project is deleted with its meetings: one that is left was moved to another before, which this
+            // copy may not know. It is exported from where it was.
+            if gone && !self.copy.prepare("SELECT 1 FROM shared_meeting WHERE project_id = ?1")?.exists([id])? {
                 if folder.try_exists()? {
                     fs::remove_dir_all(folder)?;
                 }
                 continue;
             }
-            self.catch_up(id)?;
             if done.projects > 0 {
                 out.write_all(b",")?;
             }
             done.projects += 1;
-            write!(out, "\n{{\"id\":\"{id}\",\"name\":{},\"archived\":{archived},\"groups\":[", text(&name))?;
+            let template = live_row(self.copy, FileOf::Template(id))?.map(|_| text(&file_path(id, FileOf::Template(id))));
+            let template = template.as_deref().unwrap_or("null");
+            write!(out, "\n{{\"id\":\"{id}\",\"name\":{},\"archived\":{archived},\"template\":{template},\"groups\":[", text(&name))?;
             self.groups(&mut out, id)?;
             out.write_all(b"],\"members\":[")?;
             self.members(&mut out, id)?;
@@ -248,7 +261,7 @@ impl Export<'_> {
             Ok(format!(
                 "\n{{\"entry_id\":\"{entry}\",\"share_id\":\"{share_id}\",\"file\":\"{}\",\"shared_by\":{{{}}},\
                  \"uploaded_at\":{},\"exported_at\":{},\"started_at\":{},\"ended_at\":{},\"transcript\":{}}}",
-                file_path(project, entry),
+                file_path(project, FileOf::Entry(entry)),
                 person(r, 0)?,
                 time(6)?,
                 time(7)?,
@@ -318,10 +331,22 @@ mod tests {
             self.store.transaction(Time::now(), |tx| tx.authorize_entry(&self.ada, entry, Right::Read)?.withdraw(entry)).unwrap();
         }
 
+        fn other_project(&self, name: &str) -> Id {
+            self.store.transaction(Time::now(), |tx| Ok(tx.create_project(&self.ada, name)?.project())).unwrap()
+        }
+
+        fn move_to(&self, entry: Id, to: Id) {
+            let moved = self.store.transaction(Time::now(), |tx| {
+                let to = tx.authorize(&self.ada, to, Right::Contribute)?;
+                tx.authorize_entry(&self.ada, entry, Right::Read)?.move_to(entry, &to, |_| Ok(true))
+            });
+            moved.unwrap();
+        }
+
         /// What the export holds of an entry: its file, if there is one, and that the list agrees.
         fn exported(&self, to: &Path, entry: Id) -> Option<String> {
             let listed = fs::read_to_string(to.join("export.json")).unwrap().contains(&entry.to_string());
-            let file = fs::read_to_string(to.join(file_path(self.project, entry))).ok();
+            let file = fs::read_to_string(to.join(file_path(self.project, FileOf::Entry(entry)))).ok();
             assert_eq!(listed, file.is_some(), "the list and the files disagree");
             file
         }
@@ -366,6 +391,21 @@ mod tests {
     }
 
     #[test]
+    fn a_template_is_exported_as_it_is_now() {
+        for (after_the_copy, deleted) in [(false, false), (true, false), (false, true), (true, true)] {
+            let server = Server::new();
+            server.give_template("the first context");
+            let change = || if deleted { server.delete_project() } else { server.give_template("the second context") };
+            let (to, _) = if after_the_copy { server.export(|| {}, change) } else { server.export(change, || {}) };
+            let path = file_path(server.project, FileOf::Template(server.project));
+            let listed = fs::read_to_string(to.join("export.json")).unwrap();
+            assert_eq!(listed.contains(&format!("\"template\":\"{path}\"")), !deleted, "{listed}");
+            let file = fs::read_to_string(to.join(path)).ok();
+            assert_eq!(file.as_deref(), (!deleted).then_some("the second context"), "after the copy: {after_the_copy}");
+        }
+    }
+
+    #[test]
     fn a_project_deleted_meanwhile_is_not_in_it() {
         for after_the_copy in [false, true] {
             let server = Server::new();
@@ -377,6 +417,72 @@ mod tests {
             assert_eq!((done.projects, done.meetings), (0, 0), "after the copy: {after_the_copy}");
             assert_eq!(server.exported(&to, entry), None);
             assert!(!fs::read_to_string(to.join("export.json")).unwrap().contains(&server.project.to_string()));
+            assert!(!to.join("projects").join(server.project.to_string()).exists());
+        }
+    }
+
+    /// A meeting that stays on the server all along is in the export, wherever it goes meanwhile and whatever
+    /// becomes of the project it leaves.
+    #[test]
+    fn a_meeting_moved_meanwhile_is_in_it() {
+        /// How the meeting travels, from the project of the server to one that was there before.
+        type Route = fn(&Server, Id, Id);
+        let routes: [(&str, Route); 4] = [
+            ("to a project that was there", |server, entry, there| server.move_to(entry, there)),
+            ("to a new project", |server, entry, _| server.move_to(entry, server.other_project("Ocelot"))),
+            ("twice", |server, entry, there| {
+                server.move_to(entry, there);
+                server.move_to(entry, server.other_project("Ocelot"));
+            }),
+            ("there and back", |server, entry, there| {
+                server.move_to(entry, there);
+                server.move_to(entry, server.project);
+            }),
+        ];
+        for (route, travel) in routes {
+            for (after_the_copy, deleted) in [(false, false), (true, false), (false, true), (true, true)] {
+                let back = route == "there and back";
+                if back && deleted {
+                    continue;
+                }
+                let server = Server::new();
+                let there = server.other_project("Lynx");
+                server.give_template("the context");
+                let moved = server.share(Id::random().unwrap(), 1, "moved");
+                let stayed = server.share(Id::random().unwrap(), 1, "stayed");
+                let change = || {
+                    travel(&server, moved, there);
+                    if deleted {
+                        server.delete_project();
+                    }
+                };
+                let (to, done) = if after_the_copy { server.export(|| {}, change) } else { server.export(change, || {}) };
+                let what = format!("{route}, after the copy: {after_the_copy}, project deleted: {deleted}");
+                assert_eq!(server.exported(&to, moved).as_deref(), Some("moved"), "{what}");
+                assert_eq!(server.exported(&to, stayed).as_deref(), (!deleted).then_some("stayed"), "{what}");
+                assert_eq!((done.projects, done.meetings), (2, if deleted { 1 } else { 2 }), "{what}");
+                // What was deleted with the project is not in it.
+                let template = file_path(server.project, FileOf::Template(server.project));
+                let listed = fs::read_to_string(to.join("export.json")).unwrap();
+                assert_eq!((listed.contains(&template), to.join(&template).exists()), (!deleted, !deleted), "{what}");
+            }
+        }
+    }
+
+    /// The project that a meeting came from is deleted, and then the meeting is withdrawn: nothing is left to export.
+    #[test]
+    fn a_meeting_moved_then_withdrawn_is_not_in_it() {
+        for after_the_copy in [false, true] {
+            let server = Server::new();
+            let entry = server.share(Id::random().unwrap(), 1, "minutes");
+            let change = || {
+                server.move_to(entry, server.other_project("Ocelot"));
+                server.delete_project();
+                server.withdraw(entry);
+            };
+            let (to, done) = if after_the_copy { server.export(|| {}, change) } else { server.export(change, || {}) };
+            assert_eq!((done.projects, done.meetings), (0, 0), "after the copy: {after_the_copy}");
+            assert_eq!(server.exported(&to, entry), None);
             assert!(!to.join("projects").join(server.project.to_string()).exists());
         }
     }

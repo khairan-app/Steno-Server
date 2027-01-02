@@ -162,6 +162,8 @@ function said(event: HistoryEvent): string {
       return t('{by} a rouvert le projet.', vars);
     case 'role_removed':
       return event.by?.id === event.person?.id ? t('{by} a quitté le projet.', vars) : t('{by} a retiré {person} du projet.', vars);
+    case 'template_taken':
+      return t('{by} a envoyé le modèle du projet, avec son contexte.', vars);
     case 'meeting_removed':
       return t('{by} a retiré une réunion partagée par {person}.', vars);
     default:

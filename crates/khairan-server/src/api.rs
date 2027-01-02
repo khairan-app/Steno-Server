@@ -15,7 +15,7 @@ use axum::extract::{Extension, Path, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, put};
+use axum::routing::{delete, get, post, put};
 use futures_util::stream;
 use khairan_server_store::{
     Account, Actor, Error, FileHash, Id, Limit, MANIFEST_ENTRIES, MANIFEST_PROJECTS, Meeting, Project, Right, Role, SAME_MEETING, Store,
@@ -28,6 +28,7 @@ use tokio::time::Instant;
 use crate::data::Data;
 use crate::directory::Directory;
 use crate::http::{self, Fault, Info, Limits, Log, guard, routes};
+use crate::khairan_file::title_enters;
 use crate::limits::{Limited, Reached};
 use crate::metrics::Metrics;
 use crate::oauth::Clock;
@@ -38,6 +39,9 @@ use crate::team_settings::{self, TeamSettings};
 const SYNC_INTERVAL: (u64, u64) = (1_800, 86_400);
 /// What the app accepts of a manifest; the two counts are the store's.
 const MANIFEST_BYTES: usize = 16 * 1024 * 1024;
+
+/// The type of a `.khairan` file.
+const KHAIRAN: &str = "application/x-khairan";
 
 /// How much of a file is in memory at once, per download.
 const CHUNK: usize = 64 * 1024;
@@ -101,6 +105,8 @@ pub fn app(
         .route("/api/v1/projects", get(projects).post(create_project))
         .route("/api/v1/subscriptions/{project_id}", put(subscribe).delete(unsubscribe))
         .route("/api/v1/meetings/{entry}", delete(withdraw))
+        .route("/api/v1/meetings/{entry}/move", post(move_meeting))
+        .route("/api/v1/projects/{id}/file", get(template_file).put(upload::share_project))
         .route("/api/v1/projects/{id}/meetings/{share_id}", put(upload::share))
         .route("/api/v1/meetings/{entry}/file", get(meeting_file).put(upload::replace))
         .route("/api/v1/sync", get(sync))
@@ -199,6 +205,8 @@ impl Refusal {
             Error::Erased => (StatusCode::CONFLICT, "erased", "the person's name was erased"),
             Error::Archived => (StatusCode::CONFLICT, "archived", "the project is archived"),
             Error::HasOwner => (StatusCode::CONFLICT, "has_owner", "the project has an owner"),
+            // The code of an upload, for the same rule.
+            Error::ExcludedTitle => (StatusCode::UNPROCESSABLE_ENTITY, "excluded_title", "the title holds a word the company excludes"),
             Error::NotShared => (StatusCode::PRECONDITION_FAILED, "not_shared", "no entry to replace"),
             Error::InvalidInput(_) => (StatusCode::BAD_REQUEST, "invalid_request", "the request cannot be read"),
             _ => return None,
@@ -372,6 +380,28 @@ async fn withdraw(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// `POST /api/v1/meetings/{entry}/move`.
+async fn move_meeting(
+    State(api): State<Arc<Api>>,
+    Extension(actor): Extension<Actor>,
+    Path(entry): Path<String>,
+    body: Bytes,
+) -> Result<StatusCode, Refusal> {
+    let entry = id(&entry)?;
+    // Unknown fields are ignored, as the contract says.
+    let target = serde_json::from_slice::<Value>(&body).ok().and_then(|body| body.get("project_id")?.as_str().map(str::to_owned));
+    let target = id(&target.ok_or(Refusal(Error::InvalidInput("a meeting moves to a project")))?)?;
+    let rules = api.uploads.rules.clone();
+    let moved = move |tx: &Tx<'_>| {
+        let from = tx.authorize_entry(&actor, entry, Right::Read)?;
+        // Whose it is comes first: who may not move it learns nothing of the other project.
+        from.may_move(entry)?;
+        from.move_to(entry, &tx.authorize(&actor, target, Right::Contribute)?, |file| title_enters(file, &rules))
+    };
+    api.data.run(move |store| store.transaction(Time::now(), moved)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 fn etag(hash: FileHash) -> String {
     format!("\"sha256:{hash}\"")
 }
@@ -404,23 +434,57 @@ async fn meeting_file(
         .data
         .run(move |store| store.transaction(Time::now(), |tx| tx.authorize_entry(&actor, entry, Right::Read)?.meeting(entry)))
         .await?;
-    let tag = etag(meeting.file);
-    if holds(&headers, &tag) {
-        return Ok((StatusCode::NOT_MODIFIED, [(header::ETAG, tag)]).into_response());
-    }
-    let kind = (header::CONTENT_TYPE, "application/x-khairan".to_owned());
-    if method == Method::HEAD {
-        return Ok((StatusCode::OK, [kind, (header::ETAG, tag)]).into_response());
+    if let Some(answer) = without_content(meeting.file, &method, &headers) {
+        return Ok(answer);
     }
     // Asks again, writes the event, and gives the file only once the event is on disk.
+    download(&api, move |store| store.read_meeting_file(Time::now(), &actor, entry)).await
+}
+
+/// `GET /api/v1/projects/{id}/file`: the template, as [`meeting_file`] gives a meeting.
+async fn template_file(
+    State(api): State<Arc<Api>>,
+    Extension(actor): Extension<Actor>,
+    Path(project): Path<String>,
+    method: Method,
+    headers: HeaderMap,
+) -> Result<Response, Refusal> {
+    let project = id(&project)?;
+    let device = actor.device.ok_or(Refusal(Error::Unauthorized))?;
+    if let Err(limited) = api.limited.files.take(device, (api.clock)()) {
+        return Ok(limited.answer());
+    }
+    let template =
+        api.data.run(move |store| store.transaction(Time::now(), |tx| tx.authorize(&actor, project, Right::Read)?.template())).await?;
+    if let Some(answer) = without_content(template.ok_or(Refusal(Error::NotFound))?, &method, &headers) {
+        return Ok(answer);
+    }
+    download(&api, move |store| store.read_template_file(Time::now(), &actor, project)).await
+}
+
+/// The answer to who holds this file already, or only asks what it is.
+fn without_content(file: FileHash, method: &Method, headers: &HeaderMap) -> Option<Response> {
+    let tag = etag(file);
+    if holds(headers, &tag) {
+        return Some((StatusCode::NOT_MODIFIED, [(header::ETAG, tag)]).into_response());
+    }
+    (method == Method::HEAD).then(|| (StatusCode::OK, [(header::CONTENT_TYPE, KHAIRAN.to_owned()), (header::ETAG, tag)]).into_response())
+}
+
+/// Sends the file that `read` opens once its event is written.
+async fn download(
+    api: &Api,
+    read: impl FnOnce(&Store) -> Result<(FileHash, std::fs::File), Error> + Send + 'static,
+) -> Result<Response, Refusal> {
     let (hash, file, length) = api
         .data
         .run(move |store| {
-            let (hash, file) = store.read_meeting_file(Time::now(), &actor, entry)?;
+            let (hash, file) = read(store)?;
             let length = file.metadata()?.len();
             Ok((hash, file, length))
         })
         .await?;
+    let kind = (header::CONTENT_TYPE, KHAIRAN.to_owned());
     // A piece at a time: many slow downloads cannot fill the memory.
     let pieces = stream::try_unfold(tokio::fs::File::from_std(file), |mut file| async move {
         let mut piece = vec![0; CHUNK];
@@ -503,7 +567,8 @@ impl Listed {
                                 "transcript": m.transcript, "same_as": same_as })
                     })
                     .collect();
-                json!({ "id": project.id.to_string(), "name": project.name, "role": role(project.role), "template_etag": null,
+                json!({ "id": project.id.to_string(), "name": project.name, "role": role(project.role),
+                        "template_etag": project.template.map(|file| format!("sha256:{file}")),
                         "meetings": meetings })
             })
             .collect();

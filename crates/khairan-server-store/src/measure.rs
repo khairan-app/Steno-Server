@@ -6,6 +6,7 @@
 //!
 //! Their figures are in docs/design.md, section 4.
 
+use std::cell::RefCell;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -238,6 +239,62 @@ fn how_long_a_project_of_two_thousand_meetings_takes_to_delete() {
     let took = start.elapsed();
     println!("deleting {MEETINGS} files of 50 kB: {took:?} on the connection, {committed:?} of it before the commit");
     assert_eq!(fs::read_dir(world.root.0.join("data").join("files")).unwrap().count(), 0);
+}
+
+/// The largest project file there may be, and one of a year of meetings, each an hour with its transcript.
+#[test]
+#[ignore = "a measure, run by hand in a release build"]
+fn how_long_the_others_wait_while_a_whole_project_is_shared() {
+    let world = world(50_000);
+    for (what, count, size) in [("as many as there may be", MEETINGS, 16_000), ("a year", 950, 18_000)] {
+        let project = world.store.transaction(Time::now(), |tx| Ok(tx.create_project(&world.owner, "Made-up")?.project())).unwrap();
+        let ids: Vec<Id> = (0..count).map(|_| Id::random().unwrap()).collect();
+        // Each version of each meeting has bytes of its own.
+        let file = |version: i64| {
+            let meetings = ids.iter().map(|share_id| {
+                let mut bytes = format!("{share_id} {version} ").into_bytes();
+                bytes.resize(size, b'x');
+                let exported_at = Time::from_millis(version);
+                let facts = MeetingFacts { share_id: *share_id, exported_at, transcript: true, started_at: None, ended_at: None };
+                CheckedMeeting::new(facts, bytes)
+            });
+            CheckedProject::new(format!("template {version}").into_bytes(), meetings.collect())
+        };
+        for (how, version) in [("new", 1), ("all updated", 2), ("nothing changed", 2)] {
+            let (file, stop) = (file(version), AtomicBool::new(false));
+            thread::scope(|scope| {
+                let reader = scope.spawn(|| {
+                    let mut latencies = Vec::new();
+                    for entry in world.entries.iter().cycle() {
+                        if stop.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        latencies.push(read(&world, &world.people[0], *entry).0);
+                    }
+                    latencies.sort_unstable();
+                    latencies
+                });
+                thread::sleep(Duration::from_millis(500));
+                let asked = RefCell::new(Vec::new());
+                let clock = || {
+                    asked.borrow_mut().push(Instant::now());
+                    Time::now()
+                };
+                world.store.share_project(clock, &world.owner, project, &file).unwrap();
+                let (end, asked) = (Instant::now(), asked.into_inner());
+                stop.store(true, Ordering::Relaxed);
+                let waits = reader.join().unwrap();
+                println!(
+                    "{what}, {count} files of {size} bytes, {how}: {:?} in all, {:?} of it in the transaction that writes; \
+                     a read meanwhile: median {:?}, longest {:?}",
+                    end - asked[0],
+                    end - asked[1],
+                    at(&waits, 50),
+                    at(&waits, 100)
+                );
+            });
+        }
+    }
 }
 
 /// The events of a log at the size the pages have to hold up to.

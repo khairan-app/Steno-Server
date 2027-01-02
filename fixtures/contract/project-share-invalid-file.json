@@ -1,0 +1,24 @@
+{
+  "about": "A meeting file where a project is shared.",
+  "answer": {
+    "body": {
+      "error": {
+        "code": "invalid_file",
+        "message": "not a file this request can share"
+      }
+    },
+    "headers": {
+      "content-type": "application/json"
+    },
+    "status": 422
+  },
+  "request": {
+    "file": "UEsDBBQAAAAIAAAAIQDN5nNrngAAAPEAAAANAAAAbWFuaWZlc3QuanNvbkVOywrCMBC85yuWPduSRBHNrQf/wJMiJZitBNskJEEK4r9LmopzGJjHDvtmADj4OOmMCjBlch43xXxRTNY7VCAW/bTOlMpElK171BLNwcdMpq/nkst9I2Qj5ZkfFeeK80st6hD6/yLKVrSiJomcoVjMzmg4zXoKI9UoR+3SPdpQxgc9Jlrs9YOECq4MAAD5imahXaHDT67YIgO4sc8XUEsDBBQAAAAIAAAAIQDZKNfPkgAAAOYAAAAyAAAAbWVldGluZ3MvMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAzLmpzb25FysEKwjAQBNBfkTmnsFYRzR9496RIWZoVgzGGZFsR8d/FkuIcBt4wb5QrZ+m8gwXVNFOtf7WdWbOCgXoNAot9HCWquEWW0csTBkU5q7iOFRYttZuGlg21B9pZIkt0hIFEVx9xCMGg5xA6Tml2Ge53zq+ZWS4F9nQ2cNL74h+xknv9oyThm+SqxFl97xNHnZbPF1BLAQIUAxQAAAAIAAAAIQDN5nNrngAAAPEAAAANAAAAAAAAAAAAAACkgQAAAABtYW5pZmVzdC5qc29uUEsBAhQDFAAAAAgAAAAhANko18+SAAAA5gAAADIAAAAAAAAAAAAAAKSByQAAAG1lZXRpbmdzLzAwMDAwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwMy5qc29uUEsFBgAAAAACAAIAmwAAAKsBAAAAAA==",
+    "headers": {
+      "authorization": "Bearer {access_token}",
+      "content-type": "application/x-khairan"
+    },
+    "method": "PUT",
+    "path": "/api/v1/projects/{project_id}/file"
+  }
+}

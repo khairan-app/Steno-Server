@@ -175,6 +175,14 @@ function said(event: LogEvent): string {
       return t('{by} a retiré une réunion de son partage.', vars);
     case 'meeting_removed':
       return t('{by} a retiré une réunion partagée par {person}.', vars);
+    case 'meeting_moved_out':
+      return self ? t('{by} a déplacé une réunion vers un autre projet.', vars) : t('{by} a déplacé vers un autre projet une réunion partagée par {person}.', vars);
+    case 'meeting_moved_in':
+      return self ? t('{by} a déplacé une réunion d’un autre projet vers celui-ci.', vars) : t('{by} a déplacé d’un autre projet vers celui-ci une réunion partagée par {person}.', vars);
+    case 'template_taken':
+      return t('{by} a envoyé le modèle du projet, avec son contexte.', vars);
+    case 'template_fetched':
+      return t('L’application de {by} a reçu le modèle du projet.', vars);
     case 'file_fetched':
       return t('L’application de {by} a reçu une réunion.', vars);
     case 'everything_exported':

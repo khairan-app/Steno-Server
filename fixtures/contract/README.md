@@ -17,7 +17,8 @@ app repository.
 - Header names are in lower case. A request body of `application/x-www-form-urlencoded` is written as
   its fields. A JSON body is written as JSON, any other body as text, and `null` is no body.
 - The `.khairan` file of a share or an update is not in `body` but in `request.file`, in base64: the bytes to send as
-  they are, with the headers given. Each is a small made-up meeting, good or made wrong for the case.
+  they are, with the headers given. Each is a small made-up meeting or project, good or made wrong for the case.
+  The template that the server gives back is in `answer.file` in the same way, in the place of `body`.
 - `request.headers` are those that matter. `answer.headers` are those the app may read
   (`content-type`, `etag`, `location`, `retry-after`, `www-authenticate`, and where it matters
   `cache-control` and `content-length`); the others are not listed.
@@ -31,8 +32,8 @@ app repository.
 
 ## What is not here yet
 
-- **The project file** (`PUT /projects/{id}/file`), **the template** (`GET /projects/{id}/file`), which the
-  server writes from it, and **the move** (`POST /meetings/{entry}/move`) are not built.
+- **A move to a project that is full** (`409 storage_full`, `"limit": "project"`): the server answers it for now, and the
+  contract does not list that code for this route yet (`docs/design.md`, section 7).
 - Running the app's command line against this server waits for the app's side (#50).
 
 ## Writing them again

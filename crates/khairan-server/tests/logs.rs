@@ -26,7 +26,7 @@ use std::time::Duration;
 use axum::Router;
 use axum::routing::get;
 use common::Folder;
-use khairan_format::{KIND_MEETING, Manifest, SharedMeeting, SharedSpeaker, write};
+use khairan_format::{KIND_MEETING, KIND_PROJECT, Manifest, SharedMeeting, SharedSpeaker, write};
 use khairan_server::config::Policy;
 use khairan_server::data::maintain;
 use khairan_server::http::{Info, Limits, Log, guard, panic_report, serve};
@@ -145,6 +145,26 @@ async fn logs_hold_no_content() {
         let target = format!("/api/v1/projects/{project}/meetings/{}", files::id(1));
         let answer = world.send_bytes("PUT", &target, &app, &file).await;
         assert_eq!((answer.status, answer.body.contains(MARKER)), (status, false), "{}", answer.body);
+    }
+
+    // The whole project in a file, its template read back, and the meeting moved to another.
+    let mut template = files::project();
+    (template.template.name, template.template.context) = (MARKER.to_owned(), MARKER.to_owned());
+    let listed = Manifest { sender: Some(MARKER.to_owned()), ..files::manifest(KIND_PROJECT, vec![files::id(1)]) };
+    let speakers = vec![SharedSpeaker { label: MARKER.to_owned(), display_name: MARKER.to_owned() }];
+    let target = format!("/api/v1/projects/{project}/file");
+    let mut entry = String::new();
+    for (speakers, status) in [(vec![], 200), (speakers, 422)] {
+        let file = write(&listed, Some(&template), &[SharedMeeting { speakers, ..meeting() }]).unwrap();
+        let answer = world.send_bytes("PUT", &target, &app, &file).await;
+        assert_eq!((answer.status, answer.body.contains(MARKER)), (status, false), "{}", answer.body);
+        entry = answer.json()["meetings"][0]["id"].as_str().map_or(entry, str::to_owned);
+    }
+    assert_eq!(world.get(&target, &app).await.status, 200);
+    let made = world.send("POST", "/api/v1/projects", &app, &named).await;
+    let to = json!({ "project_id": made.json()["id"], MARKER: MARKER }).to_string();
+    for (to, status) in [(to, 204), (json!({ "project_id": MARKER }).to_string(), 404)] {
+        assert_eq!(world.send("POST", &format!("/api/v1/meetings/{entry}/move"), &app, &to).await.status, status);
     }
 
     // What the provider or the browser says back of a refused sign-in is theirs too.

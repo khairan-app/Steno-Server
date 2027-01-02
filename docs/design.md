@@ -111,7 +111,7 @@ repository; this table lists them so that nothing falls between the two reposito
 
 | # | Guarantee | App (app repository) | Server (this repository) | Server test (Proposal) |
 |---|---|---|---|---|
-| G1 | No audio on the server | Sends only `.khairan` files, which never hold audio | Accepts only a `.khairan` file whose archive holds exactly `manifest.json`, `project.json` (project file) and the listed `meetings/<uuid>.json`; any other entry, any non-JSON entry, any other upload refuses the whole file. No other upload endpoint exists. | `upload_rejects_extra_entry` (an `.m4a`, `.ogg`, `.wav` or random bytes added to a valid file), `upload_rejects_non_zip` |
+| G1 | No audio on the server | Sends only `.khairan` files, which never hold audio | Accepts only a `.khairan` file whose archive holds exactly `manifest.json`, `project.json` (project file) and the listed `meetings/<uuid>.json`; any other entry, any non-JSON entry, any other upload refuses the whole file. No other endpoint takes a file. | `upload_rejects_extra_entry` (an `.m4a`, `.ogg`, `.wav` or random bytes added to a valid file), `upload_rejects_non_zip` |
 | G2 | Nothing sent without the user's action | Sends only when the user presses for it; the periodic fetch never shares, updates or withdraws, and a shared meeting that changed is only offered for an update (section 7) | Never asks the app for content; the sync feed only lists what to fetch | (app repository) |
 | G3 | No confidential meeting or project, no aside | Export already refuses confidential meetings and projects, and leaves asides out | Refuses a project file whose template is confidential; refuses a meeting whose title holds an excluded word of the team settings that apply to that project | `upload_rejects_confidential_template`, `upload_rejects_excluded_title`, `move_rejects_excluded_title` |
 | G4 | Transcript only when ticked, and never when forbidden | Transcript unticked by default; the box is hidden when the server forbids it | Refuses `segments`, `notes`, `chapters` or `speakers` when `manifest.transcript` is false; refuses any of them, and `transcript: true`, when the policy forbids transcripts | `upload_rejects_segments_without_flag`, `upload_rejects_transcript_when_forbidden` |
@@ -126,11 +126,11 @@ G1 and G4 cover the fields the server knows. A field that was added to the forma
 ignored, as the contract says (Between versions), and left out of the file it keeps. Section 7 (Upload checks) says
 what G1 does not see.
 
-Of the server's side, G1, G3 and G4 hold on the two routes that take a file, those of a meeting (#43). Their tests are
-those of the table, on the reading of a file, and `upload_rejects_audio_api`, `upload_rejects_confidential_api`,
-`upload_rejects_transcript_api` and `upload_rejects_password_api`, on the routes. A project file and its template
-(`upload_rejects_confidential_template` is on the reading alone), and moving a meeting with its test
-`move_rejects_excluded_title`, are not built.
+Of the server's side, G1, G3 and G4 hold on the three routes that take a file, those of a meeting and that of a whole
+project (#43). Their tests are those of the table, on the reading of a file, and on the routes `upload_rejects_audio_api`,
+`upload_rejects_confidential_api`, `upload_rejects_transcript_api` and `upload_rejects_password_api` for a meeting,
+`a_project_is_held_to_what_a_meeting_is` and `a_server_without_transcripts_takes_a_project_without_them` for a project.
+Moving a meeting takes no file: its title is looked at again (`move_rejects_excluded_title`).
 
 Every server test above is written in the pull request that implements the guarantee (`AGENTS.md`).
 
@@ -168,6 +168,10 @@ the company's reverse proxy or by the server itself.
   imports them with its existing rules (updates by `exported_at`, narrowing of project templates, merge). One current
   version per meeting: an update replaces the previous file, which is deleted. No version history (privacy: a withdrawn
   or corrected sentence must not linger).
+- **The template of a project is a file too** (#43): a project file without a meeting, written by the server from the
+  last one an owner shared, addressed by its SHA-256 and named by one row (`project_template`). It holds the project's
+  base context, so it is content: read by the members, each read an event, in no log line, and gone with the project.
+  One version, as for a meeting.
 - **Metadata in a database**: the server's own id, people, groups, projects, role grants, shared meetings (their own
   id, share id, who shared it, project, current file hash, `exported_at`, whether the transcript is in it, start and end
   times), links between recordings of the same meeting, devices and tokens, policies, team
@@ -307,11 +311,14 @@ the key and the audit chain. One line per damage, by id or number, never a title
 with it what it shared (#119): files the app opens without any server. The folder is made as a backup's
 is. It holds:
 
+- `projects/<project id>/project.khairan`, the project's template, when it has one: the app opens it as a project
+  without a meeting;
 - `projects/<project id>/<entry id>.khairan`, each stored file byte for byte, checked against its hash
   while it is copied. The entry's id and not the share id: two people may have shared the same file into
   one project. No title and no name is in a path;
 - `export.json`, **written last**: what says that the export is whole. It starts with `version` (1),
-  `made_at`, `server_version` and `server_name`, then `projects`: `id`, `name`, `archived`; `groups`
+  `made_at`, `server_version` and `server_name`, then `projects`: `id`, `name`, `archived`; `template`, the
+  path of that file or `null`; `groups`
   (the groups of the directory with a role there: `id`, `name`, `role`); `members` (`id`, `name`,
   `email`, `account_closed`, `role`, the one they have; `direct_role`, the one given by name or `null`;
   `ends_at`, when that one ends or `null`; who holds a role that had ended is not listed for it;
@@ -320,8 +327,7 @@ is. It holds:
   It is **for people and scripts to read, not a format to import**: nothing reads it back.
 
 It holds no audit log (`audit export` does that), no device, sign-in, key or token: it is made from a
-snapshot signed out as a backup is, which is removed before `export.json` is written. No file is kept
-beside a project today.
+snapshot signed out as a backup is, which is removed before `export.json` is written.
 
 The log gets `everything_exported`, by the operator, **before the first file is written**: if it cannot
 be written, nothing is exported (G7). The event stays when the export then fails. The administrator role
@@ -331,6 +337,13 @@ No lock is held while the files are copied. A meeting withdrawn or a project del
 runs is not in the result, `export.json` included, and one updated meanwhile is copied as it is now:
 the live database is asked about each one again as the list is written. A file that is missing or does
 not match its hash, or a full disk, fails the command, which removes the folder.
+
+**An export that succeeds holds every meeting that was on the server from the start of the command to its end**,
+wherever it was moved meanwhile: to a project that was there, to one created since, or several times. It is in the
+project where it was when the command started. When that project was deleted since, the project is still in the
+result, with its name and members of then, no template, and only the meetings that had left it. A deleted project
+that no meeting had left is not in it. What is shared or created while the command runs is not in it
+(`a_meeting_moved_meanwhile_is_in_it`, `a_meeting_moved_then_withdrawn_is_not_in_it`).
 
 It is not a backup: `restore` does not take it.
 
@@ -354,6 +367,10 @@ audit log go on. It is a constant, not a key: a file is at most 32 MB and an eve
 leaves a large company reading for weeks while the operator makes room. **If an audit event cannot be
 written, nothing is read** (G7), and a failed write leaves no temporary file and no half entry.
 
+The free space is looked at before a share writes its files, and what others are writing is not counted. Two projects
+that arrive together can both pass and leave a little less than 1 GiB: by what the server holds in memory of the files
+it receives at most, 128 MB (section 12).
+
 **Storage limits** (**decided on 2026-12-27**, #108): the operator may set how much a project, a person and
 the whole server hold, with `max_project_mb`, `max_person_mb` and `max_server_mb` under `[policy]`, in
 megabytes of 1,048,576 bytes. The three are optional and **none is set by default**: the 1 GiB above protects
@@ -366,6 +383,14 @@ every server already. A value that could not take one file of the largest size i
   `409 storage_full` with `"limit": "project"`, `"person"` or `"server"`. The reserve above answers the same,
   with `"server"`: who shares reads that the server is full, not that it is broken, and the operator's log and
   metrics tell the two apart.
+- **A whole project counts as a whole** (#43): what its meetings add, less what they replace, in one transaction. The
+  order of its meetings decides nothing, and one that has no room refuses the file.
+- **A template counts in no limit** (#43). There is one for a project, under **250 kB**: its context has 60,000
+  characters at most, and no character takes more than four bytes
+  (`the_longest_template_takes_so_much_and_no_more`). A thousand projects with the longest hold a quarter of a gigabyte.
+  The 1 GiB above holds for it as for any file.
+- **Moving a meeting** (#43) changes what two projects hold, and neither what the person nor what the server does: the
+  target project's limit alone is looked at. **Provisional**: see section 7.
 - **It deletes nothing.** Lowering a limit below what is stored only stops what is new. An update no larger
   than the file it replaces is taken, and so is an unchanged file. An owner who updates what somebody who left
   had shared is held to the project's and the server's limits, not to their own.
@@ -401,6 +426,22 @@ serves calls in the order they come (`queue.rs`), and nothing waits for more tha
 this size therefore ends, in minutes, without errors. **If that is too slow** (not measured on a Linux
 server), the proposal is to commit the events of the reads that are waiting together, one transaction
 for several events, each read still answered after its commit; the log itself would not change.
+
+**Sharing a whole project** (#43) writes as many files as it has meetings, each of which waits for the drive. They are
+written between two transactions, under names that nothing knows yet, and nobody waits for them; the second transaction
+asks for the rights and the limits again, names the files and writes the rows and the events. Measured on the same
+machine (`measure.rs`), with somebody reading all along:
+
+| | In all | In the transaction that writes, so at most what the others wait |
+|---|---|---|
+| A year of meetings, 950 files of 18 kB, new | 8 to 9 s | 0.15 to 0.19 s |
+| The same, each updated | 8 to 9 s | 0.20 to 0.27 s |
+| As many as there may be, 2,000 files of 16 kB, new | 17 to 20 s | 0.31 to 0.33 s |
+| The same, each updated | 17 to 19 s | 0.37 to 0.43 s |
+| The same, nothing changed | 0.11 to 0.12 s | 0.09 s |
+
+Most of it is macOS waiting for the drive, 9 ms a file. A crash in between leaves files that no row names, which the
+next start removes; a refusal removes them before it is answered.
 
 **Deleting a project** of 2,000 meetings with files of 50 kB, on the same machine, holds the connection
 for **0.3 s**, once: 5 ms up to the commit, the rest removing the files. They go before the connection
@@ -445,7 +486,8 @@ may read already, are shown as theirs.
 | `person` | id, OIDC issuer + subject (unique), display name, email, closed at, server role (`member` or `admin`), source (`oidc`, `scim`, `manual`) |
 | `directory_group` | id, value the provider sends, name people read: the groups an administrator chose |
 | `group_member` | person, group |
-| `project` | id, name, project share id (from a project file, nullable), created by, created at, archived at, policy overrides |
+| `project` | id, name, created by, created at, archived at, policy overrides |
+| `project_template` | project, file hash: the last template an owner sent. No row when there is none |
 | `project_grant`, `group_grant` | project, person or group, role (`reader`, `contributor`, `owner`), granted by, at |
 | `shared_meeting` | id (the entry of the contract), share id, shared by (person), project, file hash, `exported_at`, uploaded at, transcript included, started at, ended at, title (for the index only). Unique: (shared by, share id) |
 | `same_meeting` | link between two shared meetings recognised as the same meeting, how (automatic or by a person), by whom |
@@ -708,11 +750,13 @@ Project roles (a person's role is the highest of their own grant and their group
 | read its meetings (API, sync, web, MCP, AI) | ✓ | ✓ | ✓ | ✗ |
 | subscribe to it | ✓ | ✓ | ✓ | ✗ |
 | share a meeting into it | | ✓ | ✓ | ✗ |
-| update or move a meeting they shared | | ✓ | ✓ | ✗ |
+| update a meeting they shared | | ✓ | ✓ | ✗ |
+| move a meeting they shared, to a project where they contribute | ✓ | ✓ | ✓ | ✗ |
 | withdraw a meeting they shared | ✓ | ✓ | ✓ | ✗ |
 | update, withdraw or move what a person who left had shared | ✗ | ✗ | ✓ | ✗ |
 | remove someone else's meeting otherwise (Q12) | ✗ | ✗ | ✓ | ✗ |
 | update or move someone else's meeting otherwise | ✗ | ✗ | ✗ | ✗ |
+| read the project's template | ✓ | ✓ | ✓ | ✗ |
 | set or replace the project's template (#105) | ✗ | ✗ | ✓ | ✗ |
 | grant and remove roles, rename the project | | | ✓ | ✓ |
 | archive and reopen the project | | | ✓ | ✗ |
@@ -788,7 +832,7 @@ Project roles (a person's role is the highest of their own grant and their group
   - Reading it writes no event, unlike everything one person did: an administrator reads nothing there that
     the members of each project do not already say.
 - **The history of a project** is for its owners and for administrators: who was added, changed or
-  removed, its renaming, archiving and reopening, and the meetings an owner removed, with who had shared
+  removed, its renaming, archiving and reopening, each template an owner sent, and the meetings an owner removed, with who had shared
   them and never a title; by whom, as an owner or as an administrator, newest first. It is read from the
   audit log, which holds ids; names are put in when it is shown. An index of those actions alone serves
   it, so that a page does not take longer as the log grows with every file fetched.
@@ -806,6 +850,10 @@ Project roles (a person's role is the highest of their own grant and their group
   who shares the same file makes an entry of their
   own: they block nobody, and the server says « shared by », never « author », since it knows who
   shared and not who recorded.
+- **A move asks for a right in each of the two projects** (#43), in one transaction: to be who shared the meeting, or an
+  owner of its project once they have left, and to contribute to the target. Whose the meeting is comes first, so that
+  who may not move it learns nothing of the target; a target one may not read answers as one that does not exist. Each
+  project gets an event, which does not name the other.
 - **Removal**: a person removed from a project (directly, or by leaving a group) is refused on their
   next request, and the sync feed no longer lists the project's meetings, which tells the app to
   delete its copies. A computer that never reaches the server again, or that signed out before,
@@ -820,8 +868,10 @@ Project roles (a person's role is the highest of their own grant and their group
   manifest and `sharer_left` stays `true`. Their roles, groups and subscriptions go, and the names of their
   computers. What stays is the id of the person and those of their devices, for the log and for the answer to
   a closed account. It cannot be undone, and the account cannot be reopened. The shared files do not change:
-  a name written inside a meeting stays until the meeting is corrected or removed. Backups made before still
-  hold the name. One event, `person_erased`, by id.
+  a name written inside a meeting stays until the meeting is corrected or removed, and one in the template of a
+  project until an owner sends another or the project is deleted, whoever wrote it. Each file also keeps its `sender`,
+  a name written in the app, which may not be that of the person who shared it, and a project its name.
+  Backups and exports made before still hold the name. One event, `person_erased`, by id.
   - **A closed account stays closed.** Issuer and subject are replaced by their HMAC-SHA-256 with
     `token.key`, under a label of its own, which backups hold with the database. Every sign-in computes it and
     looks for it in the same query as issuer and subject: one HMAC and one index lookup more.
@@ -830,7 +880,7 @@ Project roles (a person's role is the highest of their own grant and their group
 - **Withdrawing everything a person shared** (#87): an administrator, on a closed account only, erased or not.
   Every entry, in every project, archived ones included: rows and files at once, one `meeting_removed` per
   entry, which the project's owners see. The administrator sees how many meetings in how many projects, never
-  a title (G6). It is cut into transactions of 50, so that others get the store between two. If the server
+  a title (G6). The template of a project is not an entry: it stays, whoever sent it. The withdrawal is cut into transactions of 50, so that others get the store between two. If the server
   stops in the middle, what was not reached stays, each withdrawn entry is logged, and asking again finishes.
   Measured with 10,000 meetings while five others receive files, on a 14-core ARM laptop that was busy with
   other work (load about 25, macOS): 20 to 26 seconds, and another request waits 0.1 s typically, 0.4 s at most.
@@ -979,17 +1029,30 @@ once in the log, without the address: behind an undeclared proxy, everyone is co
 
 **Projects and meetings**
 
-- The move (`POST /api/v1/meetings/{entry}/move`) keeps the entry, its file and who shared it. It
-  applies the checks of the target project (role, excluded titles, size of the project).
+- **The move** (`POST /api/v1/meetings/{entry}/move`, built, #43) keeps the entry, its file and who shared it. It
+  applies the checks of the target project: role, archived or not, 2,000 meetings, title. The company may have excluded a
+  word of the title since the meeting was shared: the server reads it again in the stored file, which is no read by
+  anybody and has no event. Leaving an archived project is allowed, entering one is not. A meeting that is in the target
+  already answers `204`: nothing is checked, nothing changes and **no event is written**.
+- **No limit of its own on the move.** No bytes are sent and little is read, but each move writes two events. Somebody
+  who contributes to two projects can move a meeting of theirs back and forth in a loop, and make the log grow as fast
+  as the server answers. The log says who it is each time. A project that is full, in meetings or in size, takes none.
+- **Provisional: a move to a project that has no room** under the company's limit answers `409 storage_full` with
+  `"limit": "project"`. The contract does not list that code for this route yet, and the maintainer has not confirmed
+  it. One call in the store decides it (`Proof::project_has_room`, in `moving.rs`), with its test
+  (`a_full_project_takes_no_meeting_from_another`).
 - Once a person's account is closed, a project owner may update, withdraw and move what they shared;
   `shared_by` does not change.
-- The template of a project (`GET /api/v1/projects/{id}/file`) is a project file with no meeting: the
-  server writes it from the last project file an owner shared, so it writes `.khairan` files too, not only reads
-  them (section 12).
+- The template of a project (`GET /api/v1/projects/{id}/file`, built, #43) is a project file with no meeting: the
+  server writes it from the last project file an owner shared, `exported_at` and `sender` included, and always says that
+  it holds no transcript. Its `etag` is the `template_etag` of the manifest. Who has it already, or asks with `HEAD`,
+  reads nothing and makes no event. `404` when no owner sent one.
 - **The template is the owners'** (#105). It holds the project's base context, which the app gives to the AI of
   everybody who subscribes: instructions, unlike the text of a meeting. A contributor's project file shares its
-  meetings and leaves the template as it is, and the answer says so. A template set or replaced is an event of the
-  project. Test: `contributor_cannot_replace_template`.
+  meetings and leaves the template as it is, and the answer says so. The role that counts is that of the transaction
+  that writes. A template is an event of the project each time an owner sends one, even the same. The last one sent is
+  kept, whatever date its file has: the contract orders the versions of a meeting, not those of a template. Test:
+  `contributor_cannot_replace_template`.
 - The team settings are sent in a format no higher than the app asks for (section 8).
 
 ### Upload checks
@@ -1030,8 +1093,27 @@ apply all of this list, in this order.
 4. **The store**: one transaction asks for the rights, compares the versions, counts what is held, writes the file and
    the audit event. Nothing touches the disk before, not even a temporary file.
 
+**Built for a whole project** (#43): `PUT /api/v1/projects/{id}/file` goes through the same four steps, and is taken
+whole or refused whole.
+
+- **Each meeting goes through what a meeting goes through.** `khairan_file::check_project` has the app's reader say that
+  the file is valid as a whole, without keeping what it reads. Then it makes, of each meeting, the file that would have
+  been sent for it alone, and gives it to `check_meeting`. So there is one way in, one meeting at a time in memory, and
+  the same bytes: the same content is `unchanged` from one route to the other
+  (`a_meeting_is_unchanged_from_one_route_to_the_other`). The template goes the same way, as a project file without a
+  meeting.
+- **One meeting at fault refuses the file**, by whichever rule. A clock that is ahead is said last, when nothing else is
+  wrong. Nothing of a refused file stays: no meeting, no template, no file on the disk, no event.
+- **The store asks twice** (section 4): a first transaction refuses what can be before the disk is touched, the files are
+  written, and a second transaction asks everything again. What changed in between counts.
+- An event for each meeting, as if they had been shared one by one, and one for the template.
+- A project without a meeting is valid, and brings its template. From a contributor, whose template is left aside, it
+  changes nothing and **no event is written**: the answer is `200`, with `"template": "kept"` and no meeting.
+
 `shared_by` is the person of the token: the file's `sender` is free text and decides nothing. `If-Match: *` asks for a
-replacement only, and any other value is refused (`400`) rather than taken for a plain share.
+replacement only, and any other value is refused (`400`) rather than taken for a plain share. That is for a meeting. **On
+a project, `If-Match` is not read**: the contract gives a project file no such check. A meeting that an owner had removed
+comes back with it, answered `created`, and the app says so.
 
 | What is refused | Answer | `rule` in the log and the metrics |
 |---|---|---|
@@ -1039,11 +1121,12 @@ replacement only, and any other value is refused (`400`) rather than taken for a
 | Of a later version of the format | `422 unsupported_format` | `newer_format` |
 | Protected by a password | `422 protected_file` | `protected` |
 | Something else than the expected entries (G1) | `422 invalid_file` | `unexpected_content` |
-| A confidential template (G3; project files only) | `422 confidential` | `confidential` |
+| A confidential template (G3), whatever route the file is sent to | `422 confidential` | `confidential` |
 | An excluded title (G3) | `422 excluded_title` | `excluded_title` |
 | A transcript that was not ticked (G4) | `422 invalid_file` | `transcript_not_ticked` |
 | A transcript when they are forbidden (G4) | `422 transcript_forbidden` | `transcript_forbidden` |
-| A project file, or another meeting than the one named | `422 invalid_file` | `another_meeting` |
+| A project file, or another meeting than the one named, where a meeting is shared | `422 invalid_file` | `another_meeting` |
+| A meeting file where a project is shared | `422 invalid_file` | `not_a_project` |
 | Dated more than 5 minutes ahead, by minutes or by years | `422 clock_ahead` | `clock_ahead` |
 | Anything else that is not a valid file | `422 invalid_file` | `invalid` |
 | By the store: `forbidden`, `not_found`, `not_yours`, `not_shared`, `archived`, `conflict`, `outdated`, `limit_reached`, `storage_full` | its own | the same word |
@@ -1184,7 +1267,7 @@ titles (G3) is applied to every file that is received (section 7).
 
 **Proposal**:
 
-- Events: sign-in and sign-out, device created or revoked; meeting shared, updated, moved, withdrawn, taken over by an owner; account closed or opened again, name erased; data restored from a backup;
+- Events: sign-in and sign-out, device created or revoked; meeting shared, updated, withdrawn, taken over by an owner; meeting moved, one event in each project (`meeting_moved_out`, `meeting_moved_in`), neither of which names the other; template sent by an owner (`template_taken`) or given to an app (`template_fetched`); account closed or opened again, name erased; data restored from a backup;
   file fetched by the app; everything exported by the operator; meeting opened in the web view; MCP tool call returning content; AI
   question and the meetings it used; project archived, reopened or deleted; meeting removed by an owner
   (with who had shared it); role granted or removed;
@@ -1671,14 +1754,14 @@ nobody.
 | `GET /api/v1/me`, `/api/v1/projects`, `/api/v1/team-settings` | none | a token |
 | `POST /api/v1/projects`, `POST /web/api/projects` | `projects_created` | who may create one |
 | `PUT`, `DELETE /api/v1/subscriptions/{id}` | none | a manifest of 500 projects and 50,000 meetings at most |
-| `DELETE /api/v1/meetings/{entry}` | none | |
-| `GET /api/v1/meetings/{entry}/file` | `files` | 32 MB a file, sent in pieces of 64 KiB |
+| `DELETE /api/v1/meetings/{entry}`, `POST /api/v1/meetings/{entry}/move` | none | a move reads the start of one stored file and writes two events (section 7) |
+| `GET /api/v1/meetings/{entry}/file`, `GET /api/v1/projects/{id}/file` | `files` | 32 MB a file, sent in pieces of 64 KiB |
 | `GET /api/v1/sync` | `sync_interval` | 16 MB |
 | `GET /web/api/…`: `me`, `sessions`, `projects`, a project, its history (50 events a page), `admin/…` | none | a session; `admin/…` for administrators |
 | `GET /web/api/people` | `people_search` | three characters, twenty answers, a project one manages |
 | every other method under `/web/api/…` | none | a session and its CSRF token |
 | `GET /metrics` | none | its own listener |
-| `PUT /api/v1/projects/{id}/meetings/{share_id}`, `PUT /api/v1/meetings/{entry}/file` | `uploads`, `uploads_reading_time`, `uploads_in_progress` | the table below |
+| `PUT /api/v1/projects/{id}/meetings/{share_id}`, `PUT /api/v1/meetings/{entry}/file`, `PUT /api/v1/projects/{id}/file` | `uploads`, `uploads_reading_time`, `uploads_in_progress` | the table below |
 
 #### What an upload may cost (#43)
 
@@ -1701,7 +1784,7 @@ reading frees nothing early. The reading has a thread of its own, and every othe
 These two and `uploads_in_progress` have no window: each writes one line a minute at most for a person.
 
 **Time, measured** (`what_an_upload_costs_to_check`, by hand, release build, Apple M4 Max running macOS): to read a file,
-write it again and read that. About twenty shapes were tried; these are the two ordinary ones and the slowest of each kind.
+write it again and read that. About twenty shapes were tried; these are the ordinary ones and the slowest of each kind.
 
 | The file | Received | Decompressed | Time |
 |---|---|---|---|
@@ -1712,29 +1795,41 @@ write it again and read that. About twenty shapes were tried; these are the two 
 | Accents only | 673 kB | 128 MB | 0.47 s |
 | Words that compress badly | 30 MB | 63 MB | 1.1 s |
 | Two letters at random | 20 MB | 128 MB | 3.1 s |
-| **Three letters at random**, the slowest found | 30 MB | 128 MB | **3.9 s** |
+| Three letters at random, the slowest found of one meeting | 30 MB | 128 MB | 3.9 s |
+| 200,000 sentences of three letters at random | 28 MB | 125 MB | 3.8 s |
+| **A year of a project**: 950 meetings of an hour with their transcripts, 115 kB each | 17 MB | 109 MB | **1.9 s** |
+| A project of 2,000 meetings of three letters at random | 30 MB | 120 MB | 3.7 s |
+| A project of one meeting of three letters at random | 30 MB | 128 MB | 4.3 s |
+| **The same, by a clock that is ahead**, the slowest found | 30 MB | 128 MB | **7.6 s** |
 
-Compressing the file that is kept is what the last two cost.
+Compressing the file that is kept is what the files of random letters cost. A project is read once more than a meeting,
+for the app's reader to say that it is valid as a whole; by a clock that is ahead, it is written once more too.
 
 **Memory, measured on the program that is shipped**: `.github/image-test.sh` takes it out of the image at each change,
-on the Linux machines of the CI, and `upload_memory` sends it 68 files made to be heavy, by 40 people. Above 512 MiB, the
+on the Linux machines of the CI, and `upload_memory` sends it 80 files made to be heavy, by 40 people. Above 512 MiB, the
 change is refused. A release is not measured again: its commit is one that the CI passed.
 
 | On Linux, in MiB | arm64 | amd64 |
 |---|---|---|
 | At rest | 5 | 6 |
-| After each file | 8 to 9 | 9 to 10 |
+| After each file | 8 to 11 | 9 to 12 |
 | At most, 30 files of one letter all along, one after the other, then two at a time 15 times | 313 | 314 |
-| At most, with the other shapes, and three files of 30 MB at once | **404 to 405** | **405 to 406** |
+| At most, 200,000 sentences of one letter | 405 | 406 |
+| At most, the same of letters at random, 27 MB received, and three files of 30 MB at once | 430 | 431 |
+| At most, that meeting in a project, by a clock that is ahead or not, or with a false size, and a year of a project | **432** | **433** |
+| At most, three such projects at once: one is read, two wait with 27 MB each | **485** | **486** |
 
 The 200,000 sentences are what takes the most. Dated by a clock that is ahead, a file is read twice, and takes no more.
+A project takes no more than its largest meeting alone: each meeting is set apart, still compressed, and the file received
+is let go before the first is read. What a file says of the size of its meetings is not believed: one that says it
+falsely takes one more MiB. Kept until the end, the file received made it 512 on amd64.
 
 The binary is linked with musl, whose allocator gives back what a reading frees. **That of macOS keeps it**: the same
 program built there grew to 3.7 GB over thirty files, and came down later by itself. A server built on a Mac is for
 trying. A build with glibc was not measured.
 
-**Why one at a time**: the worst reading makes the process 425 MB (406 MiB). With 128 MB of files received and 165 MB for
-the rest of the service (5,000 people, `operating.md`, measured on a Mac), that is 720 MB by addition. **1 GB of memory**
+**Why one at a time**: the worst reading makes the process 454 MB (433 MiB). With 128 MB of files received and 165 MB for
+the rest of the service (5,000 people, `operating.md`, measured on a Mac), that is 747 MB by addition. **1 GB of memory**
 is what `operating.md` recommends; a second reading at once would go past it.
 
 **What one person can take.** Turns go around the people who wait: a file waits for the one being read, and for one of
@@ -1743,13 +1838,17 @@ to its end:
 
 - **Who shares never meets it.** At the rate of 30 files a minute, 300 ordinary files take 1 s in 10 minutes, and 300
   meetings of eight hours take 5 s. On a processor four times slower, 4 s and 19 s.
-- **The worst use is a small part of one processor.** 30 s and one file of 3.9 s in 600 s are 6 % of a core; on a
-  processor four times slower, 30 s and 16 s are 8 %. The windows do not slide: twice that can come in a row, across two
+- **A real project is not refused for it** (#43). The time is looked at before a file is read, never in the middle: the
+  first project of a person passes however slow the machine. A year of meetings takes 1.9 s, so a person sends fifteen
+  such projects in 10 minutes, and four on a processor four times slower.
+- **The worst use is a small part of one processor.** 30 s and one file of 7.6 s in 600 s are 6 % of a core; on a
+  processor four times slower, 30 s and 30 s are 10 %. The windows do not slide: twice that can come in a row, across two
   of them.
-- **The others wait a few seconds**, for eight such files in 10 minutes, and not all day.
+- **The others wait a few seconds**, for eight such files of a meeting in 10 minutes or five of a project, and not all
+  day.
 
-**The day a company starts** (2,000 a day, 30 a minute): 300 meetings take a person 10 minutes, and a whole project,
-2,000 meetings, 67 minutes. A file that is refused stays counted, or a
+**The day a company starts** (2,000 a day, 30 a minute): 300 meetings sent one by one take a person 10 minutes. A whole
+project is one file, up to 32 MB: a year of meetings with their transcripts. A file that is refused stays counted, or a
 script that is always refused would have no limit.
 
 **Who holds room and sends nothing.** A large file has its room once more than a megabyte of it came: to announce it is
@@ -1821,7 +1920,7 @@ never a branch) and raised by hand: `deny.toml` lets that one address in. It bri
 `khairan-protocol`, of the same repository. `crates/khairan-server/src/khairan_file.rs` is the one way
 in: bytes, then the content with the fields the reader knows checked, or a refusal: too large, written by
 a newer Khairan, protected by a password, holding something else than its text (#39), invalid, four for the
-company's rules (#42: G3 and G4), and two for the request (#43: another meeting, a clock ahead), all in section 7. The
+company's rules (#42: G3 and G4), and three for the request (#43: another meeting, not a project, a clock ahead), all in section 7. The
 reader's limits are the app's, and no password is ever tried. Reading takes some three times what the file decompresses to
 in memory, so one file is read at once (What an upload may cost). The crate writes the file that is kept, too.
 
@@ -1834,13 +1933,14 @@ notice. **When `rev` is raised** to a commit that changed it or its tables, a te
 the cases follow.
 
 A file that is read is not an upload that is checked: what depends on the request and on the clock is in
-`khairan_file::check_meeting`, the one way from the bytes received to what the store takes.
+`khairan_file::check_meeting`, the one way from the bytes received to what the store takes, which `check_project` gives
+each meeting of a project to.
 
 ## Threat model
 
 Before any first release this section is reviewed again with the implemented code, and
 `SECURITY.md` completed. It was read against the code on 2026-12-27 (#54), for what was built then: not for the
-upload of meetings, whose rows were written with it since (#43), nor for search, the MCP endpoint or the company's AI,
+upload of meetings and projects nor for the move, whose rows were written with them since (#43), nor for search, the MCP endpoint or the company's AI,
 which are not built.
 
 **No independent review before the first version** (**decided on 2026-12-27**, #93): a pre-release is published first,
@@ -1892,9 +1992,9 @@ has reviewed the server. That changes the day somebody does: `SECURITY.md` then 
 | Another account on the host | Reads the data, the secret or the configuration, or changes what the server is told | Data directory and what is written from it private; secret file private; a configuration or authority file that a group or others can write refused, and so are these three files under a folder that others can write to, unless its mount is read-only. Residual: a member of a folder's group can replace a file in it; in a container, who may write to the folder on the host is not seen | `a_new_data_directory_and_its_files_are_private`, `a_data_directory_others_can_read_is_refused`, `a_data_directory_inside_a_world_writable_place_is_refused`, `a_secret_file_that_others_can_reach_is_refused`, `a_configuration_file_that_a_group_or_others_can_write_is_refused`, `an_authority_file_that_a_group_or_others_can_write_is_refused`, `a_file_in_a_folder_that_others_can_write_is_refused_with_what_to_do`, `a_link_does_not_hide_where_a_file_is`, `others_write_into_a_folder_by_its_mode_unless_its_mount_is_read_only` |
 | A member, about what others did | Reads who received a meeting that is not theirs, or what the log says of somebody else | « My trace » answers about the session's own person only: no request names one; who received a meeting is told to who shared it, and to anybody else it is as none | `only_who_shared_a_meeting_is_told_who_received_it`, `removing_somebodys_meeting_does_not_make_it_ones_own` |
 | An administrator | Erases the name of somebody still there, or erases to hide what they did | A closed account only, and an event of the log; the log keeps its ids, so what was done stays joined to one account. Residual: it cannot be undone | `only_an_administrator_erases_and_only_a_closed_account_once` |
-| A contributor, or a forged client | Uploads audio, a confidential meeting, a transcript that was not ticked | Upload checks G1, G3, G4; a refused file is never stored, and one that is taken is written again from what was read. Project files are not taken yet. Residual: sound written as text, words of the meeting quoted in the summary or a decision, a meeting that only its author's computer knows to be confidential (section 7) | `upload_rejects_extra_entry`, `upload_rejects_non_zip`, `a_meeting_that_is_not_listed_is_refused`, `a_project_in_a_meeting_file_is_refused`, `bytes_that_belong_to_no_entry_are_refused`, `an_extra_field_counted_in_the_data_is_refused`, `what_hides_inside_an_entry_is_not_seen`, `what_hides_in_a_file_is_not_kept_and_the_same_content_is_unchanged`, `upload_rejects_audio_api`, `upload_rejects_confidential_api`, `upload_rejects_transcript_api`, `upload_rejects_password_api`, `upload_rejects_what_is_not_the_meeting_it_names`, `upload_rejects_confidential_template`, `upload_rejects_excluded_title`, `a_title_is_excluded_when_the_app_says_so`, `titles_are_compared_with_the_rule_of_the_pinned_commit`, `excluded_titles_that_are_not_a_list_of_texts_are_refused_with_their_line`, `upload_rejects_segments_without_flag`, `upload_rejects_transcript_when_forbidden` |
+| A contributor, or a forged client | Uploads audio, a confidential meeting, a transcript that was not ticked | Upload checks G1, G3, G4; a refused file is never stored, and one that is taken is written again from what was read. Each meeting of a project file goes through the same check, and one refused refuses the file. Residual: sound written as text, words of the meeting quoted in the summary or a decision, a meeting that only its author's computer knows to be confidential (section 7) | `upload_rejects_extra_entry`, `upload_rejects_non_zip`, `a_meeting_that_is_not_listed_is_refused`, `a_project_in_a_meeting_file_is_refused`, `bytes_that_belong_to_no_entry_are_refused`, `an_extra_field_counted_in_the_data_is_refused`, `what_hides_inside_an_entry_is_not_seen`, `what_hides_in_a_file_is_not_kept_and_the_same_content_is_unchanged`, `upload_rejects_audio_api`, `upload_rejects_confidential_api`, `upload_rejects_transcript_api`, `upload_rejects_password_api`, `upload_rejects_what_is_not_the_meeting_it_names`, `a_project_is_held_to_what_a_meeting_is`, `a_server_without_transcripts_takes_a_project_without_them`, `move_rejects_excluded_title`, `upload_rejects_confidential_template`, `upload_rejects_excluded_title`, `a_title_is_excluded_when_the_app_says_so`, `titles_are_compared_with_the_rule_of_the_pinned_commit`, `excluded_titles_that_are_not_a_list_of_texts_are_refused_with_their_line`, `upload_rejects_segments_without_flag`, `upload_rejects_transcript_when_forbidden` |
 | A contributor, or a forged client | Uploads a malicious file (zip bomb, huge fields, path tricks, invalid UTF-8) | The app's bounded reader (sizes, entries, decompressed size, field limits); only the entries the manifest lists, under their exact names; what can be no part of such a file refused before anything is decompressed; entry names never used as paths; files stored by hash; one file read at a time, within the memory of section 12; one file of each person in the line, and so much reading time for each. Residual: whoever sends files made to be slow makes the others wait for one of them at a time, a few seconds each, up to that time | `an_extra_entry_is_refused_before_anything_is_decompressed`, `a_name_close_to_an_expected_one_is_refused`, `an_entry_given_twice_is_refused`, `a_header_that_differs_from_the_directory_is_refused`, `entries_that_share_their_bytes_are_refused`, `an_entry_that_holds_more_than_it_declares_is_invalid`, `an_archive_with_too_many_entries_is_too_large`, `an_archive_that_decompresses_past_the_limit_is_too_large`, `a_field_over_its_limit_makes_the_file_invalid`, `what_is_not_a_khairan_file_is_invalid`, `the_others_are_served_while_a_file_is_read`, `a_file_being_read_keeps_its_place_when_its_client_leaves`, `turns_go_around_the_people_who_wait`, `a_person_has_so_much_reading_time_and_then_comes_back`, `the_memory_of_uploads_is_bounded`, `the_room_of_ordinary_files_is_bounded`, `files_made_to_be_heavy_take_so_much_memory_and_no_more`, `the_same_bytes_are_one_private_file_named_by_their_hash` |
-| A contributor | Replaces or withdraws someone else's meeting | Only the person who shared an entry updates it, except a project owner once they have left; a project owner may also remove it, and the log says whose it was. Moving an entry is not built | `the_pages_withdraw_nothing_that_somebody_else_shared`, `nobody_replaces_or_blocks_the_entry_of_another_and_only_an_owner_removes_it`, `an_owner_does_not_change_what_another_shared`, `an_owner_takes_over_what_a_person_who_left_had_shared`, `an_owner_updates_what_somebody_who_left_had_shared`, `who_may_not_share_is_told_before_sending_the_file`, `who_is_removed_while_sending_shares_nothing`, `an_owner_removes_what_another_shared_and_the_log_says_whose_it_was` |
+| A contributor | Replaces or withdraws someone else's meeting | Only the person who shared an entry updates it, except a project owner once they have left; a project owner may also remove it, and the log says whose it was. The same people move it, and must contribute to the target | `only_who_shared_it_moves_a_meeting_or_an_owner_once_they_left`, `the_target_is_a_project_one_contributes_to`, `one_meeting_that_cannot_be_kept_refuses_the_project`, `what_changed_while_a_project_was_sent_counts`, `the_pages_withdraw_nothing_that_somebody_else_shared`, `nobody_replaces_or_blocks_the_entry_of_another_and_only_an_owner_removes_it`, `an_owner_does_not_change_what_another_shared`, `an_owner_takes_over_what_a_person_who_left_had_shared`, `an_owner_updates_what_somebody_who_left_had_shared`, `who_may_not_share_is_told_before_sending_the_file`, `who_is_removed_while_sending_shares_nothing`, `an_owner_removes_what_another_shared_and_the_log_says_whose_it_was` |
 | An owner, or whoever holds their session | Removes what others shared, or deletes the project | Owners only, the deletion from the pages only, with the CSRF token; each is an event. Those who shared keep their own meetings. Residual: no undo but restoring a backup | `only_an_owner_removes_what_another_shared`, `only_an_owner_archives_reopens_and_deletes`, `the_app_cannot_end_a_project`, `a_deletion_is_asked_in_one_way_only` |
 | An administrator | Destroys a project that is not theirs | Only one with no owner whose account is open. Residual: they can close the owners' accounts or take their role away first, and then delete; the log holds each step, as an administrator | `an_administrator_deletes_only_a_project_with_no_owner_whose_account_is_open`, `an_owner_named_meanwhile_stops_the_administrator`, `an_administrator_who_takes_the_owners_away_first_is_logged_at_each_step` |
 | An administrator | Opens again the account of somebody who left | The account gives nothing by itself: the person must pass the company's provider again. Roles removed meanwhile stay removed; the event names the administrator | `an_administrator_opens_a_closed_account_again`, `a_reopened_account_gets_no_device_back`, `a_reopened_administrator_is_one_again_only_if_the_directory_says_so` |
@@ -1902,7 +2002,7 @@ has reviewed the server. That changes the day somebody does: `SECURITY.md` then 
 | A reader | Shares a fetched copy into another project | The app does not send fetched copies, nor what was merged from them. Residual: a forged client, or an export opened elsewhere; the entry and the audit log name who shared it | The app repository |
 | A reader | Has their own AI agent, a cloud service included, read what colleagues shared | Allowed (#104), and said to whoever shares. Residual: what is shared leaves the company through the agents its members chose, until a setting forbids it | The app repository |
 | A contributor | Fakes the name of who shared | `shared_by` comes from the authenticated person, never from the file's free-text `sender` | `a_meeting_is_shared_updated_and_read_back`, `the_manifest_lists_what_one_subscribed_to_and_has_the_same_bytes_when_nothing_changed` |
-| A contributor | Writes instructions for other people's AI, in the project's base context | Only an owner sets the template; the change is an event; the app shows the context before its first use (contract). Residual: an owner can | Templates are not built |
+| A contributor | Writes instructions for other people's AI, in the project's base context | Only an owner sets the template; the change is an event; the app shows the context before its first use (contract). Residual: an owner can | `contributor_cannot_replace_template`, `what_changed_while_a_project_was_sent_counts` |
 | Meeting text | Prompt injection into the company's AI or an MCP client | Meeting text passed as data with clear boundaries; the AI has no tools and no write access; answers are text only; retrieval limited to the asker's rights, so an injected instruction cannot widen what the AI sees | The AI and MCP are not built |
 | A name from outside (a person, a project, a group, the company, a computer) | Becomes markup, another line, or a text that reads otherwise than it is written | Cleaned of control and direction characters when it comes in; shown as text only; escaped in the pages the server writes itself; download names are fixed by the server; the log holds ids only | `a_name_from_outside_holds_nothing_that_changes_how_it_reads`, `what_the_provider_says_about_a_person_is_cleaned_and_only_displayed`, `a_server_name_that_reads_otherwise_than_it_is_written_is_refused`, `the_page_is_in_french_or_english_and_escapes_the_name`, `names from outside are text, on one line, cut, and an address may be missing`, `the_log_holds_ids_only` |
 | The web interface | Cross-site scripting from meeting text | The pages escape all text and build none of it as markup; Content Security Policy of its own origin only; no third-party script. No meeting is shown yet: the sanitizer for Markdown comes with it | `a_page_of_the_application_has_the_strict_headers_and_is_never_cached`, `a violation of the policy would be seen` |

@@ -10,24 +10,28 @@ use crate::value::Id;
 
 /// The actions a project's history shows, as SQL: the query and its partial index are built from
 /// this one list, without which a page would walk every event of the project. SQLite uses the
-/// index only for that exact list. After a release, a new action takes a migration that makes the
-/// index again.
+/// index only for that exact list: a new action takes a migration that makes the index again.
 macro_rules! history_actions {
     () => {
         "('project_created', 'project_renamed', 'project_archived', 'project_reopened', 'role_granted', \
           'role_changed', 'role_removed', 'role_end_changed', 'role_ended', 'meeting_removed', \
           'group_role_granted', 'group_role_changed', 'group_role_removed', 'role_gained_by_group', \
-          'role_changed_by_group', 'role_lost_by_group')"
+          'role_changed_by_group', 'role_lost_by_group', 'template_taken')"
     };
 }
 pub(crate) use history_actions;
 
-pub(crate) const MIGRATIONS: &[&str] = &[concat!(
-    include_str!("migrations/0001_first_slice.sql"),
-    "CREATE INDEX audit_event_history ON audit_event (project, seq) WHERE action IN ",
-    history_actions!(),
-    ";"
-)];
+/// The index of a project's history, for the list as it is now. The last migration that says it counts.
+macro_rules! history_index {
+    () => {
+        concat!("CREATE INDEX audit_event_history ON audit_event (project, seq) WHERE action IN ", history_actions!(), ";")
+    };
+}
+
+pub(crate) const MIGRATIONS: &[&str] = &[
+    concat!(include_str!("migrations/0001_first_slice.sql"), history_index!()),
+    concat!(include_str!("migrations/0002_project_template.sql"), history_index!()),
+];
 
 /// The version the database is at. Read before anything is changed: a database of a newer version
 /// is left as it is.

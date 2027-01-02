@@ -18,8 +18,10 @@ mod limits;
 mod measure;
 mod meetings;
 mod members;
+mod moving;
 mod operator;
 mod policy;
+mod projects;
 mod queue;
 mod rights;
 mod sessions;
@@ -42,7 +44,7 @@ use rusqlite::{Connection, TransactionBehavior};
 
 pub use access::{Access, PersonAccess, Reason};
 pub use audit::{DEFAULT_RETENTION, Export, Interface, Kind, Verification};
-pub use backup::{Damage, check_backup, restore};
+pub use backup::{Damage, FileOf, check_backup, restore};
 pub use directory::{DIRECTORY_WORD_LASTS, Due, Held, Word};
 pub use erasure::SharedCount;
 pub use error::Error;
@@ -54,6 +56,7 @@ pub use meetings::{CheckedMeeting, MANIFEST_ENTRIES, MANIFEST_PROJECTS, Meeting,
 pub use members::{AdminPerson, AdminProject, Event, Found, HISTORY_PAGE, History, Member, Named, OwnRole};
 pub use operator::{Operator, Person};
 pub use policy::{Creators, Rules};
+pub use projects::{CheckedProject, SharedProject};
 pub use rights::{Administration, Proof, Right, Role};
 pub use sessions::{Opened, SESSION_IDLE, SESSION_LIFETIME, Session};
 pub use state::{Usage, is_read_only};
@@ -199,7 +202,7 @@ impl Store {
         // Committed or rolled back: a file that was written or let go, and that nothing names, goes.
         // The outcome is decided: a failure here only leaves a file for the next start.
         for hash in files {
-            let used = db.query_row("SELECT EXISTS (SELECT 1 FROM shared_meeting WHERE file_hash = ?1)", [hash], |r| r.get(0));
+            let used = db.query_row(meetings::FILE_USED, [hash], |r| r.get(0));
             if matches!(used, Ok(false)) {
                 self.files.remove(hash);
             }

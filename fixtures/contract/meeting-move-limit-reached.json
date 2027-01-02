@@ -1,0 +1,26 @@
+{
+  "about": "The project it would go to has 2,000 meetings.",
+  "answer": {
+    "body": {
+      "error": {
+        "code": "limit_reached",
+        "message": "a limit is reached"
+      }
+    },
+    "headers": {
+      "content-type": "application/json"
+    },
+    "status": 409
+  },
+  "request": {
+    "body": {
+      "project_id": "{target_project_id}"
+    },
+    "headers": {
+      "authorization": "Bearer {access_token}",
+      "content-type": "application/json"
+    },
+    "method": "POST",
+    "path": "/api/v1/meetings/{entry_id}/move"
+  }
+}

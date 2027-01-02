@@ -155,7 +155,15 @@ actions! {
     MeetingWithdrawn "meeting_withdrawn" Sharing,
     /// An owner removed what someone else had shared.
     MeetingRemoved "meeting_removed" Sharing,
+    /// An entry went to another project. Each of the two has its event, which does not name the other: who
+    /// reads the log of one may not see the other.
+    MeetingMovedOut "meeting_moved_out" Sharing,
+    MeetingMovedIn "meeting_moved_in" Sharing,
+    /// An owner's project file set or replaced the project's template.
+    TemplateTaken "template_taken" Projects,
     FileFetched "file_fetched" Reading,
+    /// The project's template, which holds its base context.
+    TemplateFetched "template_fetched" Reading,
     /// The operator asked for every shared file and who may read it (`export-all`).
     EverythingExported "everything_exported" Reading,
     /// The operator asked for a copy of all the server keeps (`backup`). Of the log's own kind, so

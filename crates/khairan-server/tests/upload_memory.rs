@@ -17,7 +17,7 @@ use khairan_server_store::{Right, Role, SignIn, Store, Time};
 
 /// The program to measure.
 const SERVER: &str = "KHAIRAN_SERVER";
-/// What its process may take at most, in MiB. It took some 405: more than a hundred above is a change to look at,
+/// What its process may take at most, in MiB. It takes some 485 (docs/design.md, section 12): more is a change to look at,
 /// before the 1 GB of docs/operating.md is too little.
 const MOST: usize = 512;
 
@@ -41,7 +41,10 @@ impl Server {
         let start = Instant::now();
         let mut stream = TcpStream::connect(self.address).unwrap();
         stream.set_read_timeout(Some(Duration::from_secs(120))).unwrap();
-        let path = format!("/api/v1/projects/{}/meetings/{}", self.project, files::id(n));
+        let path = match shape.contains("project ") {
+            true => format!("/api/v1/projects/{}/file", self.project),
+            false => format!("/api/v1/projects/{}/meetings/{}", self.project, files::id(n)),
+        };
         let length = file.len();
         write!(
             stream,
@@ -144,10 +147,18 @@ fn files_made_to_be_heavy_take_so_much_memory_and_no_more() {
         ("two long files at once", "long", 2, 15),
         ("one of 200,000 sentences", "many", 1, 1),
         ("one of 200,000 sentences, by a clock that is ahead", "ahead many", 1, 1),
+        ("one of 200,000 sentences of letters at random, 27 MB", "many letters", 1, 1),
         ("one with accents only", "accents", 1, 1),
         ("one of words that compress badly, 30 MB", "words", 1, 1),
         ("one of three letters, by a clock that is ahead", "ahead letters abc", 1, 1),
         ("three files of 30 MB at once", "letters abc", 3, 1),
+        ("a project of one meeting of 200,000 sentences and a short one", "project many", 1, 1),
+        ("the same of letters at random, 27 MB", "project many letters", 1, 1),
+        ("the same, by a clock that is ahead", "ahead project many letters", 1, 1),
+        ("a project of a year of meetings, 17 MB", "project year", 1, 1),
+        ("the same, its short meeting said to be the largest", "lying project many letters", 1, 1),
+        ("three projects of 27 MB at once", "project many letters", 3, 1),
+        ("the same, their short meeting said to be the largest", "lying project many letters", 3, 1),
     ] {
         for _ in 0..times {
             let sent: Vec<_> = people.by_ref().take(together).map(|(n, token)| (n, token, heavy_file(shape, n).0)).collect();

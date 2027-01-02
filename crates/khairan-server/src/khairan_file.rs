@@ -16,16 +16,22 @@
 //! **does not keep the bytes it was given**: it writes the file again from what it read, and reads that.
 //! What hid inside an entry, such as a field the reader does not know, is left behind. docs/design.md,
 //! section 7, says what can still hide.
+//!
+//! A project goes through [`check_project`], which makes of each of its meetings the file that would have been
+//! sent for it alone, and gives it to [`check_meeting`]: there is one way in, and one meeting in memory at a time,
+//! the largest without the file it came from.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
-use std::io::{BufWriter, Cursor, Read as _, Write as _};
+use std::fs::File;
+use std::io::{BufReader, BufWriter, Cursor, Read as _, Write as _};
 use std::sync::Arc;
 use std::time::Duration;
 
 pub use khairan_format::SharedFile;
 use khairan_format::limits::{MAX_FILE_BYTES, MAX_PROJECT_MEETINGS};
-use khairan_format::{Error, ErrorKind, KIND_MEETING, Manifest, SharedMeeting, write_each};
-use khairan_server_store::{CheckedMeeting, Id, MeetingFacts, Time};
+use khairan_format::{Error, ErrorKind, KIND_MEETING, KIND_PROJECT, Manifest, SharedMeeting, write_each};
+use khairan_server_store::{CheckedMeeting, CheckedProject, Error as StoreError, Id, MeetingFacts, Time};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
@@ -37,6 +43,7 @@ const MAX_ENTRIES: usize = MAX_PROJECT_MEETINGS + 2;
 /// What the app's reader decompresses of a file at most.
 const MAX_UNZIPPED_BYTES: u64 = 128 * 1024 * 1024;
 const MANIFEST: &str = "manifest.json";
+const PROJECT: &str = "project.json";
 
 /// How far after the server's clock a file may say it was written (the contract). It comes from a
 /// computer, and orders the versions of a meeting: kept, a date a year ahead would make every later
@@ -70,6 +77,8 @@ pub enum Refused {
     TranscriptForbidden,
     /// A project file, or a file of another meeting than the one the request names.
     AnotherMeeting,
+    /// A meeting file where a project is shared.
+    NotAProject,
     /// It says it was written more than `CLOCK_AHEAD` after the server's clock.
     ClockAhead,
     /// Anything else: not a Khairan file, damaged, a field missing or over its limit.
@@ -89,6 +98,7 @@ impl Refused {
             Self::TranscriptNotTicked => "transcript_not_ticked",
             Self::TranscriptForbidden => "transcript_forbidden",
             Self::AnotherMeeting => "another_meeting",
+            Self::NotAProject => "not_a_project",
             Self::ClockAhead => "clock_ahead",
             Self::Invalid => "invalid",
         }
@@ -124,12 +134,7 @@ impl From<&Info> for UploadRules {
 /// protected by a password, or one the rules keep out.
 #[expect(clippy::disallowed_methods, reason = "the one place that reads a file, with the check around it")]
 pub fn read(bytes: &[u8], rules: &UploadRules) -> Result<SharedFile, Refused> {
-    // Without a password, a protected file is only told apart: no key is derived.
-    let plain = khairan_format::unlock(bytes, None).map_err(|e| refused(&e))?;
-    let held = entries(&plain).map_err(|why| match why {
-        Refused::Unexpected if is_newer(&plain) => Refused::Newer,
-        why => why,
-    })?;
+    let (plain, held) = opened(bytes)?;
     let file = khairan_format::read(&plain).map_err(|e| refused(&e))?;
     // Only the manifest, now read, says which entries are expected.
     let listed: HashSet<_> = file.manifest.meetings.iter().cloned().collect();
@@ -138,6 +143,19 @@ pub fn read(bytes: &[u8], rules: &UploadRules) -> Result<SharedFile, Refused> {
     }
     allowed(&file, rules)?;
     Ok(file)
+}
+
+/// The file `bytes` when no password protects it, and what it holds, once it is known to hold nothing that a
+/// Khairan file does not.
+#[expect(clippy::disallowed_methods, reason = "a part of the one place that reads a file")]
+fn opened(bytes: &[u8]) -> Result<(Cow<'_, [u8]>, Entries), Refused> {
+    // Without a password, a protected file is only told apart: no key is derived.
+    let plain = khairan_format::unlock(bytes, None).map_err(|e| refused(&e))?;
+    let held = entries(&plain).map_err(|why| match why {
+        Refused::Unexpected if is_newer(&plain) => Refused::Newer,
+        why => why,
+    })?;
+    Ok((plain, held))
 }
 
 /// What a request says of the meeting file it sends.
@@ -185,6 +203,153 @@ pub fn check_meeting(bytes: Vec<u8>, rules: &UploadRules, asked: &Asked) -> Resu
     Ok(CheckedMeeting::new(facts, bytes))
 }
 
+/// The one way from the bytes of a project file to what the store takes: its template, as a project file without
+/// a meeting, and each meeting as [`check_meeting`] makes it of the same content sent alone, to the last byte.
+///
+/// The app's reader first says that the file is valid as a whole, without keeping what it reads. Then each
+/// meeting goes, alone, through what a meeting goes through: the whole project is never in memory. One that is
+/// refused refuses the file.
+///
+/// # Errors
+///
+/// As [`check_meeting`], [`Refused::NotAProject`] for a meeting file, and [`Refused::Confidential`].
+#[expect(clippy::disallowed_methods, reason = "the one place that says a file is checked, once it is")]
+pub fn check_project(bytes: Vec<u8>, rules: &UploadRules, now: Time, most_bytes: usize) -> Result<CheckedProject, Refused> {
+    if bytes.len() > most_bytes {
+        return Err(Refused::TooLarge);
+    }
+    // As for a meeting: a clock that is a day ahead is only told once nothing else is wrong.
+    let (bytes, mut ahead) = match valid(&bytes) {
+        Err(Refused::Invalid) => {
+            let on_time = on_time(&bytes, now).ok_or(Refused::Invalid)?;
+            drop(bytes);
+            valid(&on_time)?;
+            (on_time, true)
+        }
+        found => {
+            found?;
+            (bytes, false)
+        }
+    };
+    let (plain, held) = opened(&bytes)?;
+    let mut parts = Parts::of(&plain)?;
+    if parts.manifest.kind != KIND_PROJECT {
+        return Err(Refused::NotAProject);
+    }
+    // The reader found every meeting that is listed, each once: as many as there are is all of them.
+    if held.meetings.len() != parts.manifest.meetings.len() {
+        return Err(Refused::Unexpected);
+    }
+    let listed = std::mem::take(&mut parts.manifest.meetings);
+
+    // The manifest and the template, without a meeting: the first as the reader corrects it.
+    let file = read(&parts.file(KIND_PROJECT, vec![], PROJECT)?, rules)?;
+    ahead |= Time::from_rfc3339(&file.manifest.exported_at).ok_or(Refused::Invalid)? > now.plus(CLOCK_AHEAD);
+    // It holds no transcript, and is served still once the administrator forbids them.
+    let manifest = Manifest { transcript: false, ..file.manifest };
+    let none = std::iter::empty::<Result<SharedMeeting, Error>>();
+    let template = write_each(&manifest, file.project.as_ref(), none, most_bytes).map_err(|e| refused(&e))?;
+    read(&template, rules)?;
+
+    // Each meeting is set apart, still compressed, and the file received is let go before the first is read:
+    // whichever is the largest, it is never read beside it. What the file says of their sizes is not believed.
+    let mut apart = Vec::with_capacity(listed.len());
+    for id in listed {
+        // The reader takes a UUID in any of its forms, and looks for the entry by the usual one.
+        let share_id = share_id(&id).ok_or(Refused::Invalid)?;
+        apart.push((share_id, parts.file(KIND_MEETING, vec![id], &format!("meetings/{share_id}.json"))?));
+    }
+    drop(parts);
+    drop(plain);
+    drop(bytes);
+    let mut meetings = Vec::with_capacity(apart.len());
+    for (share_id, alone) in apart {
+        match check_meeting(alone, rules, &Asked { share_id, now, most_bytes }) {
+            Err(Refused::ClockAhead) => ahead = true,
+            meeting => meetings.push(meeting?),
+        }
+    }
+    if ahead {
+        return Err(Refused::ClockAhead);
+    }
+    Ok(CheckedProject::new(template, meetings))
+}
+
+/// Whether the app's reader takes the whole file: one meeting is in memory at a time.
+#[expect(clippy::disallowed_methods, reason = "a part of the one place that reads a file")]
+fn valid(bytes: &[u8]) -> Result<(), Refused> {
+    let (plain, _) = opened(bytes)?;
+    khairan_format::check(&plain).map_err(|e| refused(&e))
+}
+
+/// A share id as the app's reader corrects it.
+fn share_id(text: &str) -> Option<Id> {
+    let digits = text.to_ascii_lowercase().trim_start_matches("urn:uuid:").replace(['-', '{', '}'], "");
+    let part = |range| digits.get(range);
+    Id::parse(&[part(0..8)?, part(8..12)?, part(12..16)?, part(16..20)?, part(20..32)?].join("-"))
+}
+
+/// A project file, to make smaller ones of.
+struct Parts<'a> {
+    zip: ZipArchive<Cursor<&'a [u8]>>,
+    manifest: Manifest,
+}
+
+impl<'a> Parts<'a> {
+    #[expect(clippy::disallowed_methods, reason = "the file passed the check")]
+    fn of(bytes: &'a [u8]) -> Result<Self, Refused> {
+        let mut zip = ZipArchive::new(Cursor::new(bytes)).map_err(|_not_an_archive| Refused::Invalid)?;
+        let manifest = content(&mut zip, MANIFEST, &mut MAX_UNZIPPED_BYTES.clone()).and_then(|json| serde_json::from_slice(&json).ok());
+        Ok(Self { zip, manifest: manifest.ok_or(Refused::Invalid)? })
+    }
+
+    /// A file of this kind and manifest, with one entry, which is copied as it is compressed.
+    fn file(&mut self, kind: &str, meetings: Vec<String>, entry: &str) -> Result<Vec<u8>, Refused> {
+        let manifest = Manifest { kind: kind.to_owned(), meetings, ..self.manifest.clone() };
+        let mut alone = ZipWriter::new(Cursor::new(Vec::new()));
+        let mut write = || {
+            alone.start_file(MANIFEST, SimpleFileOptions::default().compression_method(CompressionMethod::Deflated)).ok()?;
+            alone.write_all(&serde_json::to_vec(&manifest).ok()?).ok()?;
+            let index = self.zip.index_for_name(entry)?;
+            alone.raw_copy_file(self.zip.by_index_raw(index).ok()?).ok()
+        };
+        write().ok_or(Refused::Invalid)?;
+        Ok(alone.finish().map_err(|_not_written| Refused::Invalid)?.into_inner())
+    }
+}
+
+/// The entry `name`, decompressed within what is `left` of the bytes that a file may decompress to.
+fn content(zip: &mut ZipArchive<Cursor<&[u8]>>, name: &str, left: &mut u64) -> Option<Vec<u8>> {
+    let mut content = Vec::new();
+    let read = zip.by_name(name).ok()?.take(left.saturating_add(1)).read_to_end(&mut content).ok()?;
+    *left = left.checked_sub(u64::try_from(read).ok()?)?;
+    Some(content)
+}
+
+/// Whether the company takes the title of a meeting that is on the server already, `file` being the one the
+/// server wrote: its rule may have changed since. Only the start of the meeting is read, whatever it weighs.
+#[expect(clippy::disallowed_methods, reason = "the server wrote this file, which passed the check")]
+pub fn title_enters(file: File, rules: &UploadRules) -> Result<bool, StoreError> {
+    let Some(team) = &rules.team_settings else { return Ok(true) };
+    let title = || {
+        let mut zip = ZipArchive::new(BufReader::new(file)).ok()?;
+        let index = (0..zip.len())
+            .find(|index| zip.name_for_index(*index).is_some_and(|name| name.is_ok_and(|name| name.starts_with("meetings/"))))?;
+        let mut start = Vec::new();
+        zip.by_index(index).ok()?.take(TITLE_WITHIN).read_to_end(&mut start).ok()?;
+        // The writer puts the title second, after the share id. In a text, a quote has a backslash before it: what
+        // is found is the field.
+        let at = start.windows(TITLE.len()).position(|bytes| bytes == TITLE)? + TITLE.len();
+        serde_json::Deserializer::from_slice(&start[at..]).into_iter::<String>().next()?.ok()
+    };
+    title().map(|title| !team.exclude(&title)).ok_or(StoreError::Corrupt("the file of a meeting"))
+}
+
+/// The field, as the writer writes it.
+const TITLE: &[u8] = b",\"title\":";
+/// Far more than what comes before the title, and the longest: 500 characters, of six bytes at most.
+const TITLE_WITHIN: u64 = 8 * 1024;
+
 /// What the store keeps beside the file, once it is known to be the one the request is about.
 fn facts(file: &SharedFile, asked: &Asked) -> Result<MeetingFacts, Refused> {
     let (true, None, [meeting]) = (file.manifest.kind == KIND_MEETING, &file.project, &file.meetings[..]) else {
@@ -207,53 +372,46 @@ fn facts(file: &SharedFile, asked: &Asked) -> Result<MeetingFacts, Refused> {
     })
 }
 
-/// The meeting file `bytes` with the dates that the clock of the computer gave it put at `now`, for one that
-/// says it was written later than a file may; `None` for any other. They are the two that the app's reader
-/// holds to a clock: the file's own, and when an action was checked. All the rest is as it was, what makes
-/// it refused included, and [`read`] then says whether anything does.
+/// The file `bytes` with the dates that the clock of the computer gave it put at `now`, for one that says it was
+/// written later than a file may; `None` for any other. They are the two that the app's reader holds to a clock:
+/// the file's own, and when an action was checked. All the rest is as it was, what makes it refused included, and
+/// [`read`] then says whether anything does.
 #[expect(clippy::disallowed_methods, reason = "the file is refused already: this only says why")]
 fn on_time(bytes: &[u8], now: Time) -> Option<Vec<u8>> {
     let latest = now.plus(CLOCK_AHEAD);
     let late = |date: &str| Time::from_rfc3339(date).is_some_and(|date| date > latest);
     let mut zip = ZipArchive::new(Cursor::new(bytes)).ok()?;
-    let content = |zip: &mut ZipArchive<Cursor<&[u8]>>, name: &str| {
-        let mut content = Vec::new();
-        zip.by_name(name).ok()?.take(MAX_UNZIPPED_BYTES).read_to_end(&mut content).ok()?;
-        Some(content)
-    };
-    let mut manifest: Manifest = serde_json::from_slice(&content(&mut zip, MANIFEST)?).ok()?;
-    let [listed] = &manifest.meetings[..] else { return None };
+    // Nothing has said yet that the whole of it is within the limit.
+    let mut left = MAX_UNZIPPED_BYTES;
+    let mut manifest: Manifest = serde_json::from_slice(&content(&mut zip, MANIFEST, &mut left)?).ok()?;
     if !late(&manifest.exported_at) {
         return None;
     }
-    // The reader takes a UUID in any of its forms, and looks for the entry by the usual one.
-    let digits = |id: &str| id.to_ascii_lowercase().trim_start_matches("urn:uuid:").replace(['-', '{', '}'], "");
-    let listed = digits(listed);
-    let name = (0..zip.len()).find_map(|index| {
-        let entry = zip.by_index_raw(index).ok()?;
-        let name = str::from_utf8(entry.name_raw()).ok()?;
-        let id = name.strip_prefix("meetings/")?.strip_suffix(".json")?;
-        (digits(id) == listed).then(|| name.to_owned())
-    })?;
-    let mut meeting: SharedMeeting = serde_json::from_slice(&content(&mut zip, &name)?).ok()?;
     manifest.exported_at = now.rfc3339();
-    for check in meeting.actions.iter_mut().filter_map(|action| action.check.as_mut()).filter(|check| late(&check.checked_at)) {
-        check.checked_at = now.rfc3339();
-    }
     let mut again = ZipWriter::new(Cursor::new(Vec::new()));
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
     for index in 0..zip.len() {
-        let entry = zip.by_index_raw(index).ok()?;
-        let (is_manifest, is_meeting) = (entry.name_raw() == MANIFEST.as_bytes(), entry.name_raw() == name.as_bytes());
-        if !is_manifest && !is_meeting {
-            again.raw_copy_file(entry).ok()?;
+        let name = str::from_utf8(zip.by_index_raw(index).ok()?.name_raw()).ok()?.to_owned();
+        // One meeting at a time, and only as it was read: what it came from is let go first.
+        let meeting = match name.starts_with("meetings/") {
+            true => serde_json::from_slice::<SharedMeeting>(&content(&mut zip, &name, &mut left)?).ok(),
+            false => None,
+        };
+        if name != MANIFEST && meeting.is_none() {
+            again.raw_copy_file(zip.by_index_raw(index).ok()?).ok()?;
             continue;
         }
-        drop(entry);
-        again.start_file(if is_manifest { MANIFEST } else { &name }, options).ok()?;
+        again.start_file(name, options).ok()?;
         // Straight into the archive: a meeting may be 128 MB, and is in memory once already.
         let mut to = BufWriter::new(&mut again);
-        if is_manifest { serde_json::to_writer(&mut to, &manifest) } else { serde_json::to_writer(&mut to, &meeting) }.ok()?;
+        if let Some(mut meeting) = meeting {
+            for check in meeting.actions.iter_mut().filter_map(|action| action.check.as_mut()).filter(|check| late(&check.checked_at)) {
+                check.checked_at = now.rfc3339();
+            }
+            serde_json::to_writer(&mut to, &meeting).ok()?;
+        } else {
+            serde_json::to_writer(&mut to, &manifest).ok()?;
+        }
         to.flush().ok()?;
     }
     Some(again.finish().ok()?.into_inner())

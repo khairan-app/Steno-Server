@@ -1,0 +1,22 @@
+{
+  "about": "The project has no template: no owner sent its file.",
+  "answer": {
+    "body": {
+      "error": {
+        "code": "not_found",
+        "message": "not found"
+      }
+    },
+    "headers": {
+      "content-type": "application/json"
+    },
+    "status": 404
+  },
+  "request": {
+    "headers": {
+      "authorization": "Bearer {access_token}"
+    },
+    "method": "GET",
+    "path": "/api/v1/projects/{project_id}/file"
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "about": "The app holds this template already.",
+  "answer": {
+    "body": null,
+    "headers": {
+      "etag": "\"sha256:67713eb213cf99c750539245bdc5d4a56603c4406eed1b0629e446921d316ceb\""
+    },
+    "status": 304
+  },
+  "request": {
+    "headers": {
+      "authorization": "Bearer {access_token}",
+      "if-none-match": "\"sha256:67713eb213cf99c750539245bdc5d4a56603c4406eed1b0629e446921d316ceb\""
+    },
+    "method": "GET",
+    "path": "/api/v1/projects/{project_id}/file"
+  }
+}

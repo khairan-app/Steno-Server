@@ -1,0 +1,26 @@
+{
+  "about": "The person only reads the project it would go to.",
+  "answer": {
+    "body": {
+      "error": {
+        "code": "forbidden",
+        "message": "not allowed"
+      }
+    },
+    "headers": {
+      "content-type": "application/json"
+    },
+    "status": 403
+  },
+  "request": {
+    "body": {
+      "project_id": "{target_project_id}"
+    },
+    "headers": {
+      "authorization": "Bearer {access_token}",
+      "content-type": "application/json"
+    },
+    "method": "POST",
+    "path": "/api/v1/meetings/{entry_id}/move"
+  }
+}

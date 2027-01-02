@@ -53,9 +53,9 @@ say so when that date is far back: it says nothing of whether a fix exists.
 ## Security model
 
 The full threat model is in [`docs/design.md`](docs/design.md#threat-model). It must be reviewed,
-and this section completed, before any first release. In short, as built today: **the sharing of a
-whole project, the MCP endpoint and the company's AI are not built**. What is said of them here is the design, and
-nothing holds it yet. A meeting is shared and updated through the API, which the app cannot do yet.
+and this section completed, before any first release. In short, as built today: **the MCP endpoint
+and the company's AI are not built**. What is said of them here is the design, and nothing holds it yet. Meetings and
+whole projects are shared, updated and moved through the API, which the app cannot do yet.
 
 ### What never reaches the server
 
@@ -84,11 +84,13 @@ nothing holds it yet. A meeting is shared and updated through the API, which the
   anew, with the roles that were not removed meanwhile and no device or session from before.
 - On a closed account, an administrator can withdraw everything the person shared, and erase their
   name and address: a keyed digest of who they were at the provider remains, so that they stay
-  refused. Neither can be undone.
+  refused. Neither can be undone. Their name stays where somebody wrote it: in a meeting that is left, in
+  the name of a project, or in its template, whoever sent it, until an owner sends another or the project
+  is deleted.
 - A person reads a project only as one of its members (reader, contributor or owner). Being an
   administrator of the server gives **no access to content**.
 - A project's owners remove what others shared into it, never change it, and they archive or delete
-  it. An administrator deletes only a project that no owner with an open account is left to delete, but
+  it. They alone set its template, whose context goes to the AI of everybody who subscribes. An administrator deletes only a project that no owner with an open account is left to delete, but
   can close the owners' accounts or take their role away first: the audit log holds each step.
 - Every read and every share is written to an audit log (who, what, when, through which
   interface), with ids only and no IP address. Its events are chained by hashes, which shows a
@@ -205,6 +207,8 @@ The residual risks, in one place. Nothing in the server prevents these.
 - A backup holds every shared meeting.
 - A person who forges a file, without the app, can write other data, sound included, as text in a field the server
   knows. Tens of megabytes fit. What they hide elsewhere in the file is not kept (`docs/design.md`, section 7).
+- An owner of a project writes, in its template, a context that the app gives to the AI of whoever subscribes. The app shows
+  it first; the server does not judge it.
 - A person who may share can send files made to be slow to read: the others then wait to share, a few seconds at a time
   and for 30 s or so in ten minutes (`docs/design.md`, section 12). Several people add up. Reading and syncing go on.
 - A member of a group that can write to a folder above the configuration, the client secret or the
