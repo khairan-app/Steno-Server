@@ -20,6 +20,12 @@ export function kindName(kind: Kind): string {
   }[kind];
 }
 
+/** A meeting of an event, and who shared it when the log still says. */
+export interface LoggedMeeting {
+  id: string;
+  shared_by: Who | null;
+}
+
 export interface LogEvent {
   at: string;
   action: string;
@@ -29,7 +35,9 @@ export interface LogEvent {
   person: Who | null;
   role: Role | null;
   project: Named | null;
-  meeting: { id: string; shared_by: Who | null } | null;
+  meeting: LoggedMeeting | null;
+  /** The second of two that were linked, or are no longer. */
+  other_meeting: LoggedMeeting | null;
   deleted_up_to: number | null;
   backup_at: string | null;
   group: Named | null;
@@ -179,6 +187,14 @@ function said(event: LogEvent): string {
       return self ? t('{by} a déplacé une réunion vers un autre projet.', vars) : t('{by} a déplacé vers un autre projet une réunion partagée par {person}.', vars);
     case 'meeting_moved_in':
       return self ? t('{by} a déplacé une réunion d’un autre projet vers celui-ci.', vars) : t('{by} a déplacé d’un autre projet vers celui-ci une réunion partagée par {person}.', vars);
+    case 'meeting_linked':
+      return t('Le serveur a lié deux réunions qui ont eu lieu en même temps, après une action de {by}.', vars);
+    case 'meeting_link_ended':
+      return t('Le serveur a défait le lien entre deux réunions : leurs heures ne se recouvrent plus assez, après une action de {by}.', vars);
+    case 'meeting_linked_by_hand':
+      return t('{by} a dit que deux réunions sont la même.', vars);
+    case 'meeting_unlinked':
+      return t('{by} a dit que deux réunions ne sont pas la même.', vars);
     case 'template_taken':
       return t('{by} a envoyé le modèle du projet, avec son contexte.', vars);
     case 'template_fetched':

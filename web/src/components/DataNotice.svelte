@@ -29,6 +29,7 @@
     {t('Sur la page des personnes, ils voient aussi le jour de votre dernière connexion, combien de vos ordinateurs et navigateurs sont connectés et, parmi les groupes qu’ils ont choisis, ceux dont vous faites partie.')}
     {t('Les personnes qui s’occupent de la machine du serveur peuvent accéder aux fichiers.')}
     {t('La taille de chaque réunion partagée est gardée : si une limite de place est fixée, ce que vous occupez n’est montré qu’à vous, et ce qu’un projet occupe à ses contributeurs, à ses propriétaires et aux administrateurs.')}
+    {t('Le serveur compare les heures des réunions d’un même projet pour dire à l’application lesquelles sont la même ; chaque personne qui en a partagé une peut le corriger dans « Mon compte ».')}
   </p>
   <p>
     {t('Chaque réunion reçue par une application, comme chaque modèle de projet, est notée dans un journal, avec les connexions et les changements de droits : les administrateurs le lisent, et les propriétaires d’un projet ce qui concerne le leur.')}

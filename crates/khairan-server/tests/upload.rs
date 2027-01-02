@@ -757,6 +757,40 @@ async fn the_same_meeting_shared_by_several_people_is_said_to_be_the_same() {
     }
 }
 
+/// A meeting of the 2nd of January 2026 from one time to another, its end said or not.
+fn from(n: usize, start: &str, end: Option<&str>) -> SharedMeeting {
+    let time = |time: &str| format!("2026-01-02T{time}:00Z");
+    SharedMeeting { started_at: time(start), ended_at: end.map(time), ..bare(n) }
+}
+
+/// Recordings of several people are the same meeting when they overlap by half of the shorter one (#47), which
+/// the share says and the sync repeats.
+#[tokio::test]
+async fn recordings_that_overlap_are_said_to_be_the_same_meeting() {
+    let world = World::new().await;
+    let sent = |meeting: SharedMeeting| written(&hour(10), meeting);
+    let adas = world.share(&world.ada, 1, &sent(from(1, "09:00", Some("10:00")))).await.shared("created");
+    let bobs = world.share(&world.bob, 2, &sent(from(2, "09:30", Some("10:30")))).await.shared("created");
+    let short = world.share(&world.bob, 3, &sent(from(3, "09:31", Some("11:00")))).await.shared("created");
+    assert_eq!((&adas["same_as"], &bobs["same_as"]), (&json!([]), &json!([adas["id"]])));
+    assert_eq!(short["same_as"], json!([bobs["id"]]), "a minute less than half of Ada's");
+    let same_as = async |entry: &serde_json::Value| {
+        let listed = world.listed("cleo").await;
+        listed.iter().find(|one| one["id"] == *entry).unwrap()["same_as"].clone()
+    };
+    assert_eq!(same_as(&adas["id"]).await, json!([bobs["id"]]));
+
+    // His was of another time.
+    world.share(&world.bob, 2, &written(&hour(11), from(2, "12:00", Some("13:00")))).await.shared("updated");
+    assert_eq!((same_as(&adas["id"]).await, same_as(&bobs["id"]).await), (json!([]), json!([])));
+
+    // Without its end, it lasts until the end of its last sentence, which is there when the transcript is.
+    let sentence = SharedSegment { ts: "2026-01-02T09:19:00Z".into(), t0: Some(1140.0), t1: Some(1200.0), ..full(1).segments.remove(0) };
+    let said = SharedMeeting { segments: vec![sentence], ..from(4, "09:00", None) };
+    assert_eq!(world.share(&world.bob, 4, &sent(said)).await.shared("created")["same_as"], json!([adas["id"]]));
+    assert_eq!(world.share(&world.bob, 5, &sent(from(5, "09:00", None))).await.shared("created")["same_as"], json!([]));
+}
+
 /// A file that the app's writer makes in pieces is read as any other.
 #[tokio::test]
 async fn a_file_sent_in_pieces_without_its_length_is_taken() {

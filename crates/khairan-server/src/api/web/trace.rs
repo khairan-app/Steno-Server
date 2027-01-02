@@ -11,7 +11,7 @@ use axum::extract::{Extension, Path, RawQuery, State};
 use axum::http::{HeaderMap, header};
 use axum::response::IntoResponse;
 use futures_util::stream;
-use khairan_server_store::{Actor, Error, Id, LogEvent, OwnExport, Right, SharedByMe, SharedCursor, Time};
+use khairan_server_store::{Actor, Error, Id, Link, LogEvent, OwnExport, Related, Right, SharedByMe, SharedCursor, Time};
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
@@ -120,6 +120,61 @@ pub(super) async fn meeting_log(
     Ok(page(&found, false))
 }
 
+fn link(link: Link) -> &'static str {
+    match link {
+        Link::SameFile => "same_file",
+        Link::Linked => "linked",
+        Link::Suggested => "suggested",
+        Link::Undone => "undone",
+    }
+}
+
+fn recorded(one: &Related) -> Value {
+    json!({
+        "id": one.id.to_string(),
+        "link": link(one.link),
+        "shared_by": named(&one.shared_by),
+        "started_at": one.started_at.map(Time::rfc3339),
+        "ended_at": one.ended_at.map(Time::rfc3339),
+    })
+}
+
+/// The others of the same meeting as one the person shared (#47), and those that may be: while they read its
+/// project, as for what follows. Whether the project is archived too: it then takes no link.
+pub(super) async fn related(State(web): State<Arc<Web>>, Extension(actor): Extension<Actor>, Path(meeting): Path<String>) -> Answer {
+    let meeting = path_id(&meeting)?;
+    let (archived, found) = web
+        .run(move |tx| {
+            let proof = tx.authorize_entry(&actor, meeting, Right::Read)?;
+            let found = proof.related(meeting)?;
+            Ok((proof.info()?.archived, found))
+        })
+        .await?;
+    Ok(ok(&json!({ "archived": archived, "meetings": found.iter().map(recorded).collect::<Vec<_>>() })))
+}
+
+/// « C'est la même réunion ».
+pub(super) async fn same(
+    State(web): State<Arc<Web>>,
+    Extension(actor): Extension<Actor>,
+    Path((meeting, other)): Path<(String, String)>,
+) -> Answer {
+    let (meeting, other) = (path_id(&meeting)?, path_id(&other)?);
+    web.run(move |tx| tx.authorize_entry(&actor, meeting, Right::Read)?.same(meeting, other)).await?;
+    Ok(done())
+}
+
+/// « Ce n'est pas la même ».
+pub(super) async fn not_same(
+    State(web): State<Arc<Web>>,
+    Extension(actor): Extension<Actor>,
+    Path((meeting, other)): Path<(String, String)>,
+) -> Answer {
+    let (meeting, other) = (path_id(&meeting)?, path_id(&other)?);
+    web.run(move |tx| tx.authorize_entry(&actor, meeting, Right::Read)?.not_same(meeting, other)).await?;
+    Ok(done())
+}
+
 struct Download {
     web: Arc<Web>,
     export: OwnExport,
@@ -145,8 +200,8 @@ async fn piece(mut download: Download) -> Result<Option<(Bytes, Download)>, Erro
 /// A file is read without the pages to choose the words for somebody whose name was erased: they
 /// are written, in English like the rest of it.
 fn write_erased(event: &mut LogEvent) {
-    let shared_by = event.meeting.as_mut().and_then(|meeting| meeting.shared_by.as_mut());
-    for named in [event.by.as_mut(), event.person.as_mut(), shared_by].into_iter().flatten() {
+    let sharers = [&mut event.meeting, &mut event.other_meeting].map(|meeting| meeting.as_mut().and_then(|m| m.shared_by.as_mut()));
+    for named in [event.by.as_mut(), event.person.as_mut()].into_iter().chain(sharers).flatten() {
         named.name.get_or_insert_with(|| "former member".to_owned());
     }
 }

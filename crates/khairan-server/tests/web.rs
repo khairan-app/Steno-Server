@@ -908,6 +908,12 @@ impl World {
 
     /// Shares a meeting into the project, as the app will: there is no upload route yet.
     async fn shared(&self, by: &Browser<'_>, project: &str) -> String {
+        self.recorded(by, project, None).await
+    }
+
+    /// The same, for a meeting from a minute to another.
+    async fn recorded(&self, by: &Browser<'_>, project: &str, minutes: Option<(i64, i64)>) -> String {
+        let [started_at, ended_at] = [minutes.map(|m| m.0), minutes.map(|m| m.1)].map(|m| m.map(|m| Time::from_millis(m * 60_000)));
         let (actor, now, project) = (self.web_actor(by).await, self.now(), Id::parse(project).unwrap());
         let shared = self.data.run(move |store| {
             store.transaction(now, |tx| {
@@ -915,9 +921,9 @@ impl World {
                     share_id: Id::random()?,
                     exported_at: now,
                     transcript: false,
-                    started_at: None,
-                    ended_at: None,
-                    lasted_until: None,
+                    started_at,
+                    ended_at,
+                    lasted_until: ended_at,
                 };
                 tx.authorize(&actor, project, Right::Contribute)?.share(&CheckedMeeting::for_tests(facts, SAID.to_vec()))
             })
@@ -1239,7 +1245,7 @@ fn keys(of: &Value) -> Vec<&str> {
 }
 
 /// What an event of one's own part holds: no computer, and nothing that counts.
-const OWN_EVENT: [&str; 17] = [
+const OWN_EVENT: [&str; 18] = [
     "action",
     "at",
     "backup_at",
@@ -1250,6 +1256,7 @@ const OWN_EVENT: [&str; 17] = [
     "group",
     "interface",
     "meeting",
+    "other_meeting",
     "person",
     "policy",
     "policy_now",
@@ -1822,6 +1829,108 @@ async fn a_withdrawal_from_the_pages_asks_for_the_session_the_token_and_a_place_
     assert_eq!(bob.delete(&path).await.status, 401);
     assert_eq!(stored_files(&world), 1);
     assert_eq!(logged(&world, "meeting_withdrawn").await, 0);
+}
+
+fn same(entry: &str, other: &str) -> String {
+    format!("{}/same/{other}", own_entry(entry))
+}
+
+/// The other meetings that one's own may be the same as, and what links them.
+async fn links(who: &Browser<'_>, entry: &str) -> Vec<(String, String)> {
+    let answer = who.get(&format!("{}/same", own_entry(entry))).await;
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    let text = |v: &Value, key: &str| v[key].as_str().unwrap().to_owned();
+    answer.json()["meetings"].as_array().unwrap().iter().map(|one| (text(one, "id"), text(one, "link"))).collect()
+}
+
+/// « C'est la même réunion » and « Ce n'est pas la même » (#47): one of those who shared is enough, for all.
+#[tokio::test]
+async fn who_shared_one_of_two_meetings_says_whether_they_are_the_same() {
+    let world = world().await;
+    let (ada, bob, _, _, _, project) = people(&world).await;
+    let adas = world.recorded(&ada, &project, Some((0, 60))).await;
+    let bobs = world.recorded(&bob, &project, Some((31, 91))).await;
+    let now = |link: &str| vec![(bobs.clone(), link.to_owned())];
+    assert_eq!(links(&ada, &adas).await, now("suggested"));
+
+    let answer = ada.get(&format!("{}/same", own_entry(&adas))).await.json();
+    assert_eq!((keys(&answer), &answer["archived"]), (vec!["archived", "meetings"], &json!(false)));
+    let one = &answer["meetings"][0];
+    assert_eq!(keys(one), ["ended_at", "id", "link", "shared_by", "started_at"]);
+    assert_eq!(one["shared_by"], json!({ "id": bob.id, "name": "Bob" }));
+    assert_eq!((&one["started_at"], &one["ended_at"]), (&json!("1970-01-01T00:31:00Z"), &json!("1970-01-01T01:31:00Z")));
+
+    // Bob says yes, Ada says no, then yes again.
+    for (who, entry, other, yes, link) in
+        [(&bob, &bobs, &adas, true, "linked"), (&ada, &adas, &bobs, false, "undone"), (&ada, &adas, &bobs, true, "linked")]
+    {
+        let path = same(entry, other);
+        let said = if yes { who.send("PUT", &path, Value::Null).await } else { who.delete(&path).await };
+        assert_eq!(said.status, 204, "{}", said.body);
+        assert_eq!(links(&ada, &adas).await, now(link));
+    }
+    assert_eq!((logged(&world, "meeting_linked_by_hand").await, logged(&world, "meeting_unlinked").await), (2, 1));
+
+    // His log names both, and who shared each.
+    let log = bob.get("/web/api/me/log").await.json();
+    let event = log["events"].as_array().unwrap().iter().find(|e| e["action"] == "meeting_linked_by_hand" && e["by"]["id"] == *bob.id);
+    let event = event.unwrap();
+    assert_eq!(event["meeting"], json!({ "id": bobs, "shared_by": { "id": bob.id, "name": "Bob" } }));
+    assert_eq!(event["other_meeting"], json!({ "id": adas, "shared_by": { "id": ada.id, "name": "Ada" } }));
+    let about = bob.actions(&format!("{}/log", own_entry(&bobs))).await;
+    assert_eq!(about, ["meeting_linked_by_hand", "meeting_unlinked", "meeting_linked_by_hand", "meeting_shared"]);
+
+    // An archived project takes no link, and lets go of one.
+    assert_eq!(ada.post(&format!("/web/api/projects/{project}/archive"), json!({})).await.status, 204);
+    assert_eq!(ada.get(&format!("{}/same", own_entry(&adas))).await.json()["archived"], true);
+    assert_eq!(bob.delete(&same(&bobs, &adas)).await.status, 204);
+    assert_eq!(code(&bob.send("PUT", &same(&bobs, &adas), Value::Null).await), (409, "archived".to_owned()));
+}
+
+#[tokio::test]
+async fn nobody_else_sees_or_says_what_two_meetings_are() {
+    let world = world().await;
+    let (ada, bob, cleo, dan, zoe, project) = people(&world).await;
+    let adas = world.recorded(&ada, &project, Some((0, 60))).await;
+    let bobs = world.recorded(&bob, &project, Some((31, 91))).await;
+    let apart = world.recorded(&bob, &project, Some((500, 560))).await;
+    let secret = world.recorded(&dan, &dan.project("Ocelot").await, Some((0, 60))).await;
+    let nothing = "6b1f0c9e-2f4a-4c55-9a51-0a9d7e3b4c21";
+
+    // Who shared none of the two: as a reader, outside the project, and as an administrator.
+    let none = zoe.get(&format!("{}/same", own_entry(nothing))).await;
+    assert_eq!(code(&none), (404, "not_found".to_owned()));
+    for who in [&cleo, &dan, &zoe, &ada] {
+        let refused = who.get(&format!("{}/same", own_entry(&bobs))).await;
+        assert_eq!((refused.status, &refused.body), (none.status, &none.body));
+    }
+    for (who, status) in [(&cleo, 403), (&dan, 404), (&zoe, 404)] {
+        assert_eq!(who.send("PUT", &same(&bobs, &adas), Value::Null).await.status, status);
+        assert_eq!(who.delete(&same(&bobs, &adas)).await.status, status);
+    }
+    // A meeting of a project one does not read, one that took place apart and none are one answer.
+    for other in [secret.as_str(), &apart, nothing] {
+        for refused in [ada.send("PUT", &same(&adas, other), Value::Null).await, ada.delete(&same(&adas, other)).await] {
+            assert_eq!((refused.status, &refused.body), (none.status, &none.body));
+        }
+    }
+    assert_eq!(ada.delete(&same(&adas, &adas)).await.status, 400);
+
+    // The session, the page's token, and a place in the project.
+    let path = same(&adas, &bobs);
+    for method in ["PUT", "DELETE"] {
+        assert_eq!(world.send(method, &path, &[("Origin", ORIGIN)], "").await.status, 401);
+        let bare = world.send(method, &path, &[("Cookie", &ada.cookie), ("Origin", ORIGIN)], "").await;
+        assert_eq!(code(&bare), (403, "csrf_refused".to_owned()));
+    }
+    assert_eq!(world.get(&format!("{}/same", own_entry(&adas)), &[]).await.status, 401);
+    assert_eq!(ada.delete(&format!("/web/api/projects/{project}/members/{}", bob.id)).await.status, 204);
+    assert_eq!(bob.get(&format!("{}/same", own_entry(&bobs))).await.body, none.body);
+    assert_eq!(bob.send("PUT", &same(&bobs, &adas), Value::Null).await.body, none.body);
+    assert_eq!(links(&ada, &adas).await, [(bobs, "suggested".to_owned())]);
+    for action in ["meeting_linked", "meeting_linked_by_hand", "meeting_unlinked"] {
+        assert_eq!(logged(&world, action).await, 0);
+    }
 }
 
 /// What « Personnes » says of each person by their id, and no more: an hour anywhere fails here.

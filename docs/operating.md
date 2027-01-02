@@ -460,7 +460,7 @@ docker compose exec server /khairan-server export-all /backup/export-$(date +%F)
 ```
 
 It writes every shared meeting as the `.khairan` file the server keeps, one folder per project, with the project's
-template (`project.khairan`) when it has one, and `export.json` (projects, members and roles, who shared what; [`design.md`](design.md), section 4). The
+template (`project.khairan`) when it has one, and `export.json` (projects, members and roles, who shared what, which meetings are the same one; [`design.md`](design.md), section 4). The
 [README](../README.md#leaving) says how the app opens them. It takes the room of the shared files
 again, and of a copy of the database while it runs. A meeting moved while it runs is in the project it was in at the start,
 even if that project was deleted since.

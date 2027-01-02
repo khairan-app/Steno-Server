@@ -120,6 +120,8 @@ pub(super) fn routes(web: Arc<Web>) -> Router {
         .route("/web/api/me/meetings", get(trace::meetings))
         .route("/web/api/me/meetings/{id}", get(trace::meeting).delete(trace::withdraw))
         .route("/web/api/me/meetings/{id}/log", get(trace::meeting_log))
+        .route("/web/api/me/meetings/{id}/same", get(trace::related))
+        .route("/web/api/me/meetings/{id}/same/{other}", put(trace::same).delete(trace::not_same))
         .route("/web/api/sign-out", post(sign_out))
         .route("/web/api/sessions", get(sessions))
         .route("/web/api/sessions/{id}", delete(end_session))

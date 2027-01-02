@@ -3,7 +3,7 @@
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use rusqlite::{Connection, ErrorCode};
@@ -19,6 +19,21 @@ impl Drop for Root {
     }
 }
 
+fn sign_in(store: &Store) -> Actor {
+    let who = SignIn {
+        issuer: "https://id.orbis.example",
+        subject: "ada",
+        name: "Ada",
+        email: None,
+        device_name: "Khairan",
+        administrator_by_group: None,
+        project_creator: false,
+        groups: &[],
+    };
+    let (_, tokens) = store.sign_in(Time::now(), &who, Duration::from_secs(3600)).unwrap();
+    store.authenticate(Time::now(), &tokens.access_token).unwrap()
+}
+
 struct Server {
     root: Root,
     store: Store,
@@ -31,18 +46,7 @@ impl Server {
         let root = std::env::temp_dir().join(format!("khairan-store-unit-{}", Id::random().unwrap()));
         fs::create_dir(&root).unwrap();
         let store = Store::open(&root.join("data")).unwrap();
-        let who = SignIn {
-            issuer: "https://id.orbis.example",
-            subject: "ada",
-            name: "Ada",
-            email: None,
-            device_name: "Khairan",
-            administrator_by_group: None,
-            project_creator: false,
-            groups: &[],
-        };
-        let (_, tokens) = store.sign_in(Time::now(), &who, Duration::from_secs(3600)).unwrap();
-        let ada = store.authenticate(Time::now(), &tokens.access_token).unwrap();
+        let ada = sign_in(&store);
         let project = store.transaction(Time::now(), |tx| Ok(tx.create_project(&ada, "Tamarin API")?.project())).unwrap();
         Self { root: Root(root), store, ada, project }
     }
@@ -121,6 +125,64 @@ fn what_cannot_be_logged_is_not_read_and_a_write_that_fails_leaves_nothing() {
 
     server.limit_pages(1_000_000);
     server.store.read_meeting_file(Time::now(), &server.ada, entry).unwrap();
+}
+
+/// Takes a database back to version 2, before the same meeting recorded by several people was recognised.
+fn as_version_2(database: &Path) {
+    let back = "DROP TABLE same_meeting; ALTER TABLE shared_meeting DROP COLUMN lasted_until;
+                DROP INDEX audit_event_other_entry; ALTER TABLE audit_event DROP COLUMN other_entry; PRAGMA user_version = 2;";
+    Connection::open(database).unwrap().execute_batch(back).unwrap();
+}
+
+/// What was on the server before version 3 is not linked by the update: it is suggested to who shared it, and
+/// looked at when one of the two is shared again. A backup of that version is checked and restored too.
+#[test]
+fn what_an_earlier_version_held_is_suggested_then_linked_at_the_next_share() {
+    let server = Server::new();
+    let (first, second) = (Id::random().unwrap(), Id::random().unwrap());
+    let entries = [first, second].map(|share_id| server.share(share_id, 1, &format!("minutes of {share_id}")).unwrap().id);
+    let undated = server.share(Id::random().unwrap(), 1, "without a date").unwrap().id;
+    let (root, project) = (&server.root.0, server.project);
+    let (backup, restored) = (root.join("backup"), root.join("restored"));
+    // An hour for both, which the first has without its end.
+    let times = format!("UPDATE shared_meeting SET started_at = 0, ended_at = 3600000 WHERE id <> '{undated}'");
+    server.store.db.lock().unwrap().execute_batch(&times).unwrap();
+    let data = root.join("data");
+    Operator::open(&data).unwrap().backup(Time::now(), &backup).unwrap();
+    drop(server.store);
+
+    as_version_2(&data.join("server.db"));
+    as_version_2(&backup.join("server.db"));
+    assert_eq!(check_backup(&backup).unwrap(), []);
+    fs::create_dir(&restored).unwrap();
+    fs::set_permissions(&restored, fs::Permissions::from_mode(0o700)).unwrap();
+    restore(Time::now(), &backup, &restored).unwrap();
+
+    for data in [data, restored] {
+        let store = Store::open(&data).unwrap();
+        assert!(matches!(store.verify_audit().unwrap(), Verification::Intact { .. }));
+        // A backup holds no sign-in.
+        let ada = sign_in(&store);
+        let related = |entry| {
+            let found = store.transaction(Time::now(), |tx| tx.authorize_entry(&ada, entry, Right::Read)?.related(entry)).unwrap();
+            found.iter().map(|one| (one.id, one.link)).collect::<Vec<_>>()
+        };
+        assert_eq!(related(entries[0]), [(entries[1], Link::Suggested)]);
+        assert_eq!(related(undated), []);
+        let facts = MeetingFacts {
+            share_id: first,
+            exported_at: Time::from_millis(2),
+            transcript: false,
+            started_at: Some(Time::from_millis(0)),
+            ended_at: None,
+            lasted_until: Some(Time::from_millis(3_600_000)),
+        };
+        let file = CheckedMeeting::for_tests(facts, b"a later version".to_vec());
+        let again = store.transaction(Time::now(), |tx| tx.authorize(&ada, project, Right::Contribute)?.share(&file)).unwrap();
+        assert_eq!(again.same_as, [entries[1]]);
+        assert_eq!(related(entries[1]), [(entries[0], Link::Linked)]);
+        assert!(matches!(store.verify_audit().unwrap(), Verification::Intact { .. }));
+    }
 }
 
 /// A next version of the schema, made up: the tests give it, the binary does not hold it.

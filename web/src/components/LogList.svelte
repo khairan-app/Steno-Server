@@ -6,7 +6,7 @@
   import type { Answer } from '../lib/api';
   import { moment } from '../lib/dates';
   import type { Failure } from '../lib/failure';
-  import { called, sentence, short, through, type LogEvent, type LogPage } from '../lib/log';
+  import { called, sentence, short, through, type LogEvent, type LoggedMeeting, type LogPage } from '../lib/log';
   import type { Named, Who } from '../lib/projects';
   import Problem from './Problem.svelte';
 
@@ -23,7 +23,7 @@
     /** Not given where every event is of one meeting: it is then not named. */
     onmeeting?: (id: string) => void;
     /** Which events' meetings lead anywhere: all, unless said. */
-    opens?: (event: LogEvent) => boolean;
+    opens?: (event: LogEvent, meeting: LoggedMeeting) => boolean;
     /** Names the project, where events are of several and there is nowhere to go from it. */
     projects?: boolean;
     /** Says what each event came through. */
@@ -58,6 +58,9 @@
     (list?.children[first] as HTMLElement | undefined)?.focus();
   }
 
+  /** The meetings to name: none where every event is of one, unless it links it to another. */
+  const meetingsOf = ({ meeting, other_meeting }: LogEvent) => (onmeeting || other_meeting ? [meeting, other_meeting].filter((one) => one !== null) : []);
+
   onMount(() => void more());
 </script>
 
@@ -81,15 +84,14 @@
               <span>{t('Projet : {name}', { name: called(event.project) })}</span>
             {/if}
             {#if via}<span>{through(event.interface)}</span>{/if}
-            {#if event.meeting && onmeeting}
-              {const meeting = $derived(event.meeting)}
-              {#if !opens || opens(event)}
+            {#each meetingsOf(event) as meeting (meeting.id)}
+              {#if onmeeting && (!opens || opens(event, meeting))}
                 <button type="button" class="link" onclick={() => onmeeting(meeting.id)}>{t('Réunion {id}', { id: short(meeting.id) })}</button>
               {:else}
                 <span>{t('Réunion {id}', { id: short(meeting.id) })}</span>
               {/if}
               {#if meeting.shared_by}<span>{t('partagée par {name}', { name: called(meeting.shared_by) })}</span>{/if}
-            {/if}
+            {/each}
             {#if onperson && event.by}
               {const by = $derived(event.by)}
               <button type="button" class="link" aria-label={t('Ses actions : {name}', { name: called(by) })} onclick={() => onperson(by)}>{t('Ses actions')}</button>
