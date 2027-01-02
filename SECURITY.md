@@ -64,10 +64,11 @@ nothing holds it yet.
   upload. It does not see what somebody hides inside an entry of a file they forge (below).
 - **Confidential meetings and projects, and asides.** The app never sends them; the server also
   refuses what it can recognise as confidential (a confidential project template, a title with an
-  excluded word of the team settings).
+  excluded word of the team settings). This check is built, and waits for the upload.
 - **Transcripts that were not ticked.** The app sends the summary, the decisions and the actions by
   default; the transcript only when the user ticks it, and never when an administrator forbids it
-  (the server then refuses it too).
+  (the server then refuses it too). This check is built, and waits for the upload. It knows the sentences, the
+  notes, the chapters and the speakers; a summary or a decision that quotes the meeting is not told apart.
 
 ### Who can read what
 

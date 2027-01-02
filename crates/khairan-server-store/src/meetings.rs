@@ -25,10 +25,11 @@ pub struct MeetingFacts {
 
 /// A meeting file that passed the upload checks: the only thing the store takes.
 ///
-/// Not all of them are written: what a file holds beside its text is refused (#39, `khairan_file` of
-/// `khairan-server`), what is confidential and transcripts are not yet (#42). Until they are,
-/// [`CheckedMeeting::for_tests`] is the one way to make one, **for tests only**: nothing that reads an
-/// upload may call it.
+/// Not all of them are written. `khairan_file::read` of `khairan-server` refuses what a file holds
+/// beside its text, what is confidential, and a transcript not ticked or forbidden (#39, #42). What
+/// depends on the request and on the clock comes with the upload (#43), and so does the way from a file
+/// it read to this type. Until then, [`CheckedMeeting::for_tests`] is the one way to make one, **for
+/// tests only**: nothing that reads an upload may call it.
 pub struct CheckedMeeting {
     facts: MeetingFacts,
     bytes: Vec<u8>,

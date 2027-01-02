@@ -113,7 +113,7 @@ repository; this table lists them so that nothing falls between the two reposito
 | G1 | No audio on the server | Sends only `.khairan` files, which never hold audio | Accepts only a `.khairan` file whose archive holds exactly `manifest.json`, `project.json` (project file) and the listed `meetings/<uuid>.json`; any other entry, any non-JSON entry, any other upload refuses the whole file. No other upload endpoint exists. | `upload_rejects_extra_entry` (an `.m4a`, `.ogg`, `.wav` or random bytes added to a valid file), `upload_rejects_non_zip` |
 | G2 | Nothing sent without the user's action | Sends only when the user presses for it; the periodic fetch never shares, updates or withdraws, and a shared meeting that changed is only offered for an update (section 7) | Never asks the app for content; the sync feed only lists what to fetch | (app repository) |
 | G3 | No confidential meeting or project, no aside | Export already refuses confidential meetings and projects, and leaves asides out | Refuses a project file whose template is confidential; refuses a meeting whose title holds an excluded word of the team settings that apply to that project | `upload_rejects_confidential_template`, `upload_rejects_excluded_title`, `move_rejects_excluded_title` |
-| G4 | Transcript only when ticked, and never when forbidden | Transcript unticked by default; the box is hidden when the server forbids it | Refuses `segments` or `notes` when `manifest.transcript` is false; refuses `transcript: true` when the policy forbids transcripts | `upload_rejects_segments_without_flag`, `upload_rejects_transcript_when_forbidden` |
+| G4 | Transcript only when ticked, and never when forbidden | Transcript unticked by default; the box is hidden when the server forbids it | Refuses `segments`, `notes`, `chapters` or `speakers` when `manifest.transcript` is false; refuses any of them, and `transcript: true`, when the policy forbids transcripts | `upload_rejects_segments_without_flag`, `upload_rejects_transcript_when_forbidden` |
 | G5 | The company's AI never gets a confidential meeting | D-001: only the local adapter may summarize a confidential meeting; the company's AI is a non-local adapter | Follows from G3: the server never holds one | (app repository) |
 | G6 | An administrator reads a project only as a member | — | One authorization function for every read (API, sync, web, MCP, AI); the administrator role is never an input to it | `admin_non_member_cannot_read_*`, one per interface |
 | G7 | Who read or shared what is logged | — | Every content read and every share, update or withdrawal writes an audit event in the same transaction as the response is decided | `every_read_is_audited`, per interface |
@@ -125,7 +125,8 @@ G1 and G4 cover the fields the server knows: unknown fields are ignored, as the 
 versions), so a field added after a server was built is stored unchecked. Section 7 (Upload checks) says what
 else G1 does not see.
 
-Of the server's side of G1, the check of a file is built (#39) and nothing calls it yet: no route takes a file (#43).
+Of the server's side of G1, G3 and G4, the check of a file is built (#39, #42) and nothing calls it yet: no route takes
+a file (#43). Moving a meeting, and its test `move_rejects_excluded_title`, are not built.
 
 Every server test above is written in the pull request that implements the guarantee (`AGENTS.md`).
 
@@ -998,8 +999,8 @@ app**, using the app's MIT reading code (section 12), and adds:
   TLS already protects them in transit (Q16);
 - G3: a project file whose template is confidential is refused (`confidential`), and a meeting whose
   title holds an excluded word of the applicable team settings (`excluded_title`);
-- G4: `segments` or `notes` without `manifest.transcript`, or a transcript when transcripts are
-  forbidden, refuse the file (`transcript_forbidden` for the latter);
+- G4: `segments`, `notes`, `chapters` or `speakers` without `manifest.transcript`, or a transcript when
+  transcripts are forbidden, refuse the file (`transcript_forbidden` for the latter);
 - the meeting share id in the path matches the file, and the person may share into the project of the
   path;
 - `exported_at` is not more than 5 minutes after the server's clock (`clock_ahead`, #110). It comes from
@@ -1010,8 +1011,8 @@ app**, using the app's MIT reading code (section 12), and adds:
 A refused file is not stored, not even in part, and the error says which rule refused it.
 
 **Built** (#39): G1, in `khairan_file::read`, which is the only way the server reads a file (`clippy.toml` refuses the
-app's reader, and what opens an archive, elsewhere). Nothing else of this list is, but the refusal of a protected file
-(#22), and no route calls it yet (#43).
+app's reader, and what opens an archive, elsewhere). Of the rest of this list, the refusal of a protected file (#22), G3
+and G4 (#42, below) are built too. No route calls it yet (#43).
 
 - **Before anything is decompressed**, the archive is opened by the code the app's reader opens it with (`zip`, one
   version in `Cargo.lock`), and every byte must be where the app's writer puts one: the entries one after the other
@@ -1032,6 +1033,39 @@ app's reader, and what opens an archive, elsewhere). Nothing else of this list i
   `zip`, until that file is written again. Neither sees an app released after the pinned commit, nor one built on
   Windows or Linux: the file was written on a Mac.
 
+**Built** (#42): G3 and G4, in the same `khairan_file::read`. It asks for the `UploadRules`, which are made from what
+the server loaded at start (`http::Info`) and from nothing else: a route can neither leave them out nor write its own.
+Each rule has its own refusal, for the whole file: one meeting of a project file refuses all of it, and nothing of it is
+given back. A refusal is a name alone: no title, no excluded word, no text.
+
+- **Titles are compared as the app compares them**: without case or accents, composed or not, `œ` as `oe`, `æ` as `ae`,
+  punctuation as a space, but a dash or an underscore inside a word. A word is found inside another (`RH` in `Marhaba`),
+  and one with no letter and no digit excludes nothing. The rule is a copy of the app's (`from_app.rs`; the originals
+  are `title_excluded` in `settings/mod.rs` and `normalize` in `text.rs`, of `crates/khairan-core/src`), with the same
+  version of its Unicode tables. A test compares both, whole, with the pinned commit (section 12).
+  `tests/excluded-titles.json` holds what the app's code answered to 87 cases. Residual: letters and lower case come
+  from the standard library of the compiler each is built with.
+- The app keeps the first 500 words of at most 100 characters and drops the others. The server uses them all, so it may
+  refuse a title that the app lets through, never the reverse for the words of this file. Words that a person added on
+  their own computer are not known here.
+- A meeting without a title is sent by the app under « Réunion » or « Meeting », which is compared as any title. A word
+  found in it (`union`) refuses such a meeting, which the app does not hold for confidential.
+- A key that is not known is ignored, as in the app: `excluded_title` excludes nothing. The server says at start, and
+  `check-config` says, how many words are in effect, zero included.
+- **What comes from the transcript** is the sentences, the notes, the chapters and the names of the speakers. The app
+  sends none of it when the transcript is not ticked; it never writes `speakers` at all. Chapters without sentences are
+  refused by the reader already. A field that the format gains does not compile until it is put on one side.
+- Decisions, actions, the evidence of an action's check and the note of a link are taken without the transcript: the app
+  sends them with the summary. They may quote what was said, and nothing tells it from the rest.
+- When transcripts are forbidden, a file that says it has one is refused even if it holds none, and one that holds some
+  without saying so gets that same refusal.
+- The contract has no code for a transcript that was not ticked (`Refused::TranscriptNotTicked`): `invalid_file` is the
+  nearest, and #43 chooses.
+- **What the titles cost**: each excluded word is prepared once, when the server starts, and a title is looked up among
+  them sorted. The largest project (2,000 meetings) with the longest titles (500 characters, each made of three letters),
+  in a release build on an Apple M4 Max: 11 ms to read without excluded words; 0.7 s with 500 words of 100 characters,
+  0.45 s with 110,000 short ones (1 MB), and 1.15 s with the worst found, 1 MB of words that start as the titles do.
+
 **What it does not see**, in a file it accepts, and where whoever forges one can still put sound:
 
 - inside an entry, what follows the end of its compressed data, within the size the entry declares: the reader stops
@@ -1039,6 +1073,8 @@ app's reader, and what opens an archive, elsewhere). Nothing else of this list i
 - a field of the JSON that the reader does not know, of any size up to the limits of the file (section 2);
 - a field of `manifest.json` given twice, within its limit of 1 MB: the reader keeps the last. In the other entries, a
   known field given twice refuses the file;
+- what the reader corrects or leaves out: the `kind` of a note without text, the `status` of an action, a tag that is
+  too long, a speaker without a name to show, whose label may be 200 characters;
 - a few bytes of each entry's header that the reader does not use (versions, flags, date, attributes), and the way its
   content is compressed or spelled (spaces, escapes);
 - sound written as text in a field the reader knows, a summary for instance. Nothing tells it from text.
@@ -1084,11 +1120,12 @@ today's rule.
 
 **Built** (#41): `policy.team_settings_file` names the file, read by `serve` and `check-config` only. The server
 refuses to start on one that anybody can write to, that is not UTF-8 TOML of 1 MB at most, has another
-`steno_format` than 1 or holds `[company_ai]`; it does not copy the app's check of each setting. It hands out the
-file written again from what it read, so without comments, the same bytes at every start, to anyone signed in and
-with no event for a reading. Its SHA-256 is the `ETag` and the manifest's `team_settings_etag`. A file added,
-removed or changed is a `policy_changed` event at the next start. The upload check on titles (G3) comes with the
-upload.
+`steno_format` than 1, holds `[company_ai]`, or whose `privacy.excluded_titles` is not a list of texts (#42): passed
+over, it would let every title in, and the app refuses such a file whole. It does not copy the app's check of each
+other setting. It hands out the file written again from what it read, so without comments, the same bytes at every
+start, to anyone signed in and with no event for a reading. Its SHA-256 is the `ETag` and the manifest's
+`team_settings_etag`. A file added, removed or changed is a `policy_changed` event at the next start. The check of
+titles (G3) is built, in the reading of a file (section 7), and waits for the upload.
 
 ## 9. Audit log
 
@@ -1651,17 +1688,21 @@ up disagreeing.
 **Built** (#22). `khairan-format` is a git dependency on the app's repository, pinned to a commit (`rev`,
 never a branch) and raised by hand: `deny.toml` lets that one address in. It brings `khairan-inbound` and
 `khairan-protocol`, of the same repository. `crates/khairan-server/src/khairan_file.rs` is the one way
-in: bytes, then the content with the fields the reader knows checked, or one of five refusals (too large, written by
-a newer Khairan, protected by a password, holding something else than its text (#39), invalid). The reader's limits are
-the app's, and no password is ever tried. Reading takes several times what the file decompresses to in memory, so the
-upload will bound how many files are read at once.
+in: bytes, then the content with the fields the reader knows checked, or one of nine refusals: too large, written by
+a newer Khairan, protected by a password, holding something else than its text (#39), invalid, and four for the
+company's rules (#42: G3 and G4, section 7). The reader's limits are the app's, and no password is ever tried. Reading
+takes several times what the file decompresses to in memory, so the upload will bound how many files are read at once.
 
 The server depends on `zip` too (#39), the crate `khairan-format` reads archives with, whose interface does not list
 the entries of a file: same version, no feature of its own.
 
-No route takes a file yet, and a file that is read is not an upload that is checked: confidential projects and
-excluded titles (G3) and the rules on transcripts (G4) are still to build (sections 2 and 7), and G1 has the
-limits section 7 gives.
+It depends on `unicode-normalization` too (#42), to compare titles as the app does (G3), at the version of the app's
+`Cargo.lock`. That rule is not in `khairan-format`: it is copied in `crates/khairan-server/src/from_app.rs`, under its MIT
+notice. **When `rev` is raised** to a commit that changed it or its tables, a test fails until the copy, the version and
+the cases follow.
+
+No route takes a file yet, and a file that is read is not an upload that is checked: what depends on the request and on
+the clock comes with the upload (section 7, #43), and G1, G3 and G4 have the limits section 7 gives.
 
 ## Threat model
 
@@ -1718,7 +1759,7 @@ has reviewed the server. That changes the day somebody does: `SECURITY.md` then 
 | Another account on the host | Reads the data, the secret or the configuration, or changes what the server is told | Data directory and what is written from it private; secret file private; a configuration or authority file that a group or others can write refused, and so are these three files under a folder that others can write to, unless its mount is read-only. Residual: a member of a folder's group can replace a file in it; in a container, who may write to the folder on the host is not seen | `a_new_data_directory_and_its_files_are_private`, `a_data_directory_others_can_read_is_refused`, `a_data_directory_inside_a_world_writable_place_is_refused`, `a_secret_file_that_others_can_reach_is_refused`, `a_configuration_file_that_a_group_or_others_can_write_is_refused`, `an_authority_file_that_a_group_or_others_can_write_is_refused`, `a_file_in_a_folder_that_others_can_write_is_refused_with_what_to_do`, `a_link_does_not_hide_where_a_file_is`, `others_write_into_a_folder_by_its_mode_unless_its_mount_is_read_only` |
 | A member, about what others did | Reads who received a meeting that is not theirs, or what the log says of somebody else | « My trace » answers about the session's own person only: no request names one; who received a meeting is told to who shared it, and to anybody else it is as none | `only_who_shared_a_meeting_is_told_who_received_it`, `removing_somebodys_meeting_does_not_make_it_ones_own` |
 | An administrator | Erases the name of somebody still there, or erases to hide what they did | A closed account only, and an event of the log; the log keeps its ids, so what was done stays joined to one account. Residual: it cannot be undone | `only_an_administrator_erases_and_only_a_closed_account_once` |
-| A contributor, or a forged client | Uploads audio, a confidential meeting, a transcript that was not ticked | Upload checks G1, G3, G4; a refused file is never stored. Of these, the check of what a file holds beside its text (G1) is built; G3, G4 and the upload are not. Residual: what hides inside an entry that is expected (section 7) | `upload_rejects_extra_entry`, `upload_rejects_non_zip`, `a_meeting_that_is_not_listed_is_refused`, `a_project_in_a_meeting_file_is_refused`, `bytes_that_belong_to_no_entry_are_refused`, `an_extra_field_counted_in_the_data_is_refused`, `what_hides_inside_an_entry_is_not_seen` |
+| A contributor, or a forged client | Uploads audio, a confidential meeting, a transcript that was not ticked | Upload checks G1, G3, G4; a refused file is never stored. The checks are built, and nothing takes an upload yet. Residual: what hides inside an entry that is expected, words of the meeting quoted in the summary or a decision, a meeting that only its author's computer knows to be confidential (section 7) | `upload_rejects_extra_entry`, `upload_rejects_non_zip`, `a_meeting_that_is_not_listed_is_refused`, `a_project_in_a_meeting_file_is_refused`, `bytes_that_belong_to_no_entry_are_refused`, `an_extra_field_counted_in_the_data_is_refused`, `what_hides_inside_an_entry_is_not_seen`, `upload_rejects_confidential_template`, `upload_rejects_excluded_title`, `a_title_is_excluded_when_the_app_says_so`, `titles_are_compared_with_the_rule_of_the_pinned_commit`, `excluded_titles_that_are_not_a_list_of_texts_are_refused_with_their_line`, `upload_rejects_segments_without_flag`, `upload_rejects_transcript_when_forbidden` |
 | A contributor, or a forged client | Uploads a malicious file (zip bomb, huge fields, path tricks, invalid UTF-8) | The app's bounded reader (sizes, entries, decompressed size, field limits); only the entries the manifest lists, under their exact names; what can be no part of such a file refused before anything is decompressed; entry names never used as paths; files stored by hash. The reader, this check and the storage are built, and nothing takes an upload yet | `an_extra_entry_is_refused_before_anything_is_decompressed`, `a_name_close_to_an_expected_one_is_refused`, `an_entry_given_twice_is_refused`, `a_header_that_differs_from_the_directory_is_refused`, `entries_that_share_their_bytes_are_refused`, `an_entry_that_holds_more_than_it_declares_is_invalid`, `an_archive_with_too_many_entries_is_too_large`, `an_archive_that_decompresses_past_the_limit_is_too_large`, `a_field_over_its_limit_makes_the_file_invalid`, `what_is_not_a_khairan_file_is_invalid`, `the_same_bytes_are_one_private_file_named_by_their_hash` |
 | A contributor | Replaces or withdraws someone else's meeting | Only the person who shared an entry updates it, except a project owner once they have left; a project owner may also remove it, and the log says whose it was. Moving an entry is not built | `the_pages_withdraw_nothing_that_somebody_else_shared`, `nobody_replaces_or_blocks_the_entry_of_another_and_only_an_owner_removes_it`, `an_owner_does_not_change_what_another_shared`, `an_owner_takes_over_what_a_person_who_left_had_shared`, `an_owner_removes_what_another_shared_and_the_log_says_whose_it_was` |
 | An owner, or whoever holds their session | Removes what others shared, or deletes the project | Owners only, the deletion from the pages only, with the CSRF token; each is an event. Those who shared keep their own meetings. Residual: no undo but restoring a backup | `only_an_owner_removes_what_another_shared`, `only_an_owner_archives_reopens_and_deletes`, `the_app_cannot_end_a_project`, `a_deletion_is_asked_in_one_way_only` |

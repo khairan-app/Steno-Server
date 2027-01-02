@@ -336,6 +336,36 @@ fn a_rule_changed_between_two_starts_is_in_the_log_once_the_server_serves_with_i
     );
 }
 
+/// How many, zero included, by the start and by `check-config`, and none of them: a key written wrong shows.
+#[test]
+fn the_start_says_how_many_words_exclude_a_title() {
+    for (text, count) in [
+        ("[privacy]\nexcluded_titles = [\"Zanzibar\", \"Review\", \"***\"]\n", Some(2)),
+        ("[privacy]\nexcluded_title = [\"Zanzibar\"]\n", Some(0)),
+        // No file of team settings: nothing to say.
+        ("", None),
+    ] {
+        let folder = Folder::new();
+        let mut config = fs::read_to_string(folder.site("127.0.0.1:0")).unwrap();
+        if count.is_some() {
+            let file = folder.file("team.toml", text, 0o600);
+            config += &format!("\n[policy]\nteam_settings_file = \"{}\"\n", file.display());
+        }
+        let config = folder.file("with-team.toml", &config, 0o600).display().to_string();
+
+        let said = String::from_utf8(command(&["check-config", "--config", &config]).output().unwrap().stdout).unwrap();
+        let words = count.map(|count| format!("words of privacy.excluded_titles in effect: {count}\n")).unwrap_or_default();
+        assert_eq!(said, format!("{words}the configuration is valid\n"));
+
+        let (status, log) = Server::start(&config).stop();
+        assert_eq!(status.code(), Some(0));
+        let loaded: Vec<_> = log.lines().filter(|line| line.contains("team_settings_loaded")).collect();
+        assert_eq!(loaded.len(), usize::from(count.is_some()), "{log}");
+        assert!(loaded.iter().all(|line| line.ends_with(&format!("\"excluded_titles\":{}}}", count.unwrap_or_default()))), "{log}");
+        assert!(!log.contains("Zanzibar"), "{log}");
+    }
+}
+
 /// Said once, by the start and by `check-config`; a file that cannot be handed out stops the start
 /// with one sentence, and no other command.
 #[test]
@@ -357,6 +387,7 @@ fn the_team_settings_are_checked_at_start_and_what_is_left_out_is_said() {
     assert!(out.status.success(), "{said}");
     assert!(said.contains("privacy.audio_retention_days, not handed out") && said.ends_with("the configuration is valid\n"), "{said}");
     let mut server = Server::start(&config);
+    assert!(next_line(&mut server.child).contains("\"event\":\"team_settings_loaded\""));
     let line = next_line(&mut server.child);
     assert!(line.contains("\"event\":\"team_settings_left_out\"") && line.contains("privacy.audio_retention_days"), "{line}");
     assert_eq!(server.stop().0.code(), Some(0));
@@ -367,11 +398,15 @@ fn the_team_settings_are_checked_at_start_and_what_is_left_out_is_said() {
     assert_eq!(log.lines().count(), 1, "{log}");
     assert!(log.contains("\"policy\":\"team_settings\""), "{log}");
 
-    let config = with_file("\nsteno_format = 2\n");
-    let out = checked(&config);
-    let why = String::from_utf8(out.stderr).unwrap();
-    let expected = format!("policy.team_settings_file: {}: line 2: steno_format must be 1 or absent\n", file.display());
-    assert_eq!((out.status.success(), why.as_str()), (false, expected.as_str()));
-    fails_in_one_sentence(&config, expected.trim_end());
+    for (text, why) in [
+        ("\nsteno_format = 2\n", "line 2: steno_format must be 1 or absent"),
+        ("[privacy]\nexcluded_titles = \"Orbis\"\n", "line 2: privacy.excluded_titles must be a list of texts"),
+    ] {
+        with_file(text);
+        let out = checked(&config);
+        let expected = format!("policy.team_settings_file: {}: {why}\n", file.display());
+        assert_eq!((out.status.success(), String::from_utf8(out.stderr).unwrap()), (false, expected.clone()));
+        fails_in_one_sentence(&config, expected.trim_end());
+    }
     assert!(command(&["audit", "verify", "--config", &config]).output().unwrap().status.success());
 }

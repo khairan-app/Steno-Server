@@ -12,6 +12,7 @@ use toml::Table;
 use toml::de::DeTable;
 
 use crate::config::read_file;
+use crate::excluded_titles::ExcludedTitles;
 
 /// The highest `steno_format` this server hands out.
 pub(crate) const FORMAT: u32 = 1;
@@ -26,12 +27,24 @@ pub struct TeamSettings {
     pub(crate) body: Bytes,
     pub(crate) hash: FileHash,
     left_out: Vec<&'static str>,
+    excluded_titles: ExcludedTitles,
 }
 
 impl TeamSettings {
     /// The digest of the bytes handed out.
     pub fn digest(&self) -> String {
         self.hash.to_string()
+    }
+
+    /// A meeting of this title is confidential: it holds a word of `privacy.excluded_titles`.
+    pub(crate) fn exclude(&self, title: &str) -> bool {
+        self.excluded_titles.hold(title)
+    }
+
+    /// How many words of `privacy.excluded_titles` can exclude a title. Zero may be a key written wrong,
+    /// which is not refused: a newer app may know it.
+    pub fn excluded_titles(&self) -> usize {
+        self.excluded_titles.count
     }
 
     /// The keys of the file that are not handed out.
@@ -70,15 +83,14 @@ fn read(path: &Path) -> Result<TeamSettings, String> {
         format!("line {}: is not UTF-8 text", 1 + before.iter().filter(|b| **b == b'\n').count())
     })?;
     let line = |at: usize| 1 + text.bytes().take(at).filter(|b| *b == b'\n').count();
-    let mut table: Table = text.parse().map_err(|error: toml::de::Error| {
+    let not_toml = |error: toml::de::Error| {
         let at = error.span().map_or(0, |span| span.start);
         format!("line {}: is not valid TOML: {}", line(at), error.message())
-    })?;
-    // Read a second time for the line of a key: a table does not keep it.
-    let at_key = |key: &str| {
-        let spanned = DeTable::parse(text).ok();
-        line(spanned.and_then(|keys| keys.get_ref().get_key_value(key).map(|(key, _)| key.span().start)).unwrap_or(0))
     };
+    let mut table: Table = text.parse().map_err(not_toml)?;
+    // Read a second time for the line of a key: a table does not keep it.
+    let spanned = DeTable::parse(text).map_err(not_toml)?;
+    let at_key = |key: &str| line(spanned.get_ref().get_key_value(key).map_or(0, |(key, _)| key.span().start));
 
     if table.contains_key("company_ai") {
         return Err(format!("line {}: [company_ai] is reserved for the company's AI: remove it", at_key("company_ai")));
@@ -90,6 +102,7 @@ fn read(path: &Path) -> Result<TeamSettings, String> {
         Some(format) if format.as_integer() == Some(i64::from(FORMAT)) => {}
         Some(_) => return Err(format!("line {}: steno_format must be {FORMAT} or absent", at_key("steno_format"))),
     }
+    let excluded_titles = excluded_titles(spanned.get_ref()).map_err(|(at, why)| format!("line {}: {why}", line(at)))?;
     let mut left_out = Vec::new();
     if let Some(privacy) = table.get_mut("privacy").and_then(toml::Value::as_table_mut) {
         left_out.extend(RETENTION.into_iter().filter(|key| privacy.remove(*key).is_some()));
@@ -100,5 +113,17 @@ fn read(path: &Path) -> Result<TeamSettings, String> {
     if u64::try_from(body.len()).map_or(true, |len| len > LARGEST) {
         return Err(format!("is larger than {LARGEST} bytes once written again, which the app refuses"));
     }
-    Ok(TeamSettings { hash: FileHash::of(body.as_bytes()), body: body.into(), left_out })
+    Ok(TeamSettings { hash: FileHash::of(body.as_bytes()), body: body.into(), left_out, excluded_titles })
+}
+
+/// The words of `privacy.excluded_titles`. Written as anything but a list of texts, they would protect
+/// nothing (guarantee G3), and the app refuses such a file whole: where that is, and why, quoting nothing.
+fn excluded_titles(keys: &DeTable<'_>) -> Result<ExcludedTitles, (usize, &'static str)> {
+    let Some((key, privacy)) = keys.get_key_value("privacy") else { return Ok(ExcludedTitles::new([])) };
+    let privacy = privacy.get_ref().as_table().ok_or((key.span().start, "privacy must be a table"))?;
+    let Some((key, words)) = privacy.get_key_value("excluded_titles") else { return Ok(ExcludedTitles::new([])) };
+    let why = "privacy.excluded_titles must be a list of texts";
+    let words = words.get_ref().as_array().ok_or((key.span().start, why))?;
+    let words: Result<Vec<_>, _> = words.iter().map(|word| word.get_ref().as_str().ok_or((word.span().start, why))).collect();
+    Ok(ExcludedTitles::new(words?))
 }

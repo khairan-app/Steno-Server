@@ -349,8 +349,17 @@ AI a person uses. An import undoes nothing: removing a line, or the whole key, l
 already applied.
 
 - The server refuses to start on a file it cannot read, that anybody can write to, that is over 1 MB, that is not TOML, whose `steno_format`
-  is not 1, or that holds `[company_ai]`, which is kept for later. `check-config` says the same without starting.
-- It does not check each setting. A file that the app refuses changes nothing on anybody's computer.
+  is not 1, that holds `[company_ai]`, which is kept for later, or whose `privacy.excluded_titles` is not a list of texts.
+  `check-config` says the same without starting.
+- It does not check each other setting. A file that the app refuses changes nothing on anybody's computer.
+- A word of `privacy.excluded_titles` is looked for anywhere in a title, without case or accents: a short one is found
+  inside longer words too. The app makes a meeting whose title holds one confidential. The server will refuse it if it
+  is sent all the same, once meetings can be shared. A word with no letter and no digit (`***`, an emoji) excludes
+  nothing, in the app and here.
+- **Check how many of these words are in effect.** A key written wrong (`excluded_title`, `[Privacy]`, or outside
+  `[privacy]`) is ignored by the app and by the server, and nothing is then excluded. The server says the number at each
+  start (`team_settings_loaded`, section 8), zero included, and so does `check-config`. It never says the words. Those
+  that exclude nothing are not counted.
 - It hands the file out written again, **without its comments**, and without
   `privacy.transcript_retention_days` and `privacy.audio_retention_days`, which it says at start.
 - Whoever can write the file chooses these settings: keep it as you keep the configuration. It is not part of a
@@ -535,6 +544,7 @@ title or a token. The server keeps no log file: keeping and rotating them is you
 | `limit_reached` | Somebody, or a script, went past `limit` (one line a window): `person` or `device` says who. One person often: look at their computers. `sign_in_starts` from a whole company: the proxy is not declared. `sign_ins`: one person signed in more than 10 times in a minute or 100 in a day, which a script does |
 | `connection_refused` | With `reverse_proxy.addresses`, something that is not listed connected (`family`: `ipv4` or `ipv6`). If nobody can reach the server, it is your proxy: list its address, in that family (section 3). One line a minute at most |
 | `forwarded_address_ignored` | A proxy that is not in `reverse_proxy.addresses` sent `X-Forwarded-For`. Put its address there; until then everybody behind it shares one sign-in limit |
+| `team_settings_loaded` | The team settings were read. `excluded_titles`: how many words of `privacy.excluded_titles` are in effect. Zero when you wrote some: look at the spelling of the key (section 3) |
 | `database_updated` | An update changed the schema (section 6) |
 | `update_copy_removed` | 30 days passed since an update |
 | `update_copy_not_removed` | `fault`: often the rights of the data directory |

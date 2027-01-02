@@ -41,6 +41,50 @@ fn what_cannot_be_handed_out_is_refused_with_its_line() {
     }
 }
 
+/// Passed over, such a list would let every title in (guarantee G3). The app refuses the whole file too:
+/// « a value of the wrong type » in its contract.
+#[test]
+fn excluded_titles_that_are_not_a_list_of_texts_are_refused_with_their_line() {
+    let list = "privacy.excluded_titles must be a list of texts";
+    for (text, line) in [
+        ("[privacy]\nexcluded_titles = \"zanzibar\"\n", 2),
+        ("# a\n\n[privacy]\nexcluded_titles = true\n", 4),
+        ("\nprivacy.excluded_titles = { zanzibar = true }\n", 2),
+        ("privacy = { excluded_titles = 3 }\n", 1),
+        ("[privacy.excluded_titles]\nzanzibar = true\n", 1),
+        ("[privacy]\n\n[[privacy.excluded_titles]]\nword = \"zanzibar\"\n", 3),
+        // The line of the one that is no text.
+        ("[privacy]\nexcluded_titles = [\n  \"zanzibar\",\n  2026,\n]\n", 4),
+        ("[privacy]\nexcluded_titles = [[\"zanzibar\"]]\n", 2),
+    ] {
+        assert_eq!(refused(text.as_bytes()), format!("line {line}: {list}"), "{text}");
+    }
+    for text in ["\nprivacy = \"zanzibar\"\n", "\nprivacy = []\n", "\n[[privacy]]\nexcluded_titles = [\"zanzibar\"]\n"] {
+        assert_eq!(refused(text.as_bytes()), "line 2: privacy must be a table", "{text}");
+    }
+    for text in ["", "[privacy]\n", "[privacy]\nexcluded_titles = []\n", "[privacy]\nexcluded_titles = [\"\", 'zanzibar']\n"] {
+        loaded(text);
+    }
+}
+
+/// Zero shows a key written wrong, which is not refused: a newer app may know it.
+#[test]
+fn the_words_that_can_exclude_a_title_are_counted() {
+    for (text, count) in [
+        ("", 0),
+        ("[privacy]\nexcluded_titles = []\n", 0),
+        ("[privacy]\nexcluded_titles = [\"RH\", \"RH paie\", \"Entretien annuel\"]\n", 3),
+        // Punctuation, an emoji, nothing: none excludes a title.
+        ("[privacy]\nexcluded_titles = [\"***\", \"🔒\", \"\", \" \", \"🔒 RH\"]\n", 1),
+        ("[Privacy]\nexcluded_titles = [\"RH\"]\n", 0),
+        ("[privacy]\nexcluded-titles = [\"RH\"]\n", 0),
+        ("[privacy]\nexcluded_title = [\"RH\"]\n", 0),
+        ("excluded_titles = [\"RH\"]\n", 0),
+    ] {
+        assert_eq!(loaded(text).excluded_titles(), count, "{text}");
+    }
+}
+
 #[test]
 fn a_file_past_what_the_app_accepts_is_refused_as_written_or_as_handed_out() {
     let padding = |bytes: usize| format!("#{}\n", "x".repeat(bytes - 2));
