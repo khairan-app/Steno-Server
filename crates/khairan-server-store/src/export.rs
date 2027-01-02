@@ -1,18 +1,18 @@
-//! `export-all` (docs/design.md, section 4): everything that was shared, as the files the app wrote,
+//! `export-all` (docs/design.md, section 4): everything that was shared, as the files the server keeps,
 //! and a JSON file that says whose they are. The app opens them without any server.
 //!
-//! A folder: `projects/<project id>/<entry id>.khairan`, and `export.json`, written last, which
-//! says that the export is whole. No title and no name is in a path. It is no backup: nothing
+//! A folder: `projects/<project id>/<entry id>.khairan`, `project.khairan` beside them for the template
+//! of a project that has one, and `export.json`, written last, which says that the export is whole. No title and no name is in a path. It is no backup: nothing
 //! restores it.
 
 use std::fs;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
-use rusqlite::{Connection, Row};
+use rusqlite::{Connection, OptionalExtension as _, Row};
 
 use crate::audit::{self, Action, json_string};
-use crate::backup::{copy_entry, create, follow, live_row, new_folder, outside, sign_everyone_out, snapshot, sync_directory};
+use crate::backup::{FileOf, copy_named, create, follow, live_row, new_folder, outside, sign_everyone_out, snapshot, sync_directory};
 use crate::rights::forget_ended_roles;
 use crate::value::Time;
 use crate::{Error, FileHash, Id, Operator, Role};
@@ -82,18 +82,25 @@ impl Operator {
 
 const LIST_PARTIAL: &str = "export.json.partial";
 
-/// The path of an entry's file, from the export's folder.
-fn file_path(project: Id, entry: Id) -> String {
-    format!("projects/{project}/{entry}.khairan")
+/// The path of a file, from the export's folder.
+fn file_path(project: Id, of: FileOf) -> String {
+    match of {
+        FileOf::Entry(entry) => format!("projects/{project}/{entry}.khairan"),
+        // No id is this word.
+        FileOf::Template(_) => format!("projects/{project}/project.khairan"),
+    }
 }
 
-/// The entries of one project, 2,000 at most: what is held in memory does not grow with the number
-/// of projects.
-fn entries_of(copy: &Connection, project: Id) -> Result<Vec<(Id, FileHash)>, Error> {
-    Ok(copy
-        .prepare("SELECT id, file_hash FROM shared_meeting WHERE project_id = ?1 ORDER BY id")?
-        .query_map([project], |r| Ok((r.get(0)?, r.get(1)?)))?
-        .collect::<Result<_, _>>()?)
+/// The files of one project, its template and 2,000 entries at most: what is held in memory does not
+/// grow with the number of projects.
+fn files_of(copy: &Connection, project: Id) -> Result<Vec<(FileOf, FileHash)>, Error> {
+    let template = copy
+        .query_row("SELECT file_hash FROM project_template WHERE project_id = ?1", [project], |r| r.get(0))
+        .optional()?
+        .map(|hash| (FileOf::Template(project), hash));
+    let mut entries = copy.prepare("SELECT id, file_hash FROM shared_meeting WHERE project_id = ?1 ORDER BY id")?;
+    let entries = entries.query_map([project], |r| Ok((FileOf::Entry(r.get(0)?), r.get(1)?)))?;
+    Ok(template.into_iter().map(Ok).chain(entries).collect::<Result<_, _>>()?)
 }
 
 struct Export<'a> {
@@ -106,9 +113,9 @@ struct Export<'a> {
 }
 
 impl Export<'_> {
-    fn copy_file(&self, project: Id, named: (Id, FileHash)) -> Result<(), Error> {
+    fn copy_file(&self, project: Id, named: (FileOf, FileHash)) -> Result<(), Error> {
         let target = self.to.join(file_path(project, named.0));
-        copy_entry(self.live, self.copy, &self.files, named, |_| Some(target.clone()))?;
+        copy_named(self.live, self.copy, &self.files, named, |_| Some(target.clone()))?;
         Ok(())
     }
 
@@ -117,11 +124,11 @@ impl Export<'_> {
         let mut projects = self.copy.prepare("SELECT id FROM project ORDER BY id")?;
         for project in projects.query_map([], |r| r.get::<_, Id>(0))? {
             let project = project?;
-            let entries = entries_of(self.copy, project)?;
-            if !entries.is_empty() {
+            let files = files_of(self.copy, project)?;
+            if !files.is_empty() {
                 new_folder(&self.to.join("projects").join(project.to_string()))?;
             }
-            for named in entries {
+            for named in files {
                 self.copy_file(project, named)?;
             }
         }
@@ -131,17 +138,17 @@ impl Export<'_> {
     /// Follows what the server did while the files were copied: what was withdrawn or deleted
     /// leaves the export, what was updated is copied again.
     fn catch_up(&self, project: Id) -> Result<(), Error> {
-        for (entry, hash) in entries_of(self.copy, project)? {
-            let target = self.to.join(file_path(project, entry));
-            match live_row(self.live, entry)? {
+        for (of, hash) in files_of(self.copy, project)? {
+            let target = self.to.join(file_path(project, of));
+            match live_row(self.live, of)? {
                 None => {
                     fs::remove_file(target)?;
-                    self.copy.execute("DELETE FROM shared_meeting WHERE id = ?1", [entry])?;
+                    of.leave(self.copy)?;
                 }
                 Some(row) if row.0 != hash => {
                     fs::remove_file(target)?;
-                    follow(self.copy, entry, &row)?;
-                    self.copy_file(project, (entry, row.0))?;
+                    follow(self.copy, of, &row)?;
+                    self.copy_file(project, (of, row.0))?;
                 }
                 Some(_) => {}
             }
@@ -176,7 +183,9 @@ impl Export<'_> {
                 out.write_all(b",")?;
             }
             done.projects += 1;
-            write!(out, "\n{{\"id\":\"{id}\",\"name\":{},\"archived\":{archived},\"groups\":[", text(&name))?;
+            let template = live_row(self.copy, FileOf::Template(id))?.map(|_| text(&file_path(id, FileOf::Template(id))));
+            let template = template.as_deref().unwrap_or("null");
+            write!(out, "\n{{\"id\":\"{id}\",\"name\":{},\"archived\":{archived},\"template\":{template},\"groups\":[", text(&name))?;
             self.groups(&mut out, id)?;
             out.write_all(b"],\"members\":[")?;
             self.members(&mut out, id)?;
@@ -248,7 +257,7 @@ impl Export<'_> {
             Ok(format!(
                 "\n{{\"entry_id\":\"{entry}\",\"share_id\":\"{share_id}\",\"file\":\"{}\",\"shared_by\":{{{}}},\
                  \"uploaded_at\":{},\"exported_at\":{},\"started_at\":{},\"ended_at\":{},\"transcript\":{}}}",
-                file_path(project, entry),
+                file_path(project, FileOf::Entry(entry)),
                 person(r, 0)?,
                 time(6)?,
                 time(7)?,
@@ -321,7 +330,7 @@ mod tests {
         /// What the export holds of an entry: its file, if there is one, and that the list agrees.
         fn exported(&self, to: &Path, entry: Id) -> Option<String> {
             let listed = fs::read_to_string(to.join("export.json")).unwrap().contains(&entry.to_string());
-            let file = fs::read_to_string(to.join(file_path(self.project, entry))).ok();
+            let file = fs::read_to_string(to.join(file_path(self.project, FileOf::Entry(entry)))).ok();
             assert_eq!(listed, file.is_some(), "the list and the files disagree");
             file
         }
@@ -362,6 +371,21 @@ mod tests {
             assert_eq!(server.exported(&to, entry).as_deref(), Some("second"), "after the copy: {after_the_copy}");
             let listed = fs::read_to_string(to.join("export.json")).unwrap();
             assert!(listed.contains(&format!("\"exported_at\":\"{}\"", Time::from_millis(2).rfc3339())), "{listed}");
+        }
+    }
+
+    #[test]
+    fn a_template_is_exported_as_it_is_now() {
+        for (after_the_copy, deleted) in [(false, false), (true, false), (false, true), (true, true)] {
+            let server = Server::new();
+            server.give_template("the first context");
+            let change = || if deleted { server.delete_project() } else { server.give_template("the second context") };
+            let (to, _) = if after_the_copy { server.export(|| {}, change) } else { server.export(change, || {}) };
+            let path = file_path(server.project, FileOf::Template(server.project));
+            let listed = fs::read_to_string(to.join("export.json")).unwrap();
+            assert_eq!(listed.contains(&format!("\"template\":\"{path}\"")), !deleted, "{listed}");
+            let file = fs::read_to_string(to.join(path)).ok();
+            assert_eq!(file.as_deref(), (!deleted).then_some("the second context"), "after the copy: {after_the_copy}");
         }
     }
 

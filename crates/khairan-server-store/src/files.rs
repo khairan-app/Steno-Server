@@ -3,7 +3,8 @@
 //! The order of writes makes an unused file the only thing a crash can leave: a file is on disk
 //! before the database names it, and is removed only after the database stopped naming it.
 
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -14,6 +15,36 @@ use crate::value::{FileHash, hex, random};
 
 #[derive(Debug)]
 pub(crate) struct Files(pub(crate) PathBuf);
+
+/// How the name of a file that is being written starts.
+pub(crate) const UNFINISHED: &str = "tmp-";
+
+/// Files written beside and flushed, which have no name yet: nobody can ask for them, and no transaction
+/// waited for the disk. Those that were given none when this is dropped are removed.
+#[derive(Debug)]
+pub(crate) struct Staged<'a> {
+    files: &'a Files,
+    paths: RefCell<HashMap<FileHash, PathBuf>>,
+}
+
+impl Staged<'_> {
+    /// Gives a file its name, and says whether it was there. The names must then be flushed ([`Files::flush`]).
+    pub(crate) fn name(&self, hash: FileHash) -> Result<bool, Error> {
+        let Some(path) = self.paths.borrow().get(&hash).cloned() else { return Ok(false) };
+        fs::rename(&path, self.files.path(hash))?;
+        self.paths.borrow_mut().remove(&hash);
+        Ok(true)
+    }
+}
+
+impl Drop for Staged<'_> {
+    fn drop(&mut self) {
+        for path in self.paths.borrow().values() {
+            // One that stays is removed at the next start.
+            let _ = fs::remove_file(path);
+        }
+    }
+}
 
 impl Files {
     pub(crate) fn open(dir: PathBuf) -> Result<Self, Error> {
@@ -31,22 +62,33 @@ impl Files {
     /// that are there already replaces them with themselves.
     pub(crate) fn write(&self, bytes: &[u8]) -> Result<FileHash, Error> {
         let hash = FileHash::of(bytes);
-        let temporary = self.0.join(format!("tmp-{}", hex(&random::<16>()?)));
-        let written = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&temporary)
-            .and_then(|mut file| file.write_all(bytes).and_then(|()| file.sync_all()))
-            .and_then(|()| fs::rename(&temporary, self.path(hash)))
-            // The new name itself must survive a power cut.
-            .and_then(|()| File::open(&self.0)?.sync_all());
-        if let Err(e) = written {
-            // Whatever is left is removed at the next start.
-            let _ = fs::remove_file(&temporary);
-            return Err(e.into());
-        }
+        let staged = self.stage([Ok((hash, bytes))])?;
+        staged.name(hash)?;
+        self.flush()?;
         Ok(hash)
+    }
+
+    /// Writes each of `files` beside, and flushes it.
+    pub(crate) fn stage<'b>(&self, files: impl IntoIterator<Item = Result<(FileHash, &'b [u8]), Error>>) -> Result<Staged<'_>, Error> {
+        let staged = Staged { files: self, paths: RefCell::default() };
+        for file in files {
+            let (hash, bytes) = file?;
+            if staged.paths.borrow().contains_key(&hash) {
+                continue;
+            }
+            let path = self.0.join(format!("{UNFINISHED}{}", hex(&random::<16>()?)));
+            let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path)?;
+            // Before its first byte: what is cut half way goes too.
+            staged.paths.borrow_mut().insert(hash, path);
+            file.write_all(bytes)?;
+            file.sync_all()?;
+        }
+        Ok(staged)
+    }
+
+    /// New names must survive a power cut as well: asked before the database says them.
+    pub(crate) fn flush(&self) -> Result<(), Error> {
+        Ok(File::open(&self.0)?.sync_all()?)
     }
 
     /// The open file: it is sent a piece at a time, and stays readable if the entry is withdrawn
@@ -128,11 +170,26 @@ mod tests {
     }
 
     #[test]
+    fn what_is_staged_has_no_name_and_goes_unless_it_is_given_one() {
+        let files = Temp::new();
+        let [named, left] = [b"named".as_slice(), b"left".as_slice()].map(|bytes| (FileHash::of(bytes), bytes));
+        let staged = files.0.stage([Ok(named), Ok(left)]).unwrap();
+        assert!(files.names().len() == 2 && files.names().iter().all(|name| name.starts_with(UNFINISHED)));
+        assert!(staged.name(named.0).unwrap());
+        assert!(!staged.name(named.0).unwrap(), "it has its name already");
+        drop(staged);
+        assert_eq!(files.names(), [named.0.to_string()]);
+        // One that cannot be written takes the others with it.
+        assert!(files.0.stage([Ok(left), Err(Error::NoRoom)]).is_err());
+        assert_eq!(files.names(), [named.0.to_string()]);
+    }
+
+    #[test]
     fn what_a_crash_left_is_swept() {
         let files = Temp::new();
         let used = files.0.write(b"named by the database").unwrap();
         files.0.write(b"written, never committed").unwrap();
-        fs::write(files.0.0.join("tmp-0123"), b"cut before the rename").unwrap();
+        fs::write(files.0.0.join(format!("{UNFINISHED}0123")), b"cut before the rename").unwrap();
         files.0.sweep(&HashSet::from([used.to_string()])).unwrap();
         assert_eq!(files.names(), [used.to_string()]);
     }

@@ -14,12 +14,16 @@ impl Tx<'_> {
         self.change(|| {
             let files = self
                 .db
-                .prepare("SELECT DISTINCT file_hash FROM shared_meeting WHERE project_id = ?1")?
+                .prepare(
+                    "SELECT file_hash FROM shared_meeting WHERE project_id = ?1
+                     UNION SELECT file_hash FROM project_template WHERE project_id = ?1",
+                )?
                 .query_map([project], |r| r.get(0))?
                 .collect::<Result<Vec<FileHash>, _>>()?;
             self.files.borrow_mut().extend(files);
             for sql in [
                 "DELETE FROM shared_meeting WHERE project_id = ?1",
+                "DELETE FROM project_template WHERE project_id = ?1",
                 "DELETE FROM subscription WHERE project_id = ?1",
                 "DELETE FROM project_grant WHERE project_id = ?1",
                 "DELETE FROM group_grant WHERE project_id = ?1",

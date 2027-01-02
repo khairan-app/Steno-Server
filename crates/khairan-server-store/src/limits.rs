@@ -1,6 +1,7 @@
 //! How much the operator lets a project, a person and the whole server hold (#108). A limit counts
 //! the size of the shared files, one entry at a time: two of the same bytes count twice, so that
-//! what one person reads of it does not depend on the others.
+//! what one person reads of it does not depend on the others. The template of a project counts in none:
+//! there is one at most, of some 250 kB at worst (docs/design.md, section 4).
 //!
 //! With no limit set, nothing here is computed for a share.
 
@@ -81,6 +82,12 @@ impl Tx<'_> {
         limit.map(|limit| Ok(Holding { bytes: of.counted(&self.db)?, limit })).transpose()
     }
 
+    fn fits(&self, which: Limit, of: Of, limit: Option<u64>, less: u64, more: u64) -> Result<(), Error> {
+        let Some(holding) = self.holding(of, limit)? else { return Ok(()) };
+        let after = holding.bytes.saturating_sub(less).saturating_add(more);
+        if after > holding.limit { Err(Error::StorageFull(which)) } else { Ok(()) }
+    }
+
     pub(crate) fn project_holding(&self, project: Id) -> Result<Option<Holding>, Error> {
         self.holding(Of::Project(project), self.store.limits.project)
     }
@@ -112,18 +119,18 @@ impl Proof<'_> {
             return Ok(());
         }
         let limits = self.tx.store.limits;
-        let asked = [
+        for (which, of, limit) in [
             (Limit::Project, Of::Project(self.project), limits.project),
             (Limit::Person, Of::Person(self.actor.person), limits.person.filter(|_| own)),
             (Limit::Server, Of::Server, limits.server),
-        ];
-        for (which, of, limit) in asked {
-            let Some(holding) = self.tx.holding(of, limit)? else { continue };
-            let after = holding.bytes.saturating_sub(replaced.unwrap_or(0)).saturating_add(size);
-            if after > holding.limit {
-                return Err(Error::StorageFull(which));
-            }
+        ] {
+            self.tx.fits(which, of, limit, replaced.unwrap_or(0), size)?;
         }
         Ok(())
+    }
+
+    /// Refuses an entry of `size` bytes that is on the server already and would pass this project's limit.
+    pub(crate) fn project_has_room(&self, size: u64) -> Result<(), Error> {
+        self.tx.fits(Limit::Project, Of::Project(self.project), self.tx.store.limits.project, 0, size)
     }
 }

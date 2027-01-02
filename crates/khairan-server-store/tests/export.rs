@@ -8,7 +8,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use common::*;
-use khairan_server_store::{Damage, Error, Exported, FileHash, Id, Operator, Right, Role, ServedBy};
+use khairan_server_store::{Damage, Error, Exported, FileHash, FileOf, Id, Operator, Right, Role, ServedBy};
 
 const SERVER: ServedBy<'static> = ServedBy { name: "Orbis", version: "0.0.0-test" };
 
@@ -125,7 +125,7 @@ fn a_file_that_does_not_match_its_hash_leaves_no_folder() {
     let (to, done) = export(&o);
 
     let Err(Error::Damaged(damage)) = done else { panic!("{done:?}") };
-    assert_eq!(damage, [Damage::AlteredFile { entry: entry.id }]);
+    assert_eq!(damage, [Damage::AlteredFile { of: FileOf::Entry(entry.id) }]);
     assert!(!to.exists());
 }
 

@@ -188,6 +188,7 @@ fn export_json_says_who_may_read_what_and_nothing_else() {
         "share_id",
         "shared_by",
         "started_at",
+        "template",
         "through_groups",
         "transcript",
         "uploaded_at",
